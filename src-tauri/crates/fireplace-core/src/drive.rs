@@ -133,6 +133,25 @@ enum UploadState {
     Busy(Error, Option<Duration>),
 }
 
+/// The Cloud project number Google names in an "API disabled" message, if any.
+fn project_number(raw: &str) -> Option<&str> {
+    let rest = &raw[raw.find("project ")? + "project ".len()..];
+    let digits = rest.find(|c: char| !c.is_ascii_digit()).map_or(rest, |end| &rest[..end]);
+    (!digits.is_empty()).then_some(digits)
+}
+
+/// Say which project needs the Drive API, because people often enable it in another one.
+fn api_disabled_message(raw: &str) -> String {
+    match project_number(raw) {
+        Some(n) => format!(
+            "The Google Drive API is not enabled in Google Cloud project {n} (the project your Client ID belongs to). \
+             Enable it at https://console.cloud.google.com/apis/api/drive.googleapis.com/overview?project={n}, \
+             wait a few minutes, and try again."
+        ),
+        None => "The Google Drive API is not enabled for your Google Cloud project. Enable it in the Cloud console and try again.".to_string(),
+    }
+}
+
 /// Turn a non-2xx Drive response into a message a person can act on.
 fn api_error(response: &HttpResponse) -> Error {
     let json = response.json().unwrap_or(Value::Null);
@@ -141,12 +160,8 @@ fn api_error(response: &HttpResponse) -> Error {
     let status = response.status;
     let message = match (status, reason) {
         (_, "storageQuotaExceeded") => STORAGE_FULL.to_string(),
-        (403, "accessNotConfigured") => {
-            "The Google Drive API is not enabled for your Google Cloud project. Enable it in the Cloud console and try again.".to_string()
-        }
-        (403, _) if raw.contains("has not been used in project") || raw.contains("is disabled") => {
-            "The Google Drive API is not enabled for your Google Cloud project. Enable it in the Cloud console and try again.".to_string()
-        }
+        (403, "accessNotConfigured" | "SERVICE_DISABLED") => api_disabled_message(&raw),
+        (403, _) if raw.contains("has not been used in project") || raw.contains("is disabled") => api_disabled_message(&raw),
         (403, "userRateLimitExceeded" | "rateLimitExceeded") | (429, _) => {
             "Google Drive is rate-limiting requests. Try again in a moment.".to_string()
         }

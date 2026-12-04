@@ -363,7 +363,8 @@ fn drive_errors_become_readable_messages() {
         "errors": [{ "reason": "accessNotConfigured" }] } });
     r.fake.fail_with("GET", "/drive/v3/files", 403, 1, disabled);
     let err = r.provider.list("Test Game").unwrap_err();
-    assert!(matches!(&err, Error::Remote { status: 403, message } if message.contains("not enabled")), "{err:?}");
+    assert!(matches!(&err, Error::Remote { status: 403, message }
+        if message.contains("not enabled") && message.contains("project 1 ") && message.contains("?project=1,")), "{err:?}");
 
     // A server error that does not go away is reported once the retries run out.
     r.fake.fail("GET", "/drive/v3/files", 500, 50);
