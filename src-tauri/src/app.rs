@@ -147,6 +147,16 @@ pub struct ProgressEvent {
     pub total: u64,
 }
 
+/// What the shell around the app state (the updater) is told about.
+pub trait AppHooks: Send + Sync {
+    /// The state the interface sees has changed (a game started, a backup finished...).
+    fn state_changed(&self);
+    /// The window was closed earlier and the last pending work has just finished, so
+    /// the app is about to exit. `true` if the hook has taken over (it is installing an
+    /// update, which ends the process); `false` to exit as usual.
+    fn exiting_when_idle(&self) -> bool;
+}
+
 /// How often, at most, progress is sent to the interface for one operation.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// Above this much waiting on this PC with nowhere to send it, the user is warned.
@@ -199,6 +209,7 @@ pub struct AppCtx {
     queue_stats: Mutex<Option<BTreeMap<String, (usize, u64)>>>,
     queue_warning_bytes: AtomicU64,
     app: OnceLock<AppHandle>,
+    hooks: OnceLock<Arc<dyn AppHooks>>,
     #[cfg(test)]
     progress_seen: Mutex<Vec<ProgressEvent>>,
     /// How often the app decided "nothing is pending any more, exit now".
@@ -381,6 +392,7 @@ impl AppCtx {
             queue_stats: Mutex::new(None),
             queue_warning_bytes: AtomicU64::new(QUEUE_WARNING_BYTES),
             app: OnceLock::new(),
+            hooks: OnceLock::new(),
             #[cfg(test)]
             progress_seen: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -399,6 +411,9 @@ impl AppCtx {
         self.check_emit_cannot_deadlock();
         if let Some(app) = self.app.get() {
             let _ = app.emit(STATE_EVENT, self.snapshot());
+        }
+        if let Some(hooks) = self.hooks.get() {
+            hooks.state_changed();
         }
     }
 
@@ -432,6 +447,10 @@ impl AppCtx {
 
     fn settings(&self) -> Settings {
         self.settings.lock().unwrap().get()
+    }
+
+    pub fn snapshot_settings(&self) -> Settings {
+        self.settings()
     }
 
     fn game(&self, id: &str) -> Result<Game> {
@@ -1195,10 +1214,13 @@ impl AppCtx {
 
     /// What would be lost or cut short if the app exited this instant; `None` if nothing.
     pub fn pending_work(&self) -> Option<String> {
-        let (running, busy, uploading, settling) = {
-            let a = self.activity.lock().unwrap();
-            (a.running.keys().cloned().collect::<Vec<_>>(), a.busy.len(), a.uploading.len(), a.settling)
-        };
+        let activity = self.activity.lock().unwrap();
+        self.pending_in(&activity)
+    }
+
+    /// [`pending_work`](Self::pending_work) for a caller that already holds the activity lock.
+    fn pending_in(&self, a: &Activity) -> Option<String> {
+        let (running, busy, uploading, settling) = (a.running.keys().cloned().collect::<Vec<_>>(), a.busy.len(), a.uploading.len(), a.settling);
         if !running.is_empty() {
             let mut names: Vec<String> = running.iter().filter_map(|id| self.game(id).ok()).map(|g| g.name).collect();
             names.sort();
@@ -1212,6 +1234,51 @@ impl AppCtx {
             return Some("A backup is still being made or uploaded.".to_string());
         }
         None
+    }
+
+    /// A restore that was cut short and has not been settled yet: its save folder may be
+    /// half-swapped, and the app must be running to put it right. `None` if there is none.
+    fn unsettled_restore(&self) -> Option<String> {
+        let failed: HashSet<String> = self.notices.lock().unwrap().iter().filter(|n| n.kind == "restoreRecoveryFailed").filter_map(|n| n.game_id.clone()).collect();
+        let games = self.library.lock().unwrap().list();
+        games
+            .into_iter()
+            .find(|g| failed.contains(&g.id) || g.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))))
+            .map(|g| format!("A restore of {} was interrupted and has not been settled yet.", g.name))
+    }
+
+    /// Why stopping the app now (to install an update) would cut something short: a game
+    /// running, a backup, restore or upload in flight, or a restore not yet settled.
+    pub fn update_blocker(&self) -> Option<String> {
+        self.pending_work().or_else(|| self.unsettled_restore())
+    }
+
+    /// Run `f` only if nothing would be cut short by the app stopping (see
+    /// [`update_blocker`](Self::update_blocker)). The activity lock is held across `f`, so
+    /// no game, backup or restore can start in between. `Err` says what is in the way.
+    pub fn while_idle<T>(&self, f: impl FnOnce() -> T) -> std::result::Result<T, String> {
+        let activity = self.activity.lock().unwrap();
+        if let Some(why) = self.pending_in(&activity).or_else(|| self.unsettled_restore()) {
+            return Err(why);
+        }
+        let out = f();
+        drop(activity);
+        Ok(out)
+    }
+
+    /// The window was closed and Fireplace is waiting, out of sight, for work to finish.
+    pub fn closing(&self) -> bool {
+        self.close_requested.load(Ordering::SeqCst)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Lets the shell (the updater) follow state changes and step in when the app is
+    /// about to exit by itself. Set once, at start.
+    pub fn set_hooks(&self, hooks: Arc<dyn AppHooks>) {
+        let _ = self.hooks.set(hooks);
     }
 
     /// The user closed the window. `true`: nothing is pending, exit now. `false`: keep
@@ -1244,6 +1311,11 @@ impl AppCtx {
         if self.ready_to_exit() {
             #[cfg(test)]
             self.would_exit.fetch_add(1, Ordering::SeqCst);
+            // An update the user asked for "when I'm done" is installed on the way out
+            // (that ends the process); otherwise just exit.
+            if self.hooks.get().is_some_and(|h| h.exiting_when_idle()) {
+                return;
+            }
             if let Some(app) = self.app.get() {
                 app.exit(0);
             }

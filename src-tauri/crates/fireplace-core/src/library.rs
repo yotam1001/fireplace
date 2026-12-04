@@ -211,6 +211,9 @@ pub fn apply_settings_patch(current: &Settings, patch: &SettingsPatch) -> Result
     if let Some(v) = patch.achievements {
         next.achievements = v;
     }
+    if let Some(v) = patch.auto_update_check {
+        next.auto_update_check = v;
+    }
     if let Some(v) = &patch.gdrive_client_id {
         let s = clean_string(v, "Client ID", 300, true)?;
         if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
@@ -922,6 +925,10 @@ mod tests {
         s.update(&SettingsPatch { auto_artwork: Some(false), ..Default::default() }).unwrap();
         assert!(!SettingsStore::load(&file).get().auto_artwork);
         s.update(&SettingsPatch { auto_artwork: Some(true), ..Default::default() }).unwrap();
+        assert!(s.get().auto_update_check, "update checks are on by default");
+        s.update(&SettingsPatch { auto_update_check: Some(false), ..Default::default() }).unwrap();
+        assert!(!SettingsStore::load(&file).get().auto_update_check);
+        s.update(&SettingsPatch { auto_update_check: Some(true), ..Default::default() }).unwrap();
 
         assert!(s.update(&SettingsPatch { retention: Some(0), ..Default::default() }).is_err());
         assert!(s.update(&SettingsPatch { local_folder: Some("relative".into()), ..Default::default() }).is_err());

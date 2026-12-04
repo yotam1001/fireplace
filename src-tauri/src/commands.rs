@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::app::{AppCtx, AppState, ArtworkMatch, BackupList, CoverArt, DriveStatus};
+use crate::updates::{UpdateStatus, Updates};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -300,6 +301,37 @@ pub async fn connect_drive(app: AppHandle) -> CmdResult<DriveStatus> {
 #[tauri::command]
 pub fn cancel_connect_drive(app: AppHandle) {
     ctx(&app).cancel_connect_drive();
+}
+
+// ---- updates ----------------------------------------------------------------------
+
+fn updates(app: &AppHandle) -> Arc<Updates> {
+    app.state::<Arc<Updates>>().inner().clone()
+}
+
+#[tauri::command]
+pub fn get_update_status(app: AppHandle) -> UpdateStatus {
+    updates(&app).status()
+}
+
+/// Look for a newer version now (and download it if there is one). Never installs.
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> UpdateStatus {
+    updates(&app).check().await
+}
+
+/// Install the downloaded update, which restarts Fireplace. Refused with the reason while
+/// a game runs or a backup, restore or upload is in flight, unless `when_idle`: then it
+/// happens by itself as soon as that is done.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, when_idle: bool) -> CmdResult<UpdateStatus> {
+    let updates = updates(&app);
+    tauri::async_runtime::spawn_blocking(move || updates.install(when_idle)).await.map_err(|e| format!("Internal error: {e}"))?
+}
+
+#[tauri::command]
+pub fn cancel_update_when_idle(app: AppHandle) -> UpdateStatus {
+    updates(&app).cancel_when_idle()
 }
 
 #[tauri::command]

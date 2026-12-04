@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "fireplace"
-version = "0.1.0"
+version = "0.1.1"
 description = "A launcher for standalone PC games with save-file backup"
 edition = "2021"
 publish = false
@@ -24,6 +24,8 @@ tauri-build = { version = "2", features = [] }
 fireplace-core = { path = "crates/fireplace-core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2.14"
+url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

@@ -809,6 +809,39 @@ fn games_cannot_share_save_folders_and_an_old_overlap_blocks_restore() {
 }
 
 #[test]
+fn an_update_is_installed_only_while_nothing_would_be_cut_short() {
+    let r = rig("/c ping -n 3 127.0.0.1 >nul");
+    r.use_local_folder();
+    assert_eq!(r.ctx.update_blocker(), None);
+    assert_eq!(r.ctx.while_idle(|| 7), Ok(7), "idle: the install runs");
+
+    // A backup or restore holding a game.
+    let busy = r.ctx.begin(&r.id).unwrap();
+    assert!(r.ctx.update_blocker().is_some());
+    let mut ran = false;
+    assert!(r.ctx.while_idle(|| ran = true).is_err());
+    assert!(!ran, "refused without running the install");
+    drop(busy);
+
+    // An upload in flight.
+    let uploading = r.ctx.begin_upload(&r.id);
+    assert!(r.ctx.while_idle(|| ()).is_err());
+    drop(uploading);
+
+    // A restore that could not be settled holds the game, and the update with it.
+    r.ctx.notify("restoreRecoveryFailed", Some(&r.id), "stuck".into());
+    let why = r.ctx.while_idle(|| ()).unwrap_err();
+    assert!(why.contains("restore") && why.contains("Test Game"), "{why}");
+    r.ctx.notices.lock().unwrap().clear();
+
+    // A running game, and its exit backup afterwards.
+    r.ctx.launch_game(&r.id).unwrap();
+    assert_eq!(r.ctx.while_idle(|| ()), Err("Test Game is still running.".to_string()));
+    wait_until("the session and its backup to finish", || r.ctx.update_blocker().is_none());
+    assert_eq!(r.ctx.while_idle(|| "installed"), Ok("installed"));
+}
+
+#[test]
 fn closing_waits_for_running_games_and_backups() {
     let r = rig("/c ping -n 3 127.0.0.1 >nul");
     r.use_local_folder();

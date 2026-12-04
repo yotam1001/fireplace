@@ -234,6 +234,10 @@ pub struct Settings {
     /// off, neither happens.
     #[serde(default = "default_true")]
     pub achievements: bool,
+    /// Look for a new version of Fireplace at start and every few hours. When off, no
+    /// update check is made unless the user asks for one.
+    #[serde(default = "default_true")]
+    pub auto_update_check: bool,
 }
 
 fn default_true() -> bool {
@@ -252,6 +256,7 @@ impl Default for Settings {
             gdrive_account_email: String::new(),
             auto_artwork: true,
             achievements: true,
+            auto_update_check: true,
         }
     }
 }
@@ -267,6 +272,7 @@ pub struct SettingsPatch {
     pub gdrive_root_folder: Option<String>,
     pub auto_artwork: Option<bool>,
     pub achievements: Option<bool>,
+    pub auto_update_check: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

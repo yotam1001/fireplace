@@ -9,6 +9,7 @@ mod launch;
 mod secrets;
 mod sessions;
 mod tray;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,8 +40,20 @@ pub fn run() {
             return;
         }
     };
+    // A trial copy (own data folder) may be pointed at a local test manifest; see
+    // `updates::ENDPOINT_OVERRIDE_VAR`. Only then, and only for that run, is plain http
+    // allowed for the updater, since the test server is on 127.0.0.1. The shipped
+    // configuration stays https-only, and signatures are checked as always.
+    let update_endpoint = updates::endpoint_override(data_dir_override.is_some(), std::env::var(updates::ENDPOINT_OVERRIDE_VAR).ok().as_deref());
+    let mut context = tauri::generate_context!();
+    if update_endpoint.is_some() {
+        if let Some(updater) = context.config_mut().plugins.0.get_mut("updater").and_then(|v| v.as_object_mut()) {
+            updater.insert("dangerousInsecureTransportProtocol".into(), true.into());
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             // FIREPLACE_DATA_DIR points the app at a different data folder (handy for trying
             // things out without touching the real library).
@@ -69,6 +82,12 @@ pub fn run() {
             // A second start of the app does what the tray's "Open Fireplace" does.
             let (handle, for_show) = (app.handle().clone(), ctx.clone());
             instance.listen(move || tray::open_window(&handle, &for_show));
+            // Updates: checked quietly a few seconds after start and every six hours,
+            // installed only when the user asks and nothing would be cut short.
+            let updates = updates::Updates::new(app.handle().clone(), ctx.clone(), update_endpoint);
+            ctx.set_hooks(updates.clone());
+            updates.spawn_scheduler();
+            app.manage(updates);
             app.manage(ctx);
             Ok(())
         })
@@ -82,6 +101,13 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     tray::set_visible(window.app_handle(), true);
+                } else {
+                    // Closing with nothing pending. If the user had asked to "update when
+                    // I'm done", this is that moment: install (it ends the process) and
+                    // leave the app closed afterwards.
+                    use crate::app::AppHooks;
+                    let updates = window.state::<Arc<updates::Updates>>().inner().clone();
+                    updates.exiting_when_idle();
                 }
             }
         })
@@ -124,7 +150,11 @@ pub fn run() {
             commands::connect_drive,
             commands::cancel_connect_drive,
             commands::disconnect_drive,
+            commands::get_update_status,
+            commands::check_for_updates,
+            commands::install_update,
+            commands::cancel_update_when_idle,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Fireplace");
 }
