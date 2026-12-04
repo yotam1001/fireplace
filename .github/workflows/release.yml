@@ -1,0 +1,109 @@
+# Builds a signed Windows installer when a version tag (v1.2.3) is pushed, and publishes it
+# with its signature and the updater's latest.json as a release of the PUBLIC repository
+# yotam1001/fireplace-releases. This repository (the source) stays private.
+#
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           the updater signing key (contents of the .key file)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#   RELEASES_TOKEN                      fine-grained token: repository yotam1001/fireplace-releases
+#                                       only, permission Contents: Read and write (see README)
+#
+# The release notes are taken from release-notes/<version>.md in this repository.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the app version and has release notes
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne "v$version") { throw "Tag $tag does not match the app version $version. Run 'npm run version:set <x.y.z>' and tag v<x.y.z>." }
+          $notes = "release-notes/$version.md"
+          if (-not (Test-Path $notes)) { throw "Missing $notes" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "notes=$notes" >> $env:GITHUB_OUTPUT
+          # A release made with scripts/release.ps1 pushes its tag too: nothing more to do then.
+          $published = $true
+          try { Invoke-RestMethod "https://api.github.com/repos/yotam1001/fireplace-releases/releases/tags/$tag" | Out-Null }
+          catch { if ($_.Exception.Response.StatusCode.value__ -eq 404) { $published = $false } else { throw } }
+          "published=$($published.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          if ($published) { Write-Host "$tag is already published in fireplace-releases; skipping the build." }
+
+      - name: Check the releases token is set
+        if: steps.meta.outputs.published != 'true'
+        shell: pwsh
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if (-not $env:RELEASES_TOKEN) { throw 'The RELEASES_TOKEN secret is not set. See "Releases and updates" in the README.' }
+
+      - uses: actions/setup-node@v7
+        if: steps.meta.outputs.published != 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.meta.outputs.published != 'true'
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.meta.outputs.published != 'true'
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+        if: steps.meta.outputs.published != 'true'
+
+      - name: Tests
+        if: steps.meta.outputs.published != 'true'
+        run: npm test
+
+      - name: Read the release notes
+        if: steps.meta.outputs.published != 'true'
+        id: notes
+        shell: pwsh
+        run: |
+          $body = Get-Content '${{ steps.meta.outputs.notes }}' -Raw
+          $delimiter = "NOTES_$([guid]::NewGuid().ToString('N'))"
+          "body<<$delimiter" >> $env:GITHUB_OUTPUT
+          $body.TrimEnd() >> $env:GITHUB_OUTPUT
+          $delimiter >> $env:GITHUB_OUTPUT
+
+      - name: Build, sign and publish to fireplace-releases
+        if: steps.meta.outputs.published != 'true'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          # Writes to the public releases repository; the default GITHUB_TOKEN cannot.
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          owner: yotam1001
+          repo: fireplace-releases
+          tagName: v${{ steps.meta.outputs.version }}
+          releaseName: Fireplace ${{ steps.meta.outputs.version }}
+          releaseBody: ${{ steps.notes.outputs.body }}
+          # The tag is created in fireplace-releases, which has its own history.
+          releaseCommitish: main
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true

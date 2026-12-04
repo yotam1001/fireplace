@@ -105,11 +105,100 @@ Other scripts:
 | `npm test` | Interface unit tests, then all Rust tests |
 | `npm run package` | Build the release app and its installer (`src-tauri/target/release/bundle/`) |
 | `npm run tauri -- build --debug --no-bundle` | A debug `fireplace.exe` with the interface built in |
+| `npm run version:set 0.1.2` | Set the app version everywhere it is written |
+| `npm run release` | Build, sign and publish a release from this PC (see below) |
 
 Your library and settings live in `%APPDATA%\dev.fireplace.launcher\`. To try the app
 against a different folder, set `FIREPLACE_DATA_DIR` to an absolute path before starting
 it. A copy started that way also keeps its Google sign-in in separate Windows
 Credential Manager entries, so it cannot touch the real app's.
+
+## Releases and updates
+
+Installers are published to the public repository
+[yotam1001/fireplace-releases](https://github.com/yotam1001/fireplace-releases) (this source
+repository stays private). It holds only release files: the installer, its signature and
+`latest.json`, the small file the app reads to find out about new versions.
+
+**How users get updates.** Fireplace reads
+`https://github.com/yotam1001/fireplace-releases/releases/latest/download/latest.json` a few
+seconds after it starts and every six hours (switch this off in **Settings → Updates**, which
+also has **Check for updates**, the current version and the last check time). A newer version
+is downloaded in the background and its signature is checked against the public key built
+into the app (`plugins.updater.pubkey` in `tauri.conf.json`); an installer that does not match
+is never installed, and the signature must also name the version the manifest announces
+(`requireSignedVersion`). A calm notice then offers **Restart to update**. Nothing is
+installed while a game is running, a backup, restore or upload is in flight, or an interrupted
+restore is still unsettled: Fireplace says why and offers **Update when I'm done**, which
+installs as soon as that work is finished (if the window was closed meanwhile, Fireplace
+updates and stays closed). The installer runs in passive mode, for the current user, and starts
+the new version. A failed check (offline, GitHub limiting requests, a missing manifest, a bad
+signature) changes nothing: the reason is shown in Settings only and written to `updates.log`
+in the data folder.
+
+The web view has no updater permission; the app's own commands drive the updater from Rust.
+
+### Cutting a release
+
+1. `npm run version:set 0.1.2` sets the version in `package.json`, `package-lock.json`,
+   `src-tauri/tauri.conf.json`, both `Cargo.toml` files and `Cargo.lock`.
+2. Write the notes in `release-notes/0.1.2.md` (plain text; shown in the app and on the release).
+3. Commit both on master and push.
+4. Then either:
+   - **GitHub Actions:** `git tag v0.1.2 && git push origin v0.1.2`. The `Release` workflow
+     (`.github/workflows/release.yml`) checks that the tag matches the version, runs
+     `npm test`, builds and signs the NSIS installer with
+     [`tauri-apps/tauri-action@v1`](https://github.com/tauri-apps/tauri-action) and publishes it,
+     its `.sig` and `latest.json` as a release of `fireplace-releases`. It needs
+     `RELEASES_TOKEN` (below).
+   - **This PC:** `npm run release` (`scripts/release.ps1`). It requires a clean master, runs
+     `npm test`, builds with the signing key from `%USERPROFILE%\.fireplace-signing\`, writes
+     `latest.json`, creates the release in `fireplace-releases` with `gh` and pushes the tag
+     (the workflow that tag starts sees the release exists and does nothing).
+     `npm run release -- -DryRun` builds everything without publishing.
+
+Publishing a release makes it the one every installed copy updates to; there is no staged
+rollout. To withdraw a bad release, delete it (or mark an older one as *Latest*) in
+`fireplace-releases`.
+
+### The `RELEASES_TOKEN` secret
+
+The workflow runs in this repository but publishes to another one, which the built-in
+`GITHUB_TOKEN` cannot write to. Create a token limited to that one repository:
+
+1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens →
+   Generate new token**.
+2. Name: `fireplace-releases publishing`. Resource owner: **yotam1001**. Expiration: your
+   choice (a year is reasonable; the workflow fails with a clear message once it expires).
+3. Repository access: **Only select repositories → `yotam1001/fireplace-releases`**.
+4. Permissions → Repository permissions: **Contents: Read and write**. (Metadata: Read-only is
+   added automatically.) Nothing else.
+5. Generate, copy the token, then in **this** repository open **Settings → Secrets and variables
+   → Actions → New repository secret**, name it `RELEASES_TOKEN` and paste the token.
+   (Or: `gh secret set RELEASES_TOKEN -R yotam1001/steam-launcher-for-downloaded-games-with-back-up-to-drive`
+   and paste it at the prompt.)
+
+### The signing key
+
+Updates are signed with a private key that lives only on the release PC, in
+`%USERPROFILE%\.fireplace-signing\` (`fireplace-updater.key`, its password in
+`fireplace-updater.key.password`, and the public key `fireplace-updater.key.pub`). The folder
+is readable only by your Windows account. The same key and password are stored as the
+encrypted Actions secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+of this repository, which GitHub never shows again.
+
+> **Back the key folder up somewhere safe (an encrypted drive or a password manager).** If the
+> key or its password is lost, installed copies of Fireplace can never receive another update:
+> they accept only installers signed with this key, and a new key would mean every user
+> reinstalling by hand. Never commit it, and never put it anywhere public.
+
+### Trying an update locally
+
+A copy started with `FIREPLACE_DATA_DIR` (its own data folder) may also be given
+`FIREPLACE_UPDATE_ENDPOINT=http://127.0.0.1:<port>/latest.json` to read a manifest served from
+this PC. Anything else is ignored (another host, https, the normal data folder), and the
+signature is still checked against the real public key, so a test installer must be signed
+with the real key.
 
 ## Connect Google Drive
 
@@ -218,6 +307,7 @@ src-tauri/
     secrets.rs               Windows Credential Manager
     history.rs               Play-session history
     app_achievements.rs      Achievements in the app: cache, icons, watcher
+    updates.rs               Update checks, background download, install when idle
   capabilities/default.json  What the web view may do
 ```
 
