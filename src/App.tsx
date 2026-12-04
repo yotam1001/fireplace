@@ -1,0 +1,422 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { api, errorText } from './api'
+import { pruneCoverCache } from './components/Cover'
+import { AddGameDialog, ScanDialog } from './components/dialogs'
+import { GameActionsProvider, useGameActions } from './components/GameActions'
+import { GameDetail } from './components/GameDetail'
+import { Library } from './components/Library'
+import { Onboarding } from './components/Onboarding'
+import { SavesPage } from './components/SavesPage'
+import { SettingsPage } from './components/SettingsPage'
+import { Sidebar } from './components/Sidebar'
+import { TitleBar } from './components/TitleBar'
+import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
+import { saveHealth, shareUnchanged, sortGames, uploadingIds, visibleGames } from './lib/library'
+import { usePrefs } from './lib/prefs'
+import { recordProgress, retainProgress } from './lib/progress'
+import type { AppState, Game } from './types'
+
+export type View = { kind: 'library' } | { kind: 'game'; id: string } | { kind: 'saves' } | { kind: 'settings' } | { kind: 'welcome' }
+
+function useAppState(): { state: AppState | null; error: string | null } {
+  const [state, setState] = useState<AppState | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    const unlisten: (() => void)[] = []
+    const keep = (fn: () => void) => {
+      if (alive) unlisten.push(fn)
+      else fn()
+    }
+    // Games that did not change keep their object, so only what changed re-renders.
+    const accept = (next: AppState) => alive && setState((previous) => shareUnchanged(previous, next))
+    api.onStateChanged(accept).then(keep).catch((e) => alive && setError(errorText(e)))
+    // Progress is a convenience: if the event is unavailable the bars simply stay indeterminate.
+    api.onProgress(recordProgress).then(keep).catch(() => undefined)
+    api.getState().then(accept).catch((e) => alive && setError(errorText(e)))
+    return () => {
+      alive = false
+      unlisten.forEach((fn) => fn())
+    }
+  }, [])
+  return { state, error }
+}
+
+/** Development only: `?view=game:<name>&modal=edit&q=…&scroll=<id>&layout=list` opens the app in a given place. */
+function devLink(): { view?: string; modal?: string; q?: string; scroll?: string; layout?: string } {
+  if (!import.meta.env.DEV) return {}
+  const p = new URLSearchParams(window.location.search)
+  return { view: p.get('view') ?? undefined, modal: p.get('modal') ?? undefined, q: p.get('q') ?? undefined, scroll: p.get('scroll') ?? undefined, layout: p.get('layout') ?? undefined }
+}
+
+/** True while the window is too narrow for the full game list, so the sidebar becomes a rail. */
+function useNarrowWindow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)')
+    const on = () => setNarrow(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  return narrow
+}
+
+const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+function Shell() {
+  const { state, error } = useAppState()
+  const notify = useToast()
+  const [prefs, setPrefs] = usePrefs()
+  const [view, setView] = useState<View>({ kind: 'library' })
+  const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState<string | null>(null)
+  const [scanning, setScanning] = useState<string | null>(null)
+  const [morphId, setMorphId] = useState<string | null>(null)
+  const [startDialog, setStartDialog] = useState<{ kind: 'edit' | 'artwork' | 'remove' | 'stop'; id: string } | undefined>(undefined)
+  const [restoreOnOpen, setRestoreOnOpen] = useState(false)
+  const narrow = useNarrowWindow()
+  const searchRef = useRef<HTMLInputElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const libraryScroll = useRef(0)
+  const trail = useRef<View[]>([])
+  const [started, setStarted] = useState(false)
+
+  const games = useMemo(() => sortGames(state?.games ?? [], 'name'), [state?.games])
+  const selected = view.kind === 'game' ? games.find((g) => g.id === view.id) : undefined
+  const viewRef = useRef(view)
+  viewRef.current = view
+
+  // Moving between places. Covers morph between the grid and the game page where the engine supports it.
+  // `fromCover`: the game was opened by pressing its cover in the grid. Only then does a cover
+  // travel into the page (and back out again); opening from the shelf, the sidebar or a menu
+  // cross-fades, because no cover was under the pointer.
+  const show = useCallback((next: View, fromCover = false) => {
+    const from = viewRef.current
+    if (from.kind === 'library' && next.kind !== 'library') libraryScroll.current = mainRef.current?.scrollTop ?? 0
+    const morph = next.kind === 'game' ? (fromCover ? next.id : null) : undefined
+    const apply = () => {
+      if (morph !== undefined) setMorphId(morph)
+      setView(next)
+    }
+    const involvesGame = next.kind === 'game' || from.kind === 'game'
+    if (!involvesGame || reducedMotion() || typeof document.startViewTransition !== 'function') {
+      apply()
+      return
+    }
+    if (morph !== undefined) flushSync(() => setMorphId(morph))
+    document.startViewTransition(() => flushSync(apply))
+  }, [])
+
+  const go = useCallback(
+    (next: View, fromCover = false) => {
+      const from = viewRef.current
+      if (from.kind === next.kind && (from.kind !== 'game' || (next.kind === 'game' && from.id === next.id))) return
+      if (from.kind !== 'welcome') trail.current = [...trail.current.slice(-20), from]
+      show(next, fromCover)
+    },
+    [show]
+  )
+  const back = useCallback(() => {
+    const from = viewRef.current
+    if (from.kind === 'welcome' || from.kind === 'library') return
+    const previous = trail.current.pop()
+    show(previous ?? { kind: 'library' })
+  }, [show])
+  const openGame = useCallback((id: string, fromCover?: boolean) => go({ kind: 'game', id }, fromCover), [go])
+
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = view.kind === 'library' ? libraryScroll.current : 0
+  }, [view])
+  // The saved position is for this one return to the library. Once the library has mounted with it,
+  // it is cleared, so nothing that re-renders or remounts later is handed a stale position.
+  useEffect(() => {
+    if (view.kind === 'library') libraryScroll.current = 0
+  }, [view])
+
+  // Decide where to start once the first state arrives.
+  useEffect(() => {
+    if (!state || started) return
+    const link = devLink()
+    if (link.q) setQuery(link.q)
+    if (link.layout === 'list' || link.layout === 'grid') setPrefs({ layout: link.layout })
+    if (link.view) {
+      const [kind, arg] = link.view.split(':')
+      const wanted = arg?.toLowerCase() ?? ''
+      const target = kind === 'game' ? (state.games.find((g) => g.id === arg) ?? state.games.find((g) => g.name.toLowerCase().includes(wanted))) : undefined
+      if (target) {
+        setView({ kind: 'game', id: target.id })
+        if (link.modal === 'edit' || link.modal === 'remove' || link.modal === 'stop') setStartDialog({ kind: link.modal, id: target.id })
+        if (link.modal === 'cover') setStartDialog({ kind: 'artwork', id: target.id })
+        if (link.modal === 'restore') setRestoreOnOpen(true)
+      } else if (kind === 'saves' || kind === 'settings' || kind === 'welcome' || kind === 'library') setView({ kind })
+    } else if (!prefs.welcomed && state.games.length === 0) {
+      setView({ kind: 'welcome' })
+    }
+    if (link.modal === 'add') setAdding('D:\\Games\\Hollow Lantern\\HollowLantern.exe')
+    if (link.modal === 'scan') setScanning('D:\\Games\\')
+    if (link.scroll) window.setTimeout(() => document.getElementById(link.scroll as string)?.scrollIntoView({ block: 'start' }), 900)
+    setStarted(true)
+  }, [state, started, prefs.welcomed, setPrefs])
+
+  // The selected game was removed: fall back to the library. A game that has never been in the
+  // state is different: it was added a moment ago and its state event has not arrived yet, so the
+  // page waits for it instead of bouncing away.
+  const known = useRef(new Set<string>())
+  useEffect(() => {
+    if (!state) return
+    for (const g of state.games) known.current.add(g.id)
+    if (view.kind === 'game' && !selected && known.current.has(view.id)) setView({ kind: 'library' })
+  }, [state, view, selected])
+
+  useEffect(() => {
+    if (state) pruneCoverCache(state.games)
+  }, [state?.games]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Progress is kept for anything still being worked on: held games and background uploads alike.
+  useEffect(() => {
+    if (state) retainProgress([...state.busy, ...uploadingIds(state)])
+  }, [state]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Ctrl+F or "/" puts the caret in the search box. Alt+Left or the mouse's back button goes back.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('.modal')) return
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+        e.preventDefault()
+        back()
+        return
+      }
+      const t = e.target as HTMLElement | null
+      const typing = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || Boolean(t?.isContentEditable)
+      const find = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f'
+      const slash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing
+      if (!find && !slash) return
+      e.preventDefault()
+      searchRef.current?.focus()
+      searchRef.current?.select()
+    }
+    const onMouse = (e: MouseEvent) => {
+      if (e.button !== 3 || document.querySelector('.modal')) return
+      e.preventDefault()
+      back()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mouseup', onMouse)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mouseup', onMouse)
+    }
+  }, [back])
+
+  if (error) {
+    return (
+      <div className="app app-plain">
+        <TitleBar />
+        <main className="main">
+          <div className="boot boot-error" role="alert">
+            <Icon name="alert" size={28} />
+            <h1>Fireplace could not start</h1>
+            <p>{error}</p>
+          </div>
+        </main>
+      </div>
+    )
+  }
+  if (!state) return <BootSkeleton />
+
+  const addByExe = async () => {
+    try {
+      const exe = await withPicker(() => api.pickExe())
+      if (exe) setAdding(exe)
+    } catch (e) {
+      notify('error', errorText(e))
+    }
+  }
+  const addByScan = async () => {
+    try {
+      const folder = await withPicker(() => api.pickFolder('Choose the folder that holds your games'))
+      if (folder) setScanning(folder)
+    } catch (e) {
+      notify('error', errorText(e))
+    }
+  }
+
+  const onQuery = (q: string) => {
+    setQuery(q)
+    if (q.trim() && view.kind !== 'library') setView({ kind: 'library' })
+  }
+  // Enter opens the first result as the library shows it (its filter and sort), then clears the search.
+  const openFirstMatch = () => {
+    if (!query.trim()) return
+    const first = visibleGames(state.games, state, { filter: prefs.filter, sort: prefs.sort, reverse: prefs.sortReverse }, query)[0]
+    if (!first) return
+    setQuery('')
+    searchRef.current?.blur()
+    go({ kind: 'game', id: first.id })
+  }
+
+  const attentionCount = state.games.filter((g) => ['failed', 'queued', 'nodest', 'never'].includes(saveHealth(g, state).kind)).length
+  const welcome = view.kind === 'welcome'
+  const collapsed = prefs.railCollapsed || narrow
+
+  return (
+    <GameActionsProvider state={state} onOpen={openGame} initialDialog={startDialog}>
+      <div className={`app${welcome ? ' app-plain' : ''}`}>
+        <TitleBar
+          search={welcome ? undefined : { query, onQuery, onSubmit: openFirstMatch, inputRef: searchRef, gameCount: games.length }}
+          rail={welcome ? undefined : { collapsed, locked: narrow, onToggle: () => setPrefs({ railCollapsed: !prefs.railCollapsed }) }}
+        />
+        {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attentionCount} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
+        <main className="main" ref={mainRef} tabIndex={-1}>
+          <Notices state={state} onOpen={openGame} />
+          {view.kind === 'welcome' && (
+            <Onboarding
+              state={state}
+              onAddExe={addByExe}
+              onScan={addByScan}
+              onFinish={() => {
+                setPrefs({ welcomed: true })
+                setView({ kind: 'library' })
+              }}
+            />
+          )}
+          {view.kind === 'library' && <Library games={state.games} state={state} query={query} onQuery={setQuery} scroller={mainRef} initialScroll={libraryScroll.current} morphId={morphId} onAddExe={addByExe} onScan={addByScan} />}
+          {view.kind === 'game' && selected && <GameDetail key={selected.id} game={selected} state={state} morph={morphId === selected.id} onBack={back} onOpenSettings={() => go({ kind: 'settings' })} restoreOnOpen={restoreOnOpen} />}
+          {view.kind === 'saves' && <SavesPage games={state.games} state={state} onOpenSettings={() => go({ kind: 'settings' })} />}
+          {view.kind === 'settings' && <SettingsPage state={state} />}
+        </main>
+        <Adding exePath={adding} folder={scanning} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
+      </div>
+    </GameActionsProvider>
+  )
+}
+
+/** The two ways in: one executable, or a scanned folder. Either one ends by offering the detected save folders. */
+function Adding(props: { exePath: string | null; folder: string | null; welcome: boolean; onDoneAdding: () => void; onDoneScanning: () => void; onOpen: (id: string) => void }) {
+  const actions = useGameActions()
+  return (
+    <>
+      {props.exePath && (
+        <AddGameDialog
+          exePath={props.exePath}
+          onClose={props.onDoneAdding}
+          onAdded={(game: Game) => {
+            props.onDoneAdding()
+            // During first run, stay in the flow; otherwise go straight to the new game.
+            if (!props.welcome) props.onOpen(game.id)
+            void actions.protect([game])
+          }}
+        />
+      )}
+      {props.folder && (
+        <ScanDialog
+          folder={props.folder}
+          onClose={props.onDoneScanning}
+          onImported={(added) => {
+            props.onDoneScanning()
+            void actions.protect(added)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/** Things the app did by itself that the user should be told once (a restore it recovered, a session it closed out). */
+function Notices({ state, onOpen }: { state: AppState; onOpen: (id: string) => void }) {
+  const notify = useToast()
+  const notices = state.notices ?? []
+  if (notices.length === 0) return null
+  return (
+    <div className="app-notices">
+      {notices.map((n) => {
+        const game = n.gameId ? state.games.find((g) => g.id === n.gameId) : undefined
+        return (
+          <div key={n.id} className={`notice ${n.kind === 'restoreRecoveryFailed' ? 'notice-error' : 'notice-info'}`} role={n.kind === 'restoreRecoveryFailed' ? 'alert' : 'status'}>
+            <Icon name={n.kind === 'restoreRecoveryFailed' ? 'alert' : 'history'} size={18} />
+            <div className="notice-body">
+              {game && <strong>{game.name}</strong>}
+              <p>{n.message}</p>
+            </div>
+            <div className="notice-action">
+              {n.kind === 'restoreRecoveryFailed' && n.gameId && <AbandonRestore gameId={n.gameId} />}
+              {game && (
+                <button className="btn btn-small" onClick={() => onOpen(game.id)}>
+                  Open
+                </button>
+              )}
+              <button className="icon-btn" aria-label="Dismiss" onClick={() => void api.dismissNotice(n.id).catch((e) => notify('error', errorText(e)))}>
+                <Icon name="x" />
+              </button>
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * The way out when an interrupted restore cannot be undone: keep the saves as they are now and set the older
+ * files aside. It asks twice, because the game stays held until one or the other happens.
+ */
+function AbandonRestore({ gameId }: { gameId: string }) {
+  const notify = useToast()
+  const [armed, setArmed] = useState(false)
+  const [working, setWorking] = useState(false)
+  const run = async () => {
+    if (!armed) {
+      setArmed(true)
+      return
+    }
+    setWorking(true)
+    try {
+      const folders = await api.abandonInterruptedRestore(gameId)
+      notify('info', folders.length > 0 ? `Kept the current saves. The older files are in ${folders.join(', ')}` : 'Kept the current saves.')
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      setWorking(false)
+      setArmed(false)
+    }
+  }
+  return (
+    <button className="btn btn-small" disabled={working} onClick={() => void run()} onBlur={() => setArmed(false)}>
+      {working ? 'Working…' : armed ? 'Confirm: keep saves as they are' : 'Keep current saves'}
+    </button>
+  )
+}
+
+/** The window's shape while the first state loads, so nothing jumps when it arrives. */
+function BootSkeleton() {
+  return (
+    <div className="app app-boot" aria-busy="true" aria-label="Loading your library">
+      <TitleBar />
+      <aside className="sidebar">
+        <div className="boot-rows">
+          {Array.from({ length: 9 }, (_, i) => (
+            <span key={i} className="skeleton" style={{ width: `${88 - ((i * 37) % 45)}%` }} />
+          ))}
+        </div>
+      </aside>
+      <main className="main">
+        <div className="page">
+          <div className="skeleton boot-feature" />
+          <div className="boot-grid">
+            {Array.from({ length: 12 }, (_, i) => (
+              <span key={i} className="skeleton boot-card" />
+            ))}
+          </div>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <Shell />
+    </ToastProvider>
+  )
+}

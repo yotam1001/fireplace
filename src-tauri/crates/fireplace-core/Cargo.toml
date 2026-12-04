@@ -1,0 +1,27 @@
+[package]
+name = "fireplace-core"
+version = "0.1.0"
+description = "Library, scanning, backup and Drive logic for Fireplace. No UI or Tauri dependencies."
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha2 = "0.11"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.23"
+url = "2"
+getrandom = "0.4"
+regex = "1"
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+
+[features]
+# Exposes the in-memory Google Drive stand-in to other crates' tests.
+test-support = []
+
+[dev-dependencies]
+tempfile = "3"

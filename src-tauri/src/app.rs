@@ -1,0 +1,2020 @@
+//! Application state and the operations behind the Tauri commands. Everything here is
+//! blocking code; the command layer runs it off the UI thread.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use fireplace_core::archive::{self, Recovery};
+use fireplace_core::artwork::{self, SteamClient};
+use fireplace_core::backup::{self, BackupContext, BackupOutcome, FlushReport, Prepared, RestoreOutcome, Stage};
+use fireplace_core::drive::DriveProvider;
+use fireplace_core::fsutil::random_hex;
+use fireplace_core::http::HttpClient;
+use fireplace_core::library::{iso, LibraryStore, SettingsStore};
+use fireplace_core::model::{
+    Artwork, BackupKind, BackupState, BackupStatus, BackupSummary, Destination, Game, GameInput, GamePatch, QueueReason,
+    SaveSuggestion, ScanCandidate, Settings, SettingsPatch,
+};
+use fireplace_core::oauth::{
+    self, DriveAuth, LoopbackServer, Pkce, SecretStore, CLIENT_SECRET_HINT, SECRET_CLIENT_SECRET, SECRET_REFRESH_TOKEN,
+};
+use fireplace_core::paths::{self, KnownDirs};
+use fireplace_core::provider::{BackupMeta, BackupProvider, LocalFolderProvider, PendingQueue, StoredBackup, Unconfigured};
+use fireplace_core::suggest::{default_search_roots, suggest_save_folders, SuggestInput};
+use fireplace_core::{scan, Error, Result};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use crate::sessions::{Session, SessionLog, SessionProcess};
+use crate::{art, launch};
+
+pub const STATE_EVENT: &str = "state-changed";
+/// Carries a [`ProgressEvent`] while a backup, restore or upload is under way.
+pub const PROGRESS_EVENT: &str = "progress";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveStatus {
+    pub has_client_id: bool,
+    pub has_client_secret: bool,
+    /// A sign-in is stored. It may still need reconnecting; see `needs_reconnect`.
+    pub connected: bool,
+    pub needs_reconnect: bool,
+    pub problem: Option<String>,
+    pub account_email: String,
+    /// The browser sign-in is in progress.
+    pub connecting: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    pub games: Vec<Game>,
+    /// Ids of games that are running right now.
+    pub running: Vec<String>,
+    /// When each running game was started (ISO time), by game id.
+    pub running_since: BTreeMap<String, String>,
+    /// Ids of games with a backup or restore in progress.
+    pub busy: Vec<String>,
+    /// Ids of games with an upload in flight (after an exit or manual backup, or from
+    /// the queue). Uploading does not hold the game: it can be played meanwhile.
+    pub uploading: Vec<String>,
+    pub settings: Settings,
+    pub drive: DriveStatus,
+    /// Backups waiting on this PC for the destination to become reachable.
+    pub pending_uploads: usize,
+    /// Their total size in bytes.
+    pub queue_bytes: u64,
+    /// Set when a lot is waiting on this PC and there is nowhere to send it.
+    pub queue_warning: Option<String>,
+    /// Things the app did by itself that the user should be told once.
+    pub notices: Vec<Notice>,
+    /// True when backups have somewhere to go (Drive connected, or a local folder chosen).
+    /// While false, backups are still made; they wait on this PC (see `pending_uploads`).
+    pub destination_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverArt {
+    /// `image` for a user-picked cover, `icon` for the executable's own icon.
+    pub kind: &'static str,
+    pub data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupList {
+    pub backups: Vec<BackupSummary>,
+    /// Set when the destination could not be listed; `backups` then holds only queued ones.
+    pub error: Option<String>,
+}
+
+struct DriveHandle {
+    client_id: String,
+    root_folder: String,
+    auth: Arc<DriveAuth>,
+    provider: Arc<DriveProvider>,
+}
+
+struct RunningGame {
+    started_at: DateTime<Utc>,
+    /// For ending the game on request. `None` if Windows gave no handle to do it with.
+    stopper: Option<Arc<launch::Stopper>>,
+}
+
+/// What is going on right now, per game. Everything lives under one lock so that
+/// checks and claims are a single step: a game cannot be started in the gap while a
+/// restore is beginning, nor started twice by two quick clicks.
+#[derive(Default)]
+struct Activity {
+    running: HashMap<String, RunningGame>,
+    /// A backup is being zipped, or a restore or delete is in progress. Blocks launching.
+    busy: HashSet<String>,
+    /// A finished backup of this game is being uploaded. Does not block launching.
+    uploading: HashSet<String>,
+    /// Games that have just exited and whose end-of-session work is still under way.
+    settling: usize,
+}
+
+/// Something the app did or found by itself that the user should be told once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub id: String,
+    /// `restoreRecovered`, `restoreLeftovers`, `restoreRecoveryFailed` or `sessionRecovered`.
+    pub kind: &'static str,
+    pub game_id: Option<String>,
+    pub message: String,
+}
+
+/// Payload of the progress event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressEvent {
+    pub game_id: String,
+    /// `backup`, `restore` or `upload`.
+    pub op: &'static str,
+    pub stage: Stage,
+    /// Bytes done and bytes in all; `total` 0 means the size is not known.
+    pub done: u64,
+    pub total: u64,
+}
+
+/// How often, at most, progress is sent to the interface for one operation.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// Above this much waiting on this PC with nowhere to send it, the user is warned.
+const QUEUE_WARNING_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// How often a running game's session record is refreshed on disk.
+const SESSION_HEARTBEAT: Duration = Duration::from_secs(30);
+
+pub struct AppCtx {
+    data_dir: PathBuf,
+    known: KnownDirs,
+    library: Mutex<LibraryStore>,
+    settings: Mutex<SettingsStore>,
+    activity: Mutex<Activity>,
+    /// Signalled whenever a game stops being busy, uploading or running.
+    activity_changed: Condvar,
+    sessions: SessionLog,
+    notices: Mutex<Vec<Notice>>,
+    /// Set when the window was closed while work was pending: exit once it is done.
+    close_requested: AtomicBool,
+    http: Arc<dyn HttpClient>,
+    steam: SteamClient,
+    /// Held by the artwork worker while it looks one game up.
+    artwork_jobs: Mutex<()>,
+    /// Held while a game's artwork files and its library entry are changed together.
+    artwork_files: Mutex<()>,
+    /// The queue feeding the single artwork worker thread (started on first use).
+    artwork_queue: Mutex<Option<mpsc::Sender<String>>>,
+    /// Lookups queued or in progress.
+    artwork_pending: AtomicUsize,
+    /// Steam could not be reached or was limiting requests: try the rest again later.
+    artwork_retry: AtomicBool,
+    /// Bumped whenever the user sets or clears a game's artwork by hand.
+    artwork_epoch: Mutex<HashMap<String, u64>>,
+    secrets: Arc<dyn SecretStore>,
+    /// `(client secret stored, sign-in stored)`, remembered so that reporting state
+    /// does not query Windows Credential Manager every time.
+    secret_flags: Mutex<Option<(bool, bool)>>,
+    drive: Mutex<Option<DriveHandle>>,
+    drive_problem: Mutex<Option<String>>,
+    connecting: AtomicBool,
+    connect_cancel: Arc<AtomicBool>,
+    flushing: AtomicBool,
+    queue: PendingQueue,
+    /// `(count, bytes)` of queued backups per game key, remembered between changes.
+    queue_stats: Mutex<Option<BTreeMap<String, (usize, u64)>>>,
+    queue_warning_bytes: AtomicU64,
+    app: OnceLock<AppHandle>,
+    #[cfg(test)]
+    progress_seen: Mutex<Vec<ProgressEvent>>,
+    /// How often the app decided "nothing is pending any more, exit now".
+    #[cfg(test)]
+    would_exit: AtomicUsize,
+}
+
+/// Marks a game busy for the duration of a backup's zip phase, a restore or a delete.
+struct Busy<'a> {
+    ctx: &'a AppCtx,
+    id: String,
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.ctx.activity.lock().unwrap().busy.remove(&self.id);
+        self.ctx.activity_changed.notify_all();
+        self.ctx.emit();
+        self.ctx.exit_if_closing();
+    }
+}
+
+/// Counts as pending work for as long as it lives, whatever else is or is not held.
+/// A backup holds one from start to finish, so there is no instant between its
+/// zipping and its uploading at which the app looks idle and may exit.
+struct Working<'a>(&'a AppCtx);
+
+impl<'a> Working<'a> {
+    fn new(ctx: &'a AppCtx) -> Self {
+        ctx.activity.lock().unwrap().settling += 1;
+        Working(ctx)
+    }
+}
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.activity.lock().unwrap().settling -= 1;
+        self.0.activity_changed.notify_all();
+        self.0.exit_if_closing();
+    }
+}
+
+/// Marks a game as having an upload in flight.
+struct Uploading<'a> {
+    ctx: &'a AppCtx,
+    id: String,
+}
+
+impl Drop for Uploading<'_> {
+    fn drop(&mut self) {
+        self.ctx.activity.lock().unwrap().uploading.remove(&self.id);
+        self.ctx.activity_changed.notify_all();
+        self.ctx.emit();
+        self.ctx.exit_if_closing();
+    }
+}
+
+/// Watches what happens to the calls a backup operation makes to the destination, so
+/// the "reconnect needed" state reflects real evidence: it is set when Google rejects
+/// the sign-in, and cleared only when a call to the destination actually succeeded.
+/// An operation that never reached Drive (or only queued locally) proves nothing.
+struct Observed<'a> {
+    inner: &'a dyn BackupProvider,
+    auth_error: Mutex<Option<String>>,
+    succeeded: AtomicBool,
+}
+
+impl<'a> Observed<'a> {
+    fn new(inner: &'a dyn BackupProvider) -> Self {
+        Observed { inner, auth_error: Mutex::new(None), succeeded: AtomicBool::new(false) }
+    }
+
+    fn see<T>(&self, result: Result<T>) -> Result<T> {
+        match &result {
+            Ok(_) => self.succeeded.store(true, Ordering::SeqCst),
+            Err(Error::Auth(message)) => *self.auth_error.lock().unwrap() = Some(message.clone()),
+            Err(_) => {}
+        }
+        result
+    }
+}
+
+impl BackupProvider for Observed<'_> {
+    fn label(&self) -> &'static str {
+        self.inner.label()
+    }
+    fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
+        self.see(self.inner.list(game_key))
+    }
+    fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup> {
+        self.see(self.inner.upload(game_key, file_name, zip_path, meta))
+    }
+    fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()> {
+        self.see(self.inner.download(game_key, id, dest))
+    }
+    fn remove(&self, game_key: &str, id: &str) -> Result<()> {
+        self.see(self.inner.remove(game_key, id))
+    }
+    fn upload_reporting(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta, progress: &dyn Fn(u64, u64)) -> Result<StoredBackup> {
+        self.see(self.inner.upload_reporting(game_key, file_name, zip_path, meta, progress))
+    }
+    fn download_reporting(&self, game_key: &str, id: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
+        self.see(self.inner.download_reporting(game_key, id, dest, progress))
+    }
+}
+
+fn clean_scratch(dir: &Path) {
+    // Leftovers from a crash mid-backup. Only this app's own scratch files are touched.
+    let Ok(read) = fs::read_dir(dir) else { return };
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if (name.starts_with("build-") || name.starts_with("restore-")) && name.ends_with(".zip") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn status(state: BackupState, message: impl Into<String>, queue_reason: Option<QueueReason>) -> BackupStatus {
+    BackupStatus { at: iso(Utc::now()), state, message: message.into(), queue_reason }
+}
+
+/// Lets through the first report of each stage, the last, and otherwise one per interval.
+struct Throttle {
+    last: Mutex<(Option<Instant>, Option<Stage>)>,
+}
+
+impl Throttle {
+    fn new() -> Self {
+        Throttle { last: Mutex::new((None, None)) }
+    }
+
+    fn pass(&self, stage: Stage, done: u64, total: u64) -> bool {
+        let mut last = self.last.lock().unwrap();
+        let due = last.0.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL);
+        let finished = total > 0 && done >= total;
+        if due || finished || last.1 != Some(stage) {
+            *last = (Some(Instant::now()), Some(stage));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl AppCtx {
+    pub fn new(data_dir: PathBuf, known: KnownDirs, http: Arc<dyn HttpClient>, secrets: Arc<dyn SecretStore>) -> Self {
+        let _ = fs::create_dir_all(&data_dir);
+        clean_scratch(&data_dir.join("work"));
+        AppCtx {
+            library: Mutex::new(LibraryStore::load(data_dir.join("library.json"), known.clone())),
+            settings: Mutex::new(SettingsStore::load(data_dir.join("settings.json"))),
+            queue: PendingQueue::new(data_dir.join("pending-uploads")),
+            sessions: SessionLog::new(data_dir.join("sessions.json")),
+            data_dir,
+            known,
+            activity: Mutex::new(Activity::default()),
+            activity_changed: Condvar::new(),
+            notices: Mutex::new(Vec::new()),
+            close_requested: AtomicBool::new(false),
+            steam: SteamClient::new(http.clone()),
+            artwork_jobs: Mutex::new(()),
+            artwork_files: Mutex::new(()),
+            artwork_queue: Mutex::new(None),
+            artwork_pending: AtomicUsize::new(0),
+            artwork_retry: AtomicBool::new(false),
+            artwork_epoch: Mutex::new(HashMap::new()),
+            http,
+            secrets,
+            secret_flags: Mutex::new(None),
+            drive: Mutex::new(None),
+            drive_problem: Mutex::new(None),
+            connecting: AtomicBool::new(false),
+            connect_cancel: Arc::new(AtomicBool::new(false)),
+            flushing: AtomicBool::new(false),
+            queue_stats: Mutex::new(None),
+            queue_warning_bytes: AtomicU64::new(QUEUE_WARNING_BYTES),
+            app: OnceLock::new(),
+            #[cfg(test)]
+            progress_seen: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            would_exit: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn attach(&self, app: AppHandle) {
+        let _ = self.app.set(app);
+    }
+
+    pub fn emit(&self) {
+        #[cfg(test)]
+        self.check_emit_cannot_deadlock();
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(STATE_EVENT, self.snapshot());
+        }
+    }
+
+    /// In the real app `emit` builds a snapshot, which takes every state lock in turn.
+    /// A caller that still holds one of them deadlocks, and since tests have no
+    /// window to emit to, they would never notice. So in tests every `emit` really
+    /// builds the snapshot, on another thread, and the test process is stopped with a
+    /// message if that does not come back: it means a lock was held across the call.
+    #[cfg(test)]
+    fn check_emit_cannot_deadlock(&self) {
+        std::thread::scope(|scope| {
+            let (done, finished) = mpsc::channel();
+            scope.spawn(move || {
+                let _ = self.snapshot();
+                let _ = done.send(());
+            });
+            if finished.recv_timeout(Duration::from_secs(20)).is_err() {
+                eprintln!("\nDEADLOCK: emit() was called while a state lock (library, settings, activity, notices, ...) was held by the caller.\n{}", std::backtrace::Backtrace::force_capture());
+                std::process::abort();
+            }
+        });
+    }
+
+    fn emit_progress(&self, event: ProgressEvent) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(PROGRESS_EVENT, &event);
+        }
+        #[cfg(test)]
+        self.progress_seen.lock().unwrap().push(event);
+    }
+
+    fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().get()
+    }
+
+    fn game(&self, id: &str) -> Result<Game> {
+        self.library.lock().unwrap().get(id)
+    }
+
+    /// Whether a client secret and a sign-in are stored. Looked up once and remembered;
+    /// everything in the app that changes a secret calls [`secrets_changed`](Self::secrets_changed).
+    fn secret_flags(&self) -> (bool, bool) {
+        let mut flags = self.secret_flags.lock().unwrap();
+        *flags.get_or_insert_with(|| {
+            let has = |name: &str| matches!(self.secrets.get(name), Ok(Some(v)) if !v.is_empty());
+            (has(SECRET_CLIENT_SECRET), has(SECRET_REFRESH_TOKEN))
+        })
+    }
+
+    fn secrets_changed(&self) {
+        *self.secret_flags.lock().unwrap() = None;
+    }
+
+    pub fn drive_status(&self) -> DriveStatus {
+        let settings = self.settings();
+        let problem = self.drive_problem.lock().unwrap().clone();
+        let has_client_id = !settings.gdrive_client_id.is_empty();
+        let (has_client_secret, has_sign_in) = self.secret_flags();
+        DriveStatus {
+            has_client_id,
+            has_client_secret,
+            connected: has_client_id && has_sign_in,
+            needs_reconnect: problem.is_some(),
+            problem,
+            account_email: settings.gdrive_account_email,
+            connecting: self.connecting.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Backups can be sent right now: Drive is connected and its sign-in has not been
+    /// rejected, or a backup folder is chosen.
+    fn destination_ready(settings: &Settings, drive: &DriveStatus) -> bool {
+        match settings.destination {
+            Destination::Gdrive => drive.connected && !drive.needs_reconnect,
+            Destination::Local => !settings.local_folder.is_empty(),
+        }
+    }
+
+    /// Queued backups per game key. Folder listings only, and only after something changed.
+    fn queue_stats(&self) -> BTreeMap<String, (usize, u64)> {
+        self.queue_stats.lock().unwrap().get_or_insert_with(|| self.queue.stats()).clone()
+    }
+
+    fn queue_changed(&self) {
+        *self.queue_stats.lock().unwrap() = None;
+    }
+
+    fn queued_count(&self) -> usize {
+        self.queue_stats().values().map(|(count, _)| count).sum()
+    }
+
+    /// Reporting state touches no disk and no credential store: everything here is
+    /// already in memory (the queue figures are remembered between changes).
+    pub fn snapshot(&self) -> AppState {
+        let settings = self.settings();
+        let drive = self.drive_status();
+        let destination_ready = Self::destination_ready(&settings, &drive);
+        let (mut running, running_since, mut busy, mut uploading) = {
+            let activity = self.activity.lock().unwrap();
+            let since: BTreeMap<String, String> = activity.running.iter().map(|(id, r)| (id.clone(), iso(r.started_at))).collect();
+            (
+                activity.running.keys().cloned().collect::<Vec<_>>(),
+                since,
+                activity.busy.iter().cloned().collect::<Vec<_>>(),
+                activity.uploading.iter().cloned().collect::<Vec<_>>(),
+            )
+        };
+        running.sort();
+        busy.sort();
+        uploading.sort();
+        let stats = self.queue_stats();
+        let queue_bytes: u64 = stats.values().map(|(_, bytes)| bytes).sum();
+        let mut games = self.library.lock().unwrap().list();
+        for game in &mut games {
+            game.pending_uploads = stats.get(&game.backup_key).map_or(0, |(count, _)| *count as u32);
+        }
+        let queue_warning = (!destination_ready && queue_bytes > self.queue_warning_bytes.load(Ordering::SeqCst)).then(|| {
+            format!(
+                "{} of backups are waiting on this PC because {}. They are kept (up to {} per game), but nothing is protected off this PC until they can be sent.",
+                human_size(queue_bytes),
+                match settings.destination {
+                    Destination::Gdrive if drive.needs_reconnect => "Google Drive needs reconnecting",
+                    Destination::Gdrive => "Google Drive is not connected",
+                    Destination::Local => "no backup folder is chosen",
+                },
+                settings.retention
+            )
+        });
+        AppState {
+            games,
+            running,
+            running_since,
+            busy,
+            uploading,
+            settings,
+            drive,
+            pending_uploads: stats.values().map(|(count, _)| count).sum(),
+            queue_bytes,
+            queue_warning,
+            notices: self.notices.lock().unwrap().clone(),
+            destination_ready,
+        }
+    }
+
+    fn notify(&self, kind: &'static str, game_id: Option<&str>, message: String) {
+        // One notice per kind and game: a repeat replaces the earlier one.
+        self.notices.lock().unwrap().retain(|n| !(n.kind == kind && n.game_id.as_deref() == game_id));
+        self.notices.lock().unwrap().push(Notice { id: random_hex(6), kind, game_id: game_id.map(str::to_string), message });
+    }
+
+    pub fn dismiss_notice(&self, id: &str) {
+        self.notices.lock().unwrap().retain(|n| n.id != id);
+        self.emit();
+    }
+
+    // ---- destinations ------------------------------------------------------------
+
+    fn drive_handle(&self) -> Result<(Arc<DriveAuth>, Arc<DriveProvider>)> {
+        let settings = self.settings();
+        let mut slot = self.drive.lock().unwrap();
+        if let Some(h) = slot.as_ref().filter(|h| h.client_id == settings.gdrive_client_id && h.root_folder == settings.gdrive_root_folder) {
+            return Ok((h.auth.clone(), h.provider.clone()));
+        }
+        let auth = Arc::new(DriveAuth::new(self.http.clone(), self.secrets.clone(), settings.gdrive_client_id.clone()));
+        let provider = Arc::new(DriveProvider::new(self.http.clone(), auth.clone(), settings.gdrive_root_folder.clone())?);
+        *slot = Some(DriveHandle {
+            client_id: settings.gdrive_client_id,
+            root_folder: settings.gdrive_root_folder,
+            auth: auth.clone(),
+            provider: provider.clone(),
+        });
+        Ok((auth, provider))
+    }
+
+    /// Forget the Drive handle and with it every remembered folder id and access token.
+    /// Those belong to one Google account; after a disconnect or a new sign-in they
+    /// must not be reused.
+    fn drop_drive_handle(&self) {
+        *self.drive.lock().unwrap() = None;
+    }
+
+    /// The configured destination. There is always one to hand back: when nothing is
+    /// set up (or Drive is not connected) it is a destination whose every call fails
+    /// with "not set up", which makes backups wait in the local queue instead of
+    /// being lost, and keeps queued backups listable, restorable and deletable.
+    fn provider(&self) -> Arc<dyn BackupProvider> {
+        let settings = self.settings();
+        match settings.destination {
+            Destination::Local if settings.local_folder.is_empty() => {
+                Arc::new(Unconfigured::new("the backup folder", "No backup folder is set. Choose one in Settings."))
+            }
+            Destination::Local => match LocalFolderProvider::new(&settings.local_folder) {
+                Ok(provider) => Arc::new(provider),
+                Err(e) => Arc::new(Unconfigured::new("the backup folder", e.to_string())),
+            },
+            // Not connected yet is handled by the Drive provider itself: it answers
+            // `NotConnected` without making a request.
+            Destination::Gdrive => match self.drive_handle() {
+                Ok((_, provider)) => provider,
+                Err(e) => Arc::new(Unconfigured::new("Google Drive", e.to_string())),
+            },
+        }
+    }
+
+    /// Run a backup operation against the configured destination. `reporting` names the
+    /// game and operation (`backup`, `restore`) whose progress the interface should see.
+    fn with_ctx<T>(&self, reporting: Option<(&str, &'static str)>, f: impl FnOnce(&BackupContext) -> T) -> T {
+        let provider = self.provider();
+        let observed = Observed::new(provider.as_ref());
+        let work = self.data_dir.join("work");
+        let throttle = Throttle::new();
+        let report = |p: backup::Progress| {
+            if let Some((game_id, op)) = reporting {
+                if throttle.pass(p.stage, p.done, p.total) {
+                    self.emit_progress(ProgressEvent { game_id: game_id.to_string(), op, stage: p.stage, done: p.done, total: p.total });
+                }
+            }
+        };
+        let ctx = BackupContext {
+            provider: &observed,
+            queue: Some(&self.queue),
+            known: &self.known,
+            work_dir: &work,
+            retention: self.settings().retention as usize,
+            progress: Some(&report),
+        };
+        let result = f(&ctx);
+        self.queue_changed();
+        self.note_drive(&observed);
+        result
+    }
+
+    /// Update the "reconnect needed" state from what the destination calls showed,
+    /// and tell the interface whenever it changes.
+    fn note_drive(&self, observed: &Observed) {
+        if self.settings().destination != Destination::Gdrive {
+            return;
+        }
+        let next = match observed.auth_error.lock().unwrap().take() {
+            Some(message) => Some(message),
+            None if observed.succeeded.load(Ordering::SeqCst) => None,
+            // Nothing reached Drive, so nothing was learned about the sign-in.
+            None => return,
+        };
+        let changed = {
+            let mut problem = self.drive_problem.lock().unwrap();
+            let changed = *problem != next;
+            *problem = next;
+            changed
+        };
+        if changed {
+            self.emit();
+        }
+    }
+
+    fn set_drive_problem(&self, next: Option<String>) {
+        *self.drive_problem.lock().unwrap() = next;
+    }
+
+    const BUSY_MESSAGE: &'static str = "A backup or restore is already running for this game.";
+
+    fn busy_guard(&self, id: &str) -> Busy<'_> {
+        Busy { ctx: self, id: id.to_string() }
+    }
+
+    /// Mark the game busy, or fail if it already is.
+    fn begin(&self, id: &str) -> Result<Busy<'_>> {
+        if !self.activity.lock().unwrap().busy.insert(id.to_string()) {
+            return Err(Error::validation(Self::BUSY_MESSAGE));
+        }
+        self.emit();
+        Ok(self.busy_guard(id))
+    }
+
+    /// Why the game cannot be claimed right now by something that needs it closed and idle.
+    fn refusal(activity: &Activity, id: &str, running_message: &str) -> Option<Error> {
+        if activity.running.contains_key(id) {
+            Some(Error::validation(running_message))
+        } else if activity.busy.contains(id) {
+            Some(Error::validation(Self::BUSY_MESSAGE))
+        } else {
+            None
+        }
+    }
+
+    /// Mark the game busy only if it is neither busy nor running, in one step.
+    fn begin_while_closed(&self, id: &str, running_message: &str) -> Result<Busy<'_>> {
+        {
+            let mut activity = self.activity.lock().unwrap();
+            if let Some(refused) = Self::refusal(&activity, id, running_message) {
+                return Err(refused);
+            }
+            activity.busy.insert(id.to_string());
+        }
+        self.emit();
+        Ok(self.busy_guard(id))
+    }
+
+    /// Mark the game busy, waiting for whatever currently holds it to finish.
+    fn begin_when_free(&self, id: &str) -> Busy<'_> {
+        {
+            let mut activity = self.activity.lock().unwrap();
+            while activity.busy.contains(id) {
+                activity = self.activity_changed.wait(activity).unwrap();
+            }
+            activity.busy.insert(id.to_string());
+        }
+        self.emit();
+        self.busy_guard(id)
+    }
+
+    /// Claim the game's upload slot, waiting for an upload already in flight to finish.
+    fn begin_upload(&self, id: &str) -> Uploading<'_> {
+        {
+            let mut activity = self.activity.lock().unwrap();
+            while activity.uploading.contains(id) {
+                activity = self.activity_changed.wait(activity).unwrap();
+            }
+            activity.uploading.insert(id.to_string());
+        }
+        self.emit();
+        Uploading { ctx: self, id: id.to_string() }
+    }
+
+    /// Claim the game's upload slot for the background flush: only if the game is
+    /// neither busy nor already uploading. Never waits.
+    fn try_begin_upload(&self, id: &str) -> Option<Uploading<'_>> {
+        {
+            let mut activity = self.activity.lock().unwrap();
+            if activity.busy.contains(id) || !activity.uploading.insert(id.to_string()) {
+                return None;
+            }
+        }
+        self.emit();
+        Some(Uploading { ctx: self, id: id.to_string() })
+    }
+
+    // ---- library -----------------------------------------------------------------
+
+    /// A save folder that contains the backup folder would back the backups up into
+    /// themselves, and a restore (which replaces the save folder) would delete them.
+    fn check_backup_folder_outside(save_folders: &[String], backup_folder: &str, game_name: &str) -> Result<()> {
+        if backup_folder.is_empty() {
+            return Ok(());
+        }
+        match save_folders.iter().find(|f| paths::is_inside(f, backup_folder)) {
+            Some(folder) => Err(Error::validation(format!(
+                "The backup folder \"{backup_folder}\" is inside the save folder \"{folder}\"{}. Backups must be kept outside the folders they protect, or a restore would delete them.",
+                if game_name.is_empty() { String::new() } else { format!(" of {game_name}") }
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub fn add_game(self: &Arc<Self>, input: &GameInput) -> Result<Game> {
+        if let Some(folders) = &input.save_folders {
+            Self::check_backup_folder_outside(folders, &self.settings().local_folder, "")?;
+        }
+        let game = self.library.lock().unwrap().add(input, Utc::now())?;
+        self.emit();
+        // Artwork is looked up afterwards, on its own; the add is already done.
+        self.auto_match(vec![game.id.clone()]);
+        Ok(game)
+    }
+
+    pub fn update_game(&self, id: &str, patch: &GamePatch) -> Result<Game> {
+        let before = self.game(id)?;
+        if let Some(folders) = &patch.save_folders {
+            Self::check_backup_folder_outside(folders, &self.settings().local_folder, "")?;
+        }
+        let game = self.library.lock().unwrap().update(id, patch)?;
+        if !paths::same_path(&before.exe_path, &game.exe_path) {
+            let _ = fs::remove_file(self.icon_path(id));
+        }
+        self.emit();
+        Ok(game)
+    }
+
+    pub fn remove_game(&self, id: &str) -> Result<()> {
+        let game = {
+            // Held across the removal, so a launch or backup cannot start in between.
+            let activity = self.activity.lock().unwrap();
+            if activity.running.contains_key(id) {
+                return Err(Error::validation("Close the game before removing it."));
+            }
+            if activity.busy.contains(id) {
+                return Err(Error::validation("A backup or restore is running for this game. Wait for it to finish before removing it."));
+            }
+            self.library.lock().unwrap().remove(id)?
+        };
+        if !game.cover_file.is_empty() {
+            let _ = fs::remove_file(self.data_dir.join("covers").join(&game.cover_file));
+        }
+        let _ = fs::remove_file(self.icon_path(id));
+        {
+            let _one_writer = self.artwork_files.lock().unwrap();
+            self.remove_art_files(id);
+        }
+        self.emit();
+        Ok(())
+    }
+
+    pub fn scan_folder(&self, folder: &str) -> Result<Vec<ScanCandidate>> {
+        if let Some(reason) = paths::unsupported_path_reason(folder) {
+            return Err(Error::validation(reason));
+        }
+        if !paths::is_drive_path(folder) || paths::has_dot_segments(folder) {
+            return Err(Error::validation("Pick a folder to scan."));
+        }
+        let found = scan::scan_folder(Path::new(folder))?;
+        let library = self.library.lock().unwrap();
+        Ok(found
+            .into_iter()
+            .map(|c| ScanCandidate {
+                already_in_library: library.has_exe(&c.exe_path) || c.alternatives.iter().any(|a| library.has_exe(a)),
+                name: c.name,
+                exe_path: c.exe_path,
+                folder: c.folder,
+                alternatives: c.alternatives,
+            })
+            .collect())
+    }
+
+    pub fn suggest_save_folders(&self, id: &str) -> Result<Vec<SaveSuggestion>> {
+        let game = self.game(id)?;
+        let roots = default_search_roots(&self.known);
+        Ok(suggest_save_folders(&SuggestInput {
+            name: &game.name,
+            exe_path: &game.exe_path,
+            roots: &roots,
+            existing: &game.save_folders,
+            known: &self.known,
+            limit: 8,
+        }))
+    }
+
+    // ---- cover art ---------------------------------------------------------------
+
+    fn icon_path(&self, id: &str) -> PathBuf {
+        self.data_dir.join("icons").join(format!("{id}.png"))
+    }
+
+    pub fn get_cover(&self, id: &str) -> Result<Option<CoverArt>> {
+        let game = self.game(id)?;
+        if !game.cover_file.is_empty() {
+            if let Ok(bytes) = fs::read(self.data_dir.join("covers").join(&game.cover_file)) {
+                return Ok(Some(CoverArt { kind: "image", data_url: art::data_url("image/jpeg", &bytes) }));
+            }
+        }
+        let cached = self.icon_path(id);
+        if let Ok(bytes) = fs::read(&cached) {
+            return Ok(Some(CoverArt { kind: "icon", data_url: art::data_url("image/png", &bytes) }));
+        }
+        let Some(png) = art::extract_exe_icon_png(Path::new(&game.exe_path)) else { return Ok(None) };
+        let _ = fireplace_core::fsutil::write_atomic(&cached, &png);
+        Ok(Some(CoverArt { kind: "icon", data_url: art::data_url("image/png", &png) }))
+    }
+
+    pub fn set_cover_from(&self, id: &str, source: &Path) -> Result<Game> {
+        let before = self.game(id)?;
+        // A fresh name per import so the UI never shows a stale cached image.
+        let file = format!("{id}-{}.jpg", random_hex(4));
+        art::import_cover(source, &self.data_dir.join("covers").join(&file)).map_err(Error::Validation)?;
+        let game = self.library.lock().unwrap().set_cover(id, &file)?;
+        if !before.cover_file.is_empty() {
+            let _ = fs::remove_file(self.data_dir.join("covers").join(&before.cover_file));
+        }
+        self.emit();
+        Ok(game)
+    }
+
+    pub fn clear_cover(&self, id: &str) -> Result<Game> {
+        let before = self.game(id)?;
+        let game = self.library.lock().unwrap().set_cover(id, "")?;
+        if !before.cover_file.is_empty() {
+            let _ = fs::remove_file(self.data_dir.join("covers").join(&before.cover_file));
+        }
+        self.emit();
+        Ok(game)
+    }
+
+    // ---- launching ---------------------------------------------------------------
+
+    fn game_dir(game: &Game) -> String {
+        paths::parent_dir(&game.exe_path).unwrap_or_default()
+    }
+
+    /// The executable as it really is on disk, checked again right before it is run.
+    /// The check made when the game was added only read the path as text; a junction,
+    /// or a library file edited by hand, could still lead into the Windows folder.
+    fn launch_target(&self, game: &Game) -> Result<()> {
+        let Ok(real) = fs::canonicalize(&game.exe_path) else {
+            return Ok(()); // missing: `launch` reports that in its own words
+        };
+        let real = real.to_string_lossy().into_owned();
+        let real = real.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).or_else(|| real.strip_prefix(r"\\?\").map(str::to_string)).unwrap_or(real);
+        if !real.to_lowercase().ends_with(".exe") {
+            return Err(Error::validation("This game's executable does not lead to a .exe file, so it was not started."));
+        }
+        fireplace_core::library::check_exe_allowed(&real, &self.known)
+            .map_err(|_| Error::validation("This game's executable leads into the Windows folder, so it was not started. Edit the game and choose its real executable."))
+    }
+
+    pub fn launch_game(self: &Arc<Self>, id: &str) -> Result<()> {
+        let game = self.game(id)?;
+        self.launch_target(&game)?;
+        if game.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
+            // A restore of this game was cut short. Put the save folder right first
+            // (holding the game while that is done); if that is not possible now, the
+            // game is not started on a half-swapped save folder.
+            let _busy = self.begin_while_closed(id, "This game is already running.")?;
+            self.settle_restores(&game, false)?;
+        }
+        let started_at = Utc::now();
+        {
+            // Checked and claimed in one step: no second launch, and no launch while a
+            // restore is swapping the save files underneath the game. An upload in
+            // flight is no obstacle: it reads a finished zip, not the save folder.
+            let mut activity = self.activity.lock().unwrap();
+            if activity.busy.contains(id) {
+                return Err(Error::validation("A backup or restore is running for this game. Wait for it to finish, then play."));
+            }
+            if activity.running.contains_key(id) {
+                return Err(Error::validation("This game is already running."));
+            }
+            activity.running.insert(id.to_string(), RunningGame { started_at, stopper: None });
+        }
+        let cwd = if game.cwd.is_empty() { Self::game_dir(&game) } else { game.cwd.clone() };
+        let process = match launch::launch(&game.exe_path, &game.args, &cwd) {
+            Ok(process) => process,
+            Err(e) => {
+                self.activity.lock().unwrap().running.remove(id);
+                self.activity_changed.notify_all();
+                return Err(Error::Other(e));
+            }
+        };
+        // On disk before anything else, so the session survives whatever happens to this app.
+        self.sessions.begin(Session {
+            game_id: id.to_string(),
+            processes: session_processes(process.processes()),
+            started_at: iso(started_at),
+            last_seen: iso(started_at),
+        });
+        let _ = self.library.lock().unwrap().set_last_played(id, started_at);
+        self.follow(id, process, started_at);
+        Ok(())
+    }
+
+    /// Wait for a running game on its own thread, then finish its session.
+    fn follow(self: &Arc<Self>, id: &str, process: launch::Running, started_at: DateTime<Utc>) {
+        let stopper = process.stopper().map(Arc::new);
+        self.activity.lock().unwrap().running.insert(id.to_string(), RunningGame { started_at, stopper });
+        self.emit();
+        let ctx = Arc::clone(self);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            // Each heartbeat records the game's current processes, so that a restarted
+            // Fireplace can find the game even if the process first started was only
+            // a launcher stub that has long since exited.
+            process.wait_ticking(SESSION_HEARTBEAT, |processes| ctx.sessions.touch(&id, &iso(Utc::now()), session_processes(processes)));
+            let seconds = (Utc::now() - started_at).num_seconds().max(0) as u64;
+            ctx.finish_session(&id, started_at, seconds);
+        });
+    }
+
+    /// What happens when a play session ends: playtime is recorded and, if the game
+    /// has save folders and the setting is on, its saves are backed up.
+    fn finish_session(self: &Arc<Self>, id: &str, started_at: DateTime<Utc>, seconds: u64) {
+        // The game may have been removed from the library meanwhile; that is fine.
+        let _ = self.library.lock().unwrap().record_session(id, started_at, seconds);
+        let has_saves = self.game(id).map(|g| !g.save_folders.is_empty()).unwrap_or(false);
+        let backing_up = has_saves && self.settings().auto_backup_on_exit;
+        let claim = {
+            // One step under one lock: "running" becomes "busy" (and "settling"), so
+            // there is no instant at which the game is neither. Play stays refused
+            // until the exit backup has finished zipping the saves.
+            let mut activity = self.activity.lock().unwrap();
+            activity.running.remove(id);
+            activity.settling += 1;
+            // If something else already holds the game, the backup waits its turn below.
+            (backing_up && activity.busy.insert(id.to_string())).then(|| self.busy_guard(id))
+        };
+        self.sessions.end(id);
+        self.activity_changed.notify_all();
+        self.emit();
+        if backing_up {
+            // The outcome, including any failure, is recorded on the game and shown in the UI.
+            let _ = self.backup_claimed(id, BackupKind::Auto, claim);
+        }
+        self.activity.lock().unwrap().settling -= 1;
+        self.activity_changed.notify_all();
+        self.emit();
+        self.exit_if_closing();
+    }
+
+    /// End a running game (and whatever it started). Its session then finishes the
+    /// usual way: playtime recorded, saves backed up.
+    pub fn stop_game(&self, id: &str) -> Result<()> {
+        self.game(id)?;
+        let stopper = match self.activity.lock().unwrap().running.get(id) {
+            Some(running) => running.stopper.clone(),
+            None => return Err(Error::validation("This game is not running.")),
+        };
+        match stopper {
+            Some(stopper) => stopper.stop().map_err(Error::Other),
+            None => Err(Error::validation("Windows did not give Fireplace the means to end this game. Close it from the game itself or from Task Manager.")),
+        }
+    }
+
+    pub fn set_favorite(&self, id: &str, favorite: bool) -> Result<Game> {
+        let game = self.library.lock().unwrap().set_favorite(id, favorite)?;
+        self.emit();
+        Ok(game)
+    }
+
+    pub fn open_game_folder(&self, id: &str) -> Result<()> {
+        open_folder(&Self::game_dir(&self.game(id)?))
+    }
+
+    pub fn open_save_folder(&self, id: &str, index: usize) -> Result<()> {
+        let game = self.game(id)?;
+        let folder = game.save_folders.get(index).ok_or_else(|| Error::validation("Save folder not found."))?;
+        open_folder(folder)
+    }
+
+    // ---- start-up: settle what an earlier run left unfinished ---------------------
+
+    /// Run once at start, before anything else is done with the library.
+    pub fn startup(self: &Arc<Self>) {
+        self.recover_restores();
+        self.settle_sessions();
+        if self.settings().auto_artwork {
+            // Games Steam could not be asked about last time (offline, rate limited).
+            let waiting: Vec<String> = self.unchecked_artwork_ids();
+            self.auto_match(waiting);
+        }
+        self.emit();
+    }
+
+    /// Undo any restore that was cut short by a crash or power loss, and say so.
+    fn recover_restores(&self) {
+        // The list is taken first and the lock let go: settling a restore reports
+        // state, and reporting state reads the library.
+        let games = self.library.lock().unwrap().list();
+        for game in games {
+            let _ = self.settle_restores(&game, true);
+        }
+    }
+
+    /// Settle an interrupted restore of this game, if there is one, and tell the user
+    /// truthfully what was done. `Err` while one remains unsettled: the game must not
+    /// be played, backed up or restored on a half-swapped save folder.
+    ///
+    /// Must only be called while the game is held (busy) or at startup, never while a
+    /// restore of it could be running.
+    fn settle_restores(&self, game: &Game, at_startup: bool) -> Result<()> {
+        let list = |paths: &[PathBuf]| paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join(" and ");
+        let mut unsettled = false;
+        for folder in &game.save_folders {
+            let folder = Path::new(folder);
+            let recovery = if at_startup { archive::recover_at_startup(folder) } else { archive::recover_interrupted(folder) };
+            match recovery {
+                None => {}
+                Some(Recovery::RolledBack { kept, .. }) => self.notify(
+                    "restoreRecovered",
+                    Some(&game.id),
+                    format!(
+                        "A restore of {} was interrupted (Fireplace or the PC stopped part-way, or a file was in use). Its saves have been put back exactly as they were before that restore. Restore the backup again if you still want it.{}",
+                        game.name,
+                        if kept.is_empty() { String::new() } else { format!(" Some files that could not be accounted for were kept in {}.", list(&kept)) }
+                    ),
+                ),
+                Some(Recovery::MovedOn { leftovers, .. }) => self.notify(
+                    "restoreLeftovers",
+                    Some(&game.id),
+                    format!(
+                        "An earlier restore of {} was interrupted, and its saves have changed since. Fireplace left the saves exactly as they are now and undid nothing. The files from before that restore are kept in {}; delete that folder once you are sure you do not need them.",
+                        game.name,
+                        list(&leftovers)
+                    ),
+                ),
+                Some(Recovery::Failed { originals, reason, .. }) => {
+                    unsettled = true;
+                    self.notify(
+                        "restoreRecoveryFailed",
+                        Some(&game.id),
+                        format!(
+                            "A restore of {} was interrupted and could not be undone yet ({reason}). Nothing has been deleted: the save files that were being replaced are in {}. Close anything using the save folder; Fireplace tries again the next time you play, back up or restore this game, or start Fireplace. Until then the game is held.",
+                            game.name,
+                            list(&originals)
+                        ),
+                    );
+                }
+            }
+        }
+        if unsettled || game.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
+            self.emit();
+            return Err(Error::validation(backup::UNFINISHED_RESTORE));
+        }
+        Ok(())
+    }
+
+    /// The user's way out when an interrupted restore cannot be undone: keep the saves
+    /// as they are now and set the restore's leftovers aside. Nothing is deleted.
+    pub fn abandon_interrupted_restore(&self, id: &str) -> Result<Vec<String>> {
+        let game = self.game(id)?;
+        let _busy = self.begin_while_closed(id, "Close the game first.")?;
+        let mut aside: Vec<PathBuf> = Vec::new();
+        for folder in &game.save_folders {
+            aside.extend(archive::abandon_interrupted(Path::new(folder)));
+        }
+        let folders: Vec<String> = aside.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        self.notices.lock().unwrap().retain(|n| !(n.kind == "restoreRecoveryFailed" && n.game_id.as_deref() == Some(id)));
+        if !folders.is_empty() {
+            self.notify(
+                "restoreLeftovers",
+                Some(id),
+                format!(
+                    "The interrupted restore of {} was set aside and its saves were left as they are now. Check them before you play: the save folder may hold a mixture of older and newer files, or be empty. The files from before that restore are kept in {} (in its \"old\" folder); copy back what you need, and delete that folder once you are sure you do not need it.",
+                    game.name,
+                    folders.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" and ")
+                ),
+            );
+        }
+        Ok(folders)
+    }
+
+    /// Deal with play sessions that were still open when Fireplace last stopped.
+    fn settle_sessions(self: &Arc<Self>) {
+        for session in self.sessions.load() {
+            let Ok(game) = self.game(&session.game_id) else {
+                self.sessions.end(&session.game_id);
+                continue;
+            };
+            let parse = |text: &str| DateTime::parse_from_rfc3339(text).ok().map(|t| t.with_timezone(&Utc));
+            let Some(started_at) = parse(&session.started_at) else {
+                self.sessions.end(&session.game_id);
+                continue;
+            };
+            let recorded: Vec<launch::ProcessRef> = session.processes.iter().map(|p| launch::ProcessRef { pid: p.pid, created: p.created }).collect();
+            // Any of the game's processes still running means the game is: the one
+            // first started may have been a launcher stub that is long gone.
+            let identity = launch::GameIdentity { exe: &game.exe_path, windows_dir: self.known.system_root.as_deref() };
+            if let Some(process) = launch::reattach(&recorded, &identity) {
+                // Still running: carry on as if Fireplace had never stopped.
+                self.follow(&game.id, process, started_at);
+                continue;
+            }
+            // It ended while nobody was watching. The last heartbeat is the latest
+            // moment it is known to have been running.
+            let last_seen = parse(&session.last_seen).unwrap_or(started_at);
+            let seconds = (last_seen - started_at).num_seconds().max(0) as u64;
+            // Say only what will really happen next.
+            let backing_up = !game.save_folders.is_empty() && self.settings().auto_backup_on_exit;
+            self.notify(
+                "sessionRecovered",
+                Some(&game.id),
+                format!(
+                    "Fireplace stopped while {} was running. {} of that session were recorded{}",
+                    game.name,
+                    human_duration(seconds),
+                    if backing_up { ", and its saves are being backed up now." } else { ". Its saves were not backed up (backup on exit is off, or the game has no save folder)." }
+                ),
+            );
+            let ctx = Arc::clone(self);
+            // In the background: the exit backup may take a while and must not delay start-up.
+            // `finish_session` counts the game as settling from the moment it starts.
+            ctx.activity.lock().unwrap().running.insert(game.id.clone(), RunningGame { started_at, stopper: None });
+            std::thread::spawn(move || ctx.finish_session(&session.game_id, started_at, seconds));
+        }
+    }
+
+    // ---- closing ------------------------------------------------------------------
+
+    /// What would be lost or cut short if the app exited this instant; `None` if nothing.
+    pub fn pending_work(&self) -> Option<String> {
+        let (running, busy, uploading, settling) = {
+            let a = self.activity.lock().unwrap();
+            (a.running.keys().cloned().collect::<Vec<_>>(), a.busy.len(), a.uploading.len(), a.settling)
+        };
+        if !running.is_empty() {
+            let mut names: Vec<String> = running.iter().filter_map(|id| self.game(id).ok()).map(|g| g.name).collect();
+            names.sort();
+            return Some(match names.as_slice() {
+                [] => "A game is still running.".to_string(),
+                [one] => format!("{one} is still running."),
+                many => format!("{} are still running.", many.join(", ")),
+            });
+        }
+        if busy > 0 || uploading > 0 || settling > 0 || self.flushing.load(Ordering::SeqCst) {
+            return Some("A backup is still being made or uploaded.".to_string());
+        }
+        None
+    }
+
+    /// The user closed the window. `true`: nothing is pending, exit now. `false`: keep
+    /// running out of sight (the caller hides the window) and exit by itself as soon
+    /// as the running games have ended and their backups are done.
+    pub fn request_close(&self) -> bool {
+        // The flag goes up before looking. The other way round, the last piece of
+        // work could finish between the look and the flag: its own "exit if closing"
+        // would then see no flag, and the app would sit hidden for ever with nothing
+        // left to make it exit.
+        self.close_requested.store(true, Ordering::SeqCst);
+        if self.pending_work().is_none() {
+            self.close_requested.store(false, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
+    /// The window was opened again: stay.
+    pub fn cancel_close(&self) {
+        self.close_requested.store(false, Ordering::SeqCst);
+    }
+
+    /// True when a close was asked for and the last pending work has just finished.
+    pub fn ready_to_exit(&self) -> bool {
+        self.close_requested.load(Ordering::SeqCst) && self.pending_work().is_none()
+    }
+
+    fn exit_if_closing(&self) {
+        if self.ready_to_exit() {
+            #[cfg(test)]
+            self.would_exit.fetch_add(1, Ordering::SeqCst);
+            if let Some(app) = self.app.get() {
+                app.exit(0);
+            }
+        }
+    }
+
+    // ---- backups -----------------------------------------------------------------
+
+    /// Back up one game.
+    ///
+    /// Only the short first part (zipping the save folder into the local queue) holds
+    /// the game: sending the zip happens afterwards, with the game free to be played.
+    /// A manual backup is refused while the game is running or busy. The automatic
+    /// backup after a play session never gives up like that: it waits its turn,
+    /// because those are exactly the saves that have just changed.
+    pub fn backup(self: &Arc<Self>, id: &str, kind: BackupKind) -> Result<BackupOutcome> {
+        self.backup_claimed(id, kind, None)
+    }
+
+    /// [`backup`](Self::backup), optionally with the game already claimed by the caller
+    /// (the end of a play session claims it in the same step that ends "running").
+    fn backup_claimed(self: &Arc<Self>, id: &str, kind: BackupKind, claimed: Option<Busy<'_>>) -> Result<BackupOutcome> {
+        const RUNNING: &str = "Close the game before backing up its saves, so the backup is not taken half-way through a save.";
+        let game = self.game(id)?;
+        if kind != BackupKind::Auto {
+            // Refused before anything is asked of the destination, and without touching the game's status.
+            let refusal = Self::refusal(&self.activity.lock().unwrap(), id, RUNNING);
+            if let Some(refused) = refusal {
+                return Err(refused);
+            }
+        }
+        // Pending from here to the end, across the hand-over from zipping to uploading.
+        let _working = Working::new(self);
+        let mut refused = false;
+        let result = self.with_ctx(Some((id, "backup")), |ctx| -> Result<BackupOutcome> {
+            let list = |game: &Game| if game.save_folders.is_empty() { Ok(Vec::new()) } else { ctx.provider.list(&game.backup_key) };
+            let (prepared, key) = {
+                let (_busy, remote) = match kind {
+                    BackupKind::Auto => {
+                        // The game is held from here to the end of zipping, the
+                        // destination listing included: at no point is it free to be
+                        // started while its exit backup is still to be taken.
+                        let busy = match claimed {
+                            Some(busy) => busy,
+                            None => self.begin_when_free(id),
+                        };
+                        // Second line of defence: never zip the saves of a running game.
+                        if self.activity.lock().unwrap().running.contains_key(id) {
+                            return Ok(BackupOutcome {
+                                state: BackupState::Skipped,
+                                message: "Not backed up just now: the game is running again. Its saves will be backed up when it closes.".into(),
+                                backup: None,
+                                queue_reason: None,
+                                skipped_links: Vec::new(),
+                            });
+                        }
+                        (busy, list(&self.game(id)?))
+                    }
+                    _ => {
+                        // Asked before the game is held (the claim re-checks that it is closed).
+                        let remote = list(&game);
+                        (self.begin_while_closed(id, RUNNING).inspect_err(|_| refused = true)?, remote)
+                    }
+                };
+                // Read after the wait: the save folders may have been edited in the meantime.
+                let game = self.game(id)?;
+                self.settle_restores(&game, false)?;
+                let prepared = backup::prepare_backup(ctx, &game, kind, Utc::now(), remote)?;
+                self.queue_changed();
+                (prepared, game.backup_key)
+            };
+            match prepared {
+                Prepared::Skipped(outcome) => Ok(outcome),
+                Prepared::Queued(queued) => {
+                    let _uploading = self.begin_upload(id);
+                    backup::send_queued(ctx, &key, queued)
+                }
+            }
+        });
+        if refused {
+            return result;
+        }
+        let recorded = match &result {
+            Ok(outcome) => status(outcome.state, outcome.message.clone(), outcome.queue_reason),
+            Err(e) => status(BackupState::Error, e.to_string(), None),
+        };
+        let _ = self.library.lock().unwrap().set_backup_status(id, recorded);
+        self.emit();
+        if kind == BackupKind::Manual && self.queued_count() > 0 {
+            // A manual backup is a good moment to retry whatever is waiting.
+            self.flush_in_background();
+        }
+        result
+    }
+
+    pub fn list_backups(&self, id: &str) -> Result<BackupList> {
+        let game = self.game(id)?;
+        let (backups, error) = self.with_ctx(None, |ctx| backup::list_backups(ctx, &game));
+        // "Nothing is set up yet" is a state the interface already shows calmly, not a
+        // failure to list: there is simply no destination to list.
+        let error = error.filter(|e| !e.is_not_set_up()).map(|e| e.to_string());
+        Ok(BackupList { backups, error })
+    }
+
+    pub fn restore_backup(self: &Arc<Self>, id: &str, backup_id: &str, confirmed: bool) -> Result<RestoreOutcome> {
+        if !confirmed {
+            return Err(Error::validation("Restoring overwrites the current saves and must be confirmed."));
+        }
+        let game = self.game(id)?;
+        // A restore replaces whole save folders. If another game's saves live in or
+        // around one of them (possible in libraries made by earlier versions), it
+        // would roll that game back too.
+        if let Some((other, theirs, mine)) = self.library.lock().unwrap().save_folder_conflict(id, &game.save_folders) {
+            return Err(Error::validation(format!(
+                "Restore refused: this game's save folder \"{mine}\" overlaps the save folder \"{theirs}\" of {other}, so restoring would also replace that game's saves. Give each game a save folder of its own, then restore."
+            )));
+        }
+        let outcome = {
+            let _busy = self.begin_while_closed(id, "Close the game before restoring a backup.")?;
+            // An upload of this game already in flight is let finish first, and none
+            // can start during the restore: a queued backup must not change into a
+            // stored one (with a new id) underneath the restore that is using it.
+            let _uploading = self.begin_upload(id);
+            // Checked every time, not only at startup: an earlier restore that was cut
+            // short is undone (or found to be beyond undoing) before another begins.
+            self.settle_restores(&game, false)?;
+            let restored = self.with_ctx(Some((id, "restore")), |ctx| backup::restore_backup(ctx, &game, backup_id, Utc::now()));
+            if restored.is_err() && game.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
+                // The swap failed part-way and could not be undone on the spot. The
+                // game is now held; the notice is where the user finds the way out.
+                self.notify(
+                    "restoreRecoveryFailed",
+                    Some(id),
+                    format!(
+                        "A restore of {} stopped part-way and could not be undone yet. Nothing has been deleted. Close anything using the save folder; Fireplace tries again the next time you play, back up or restore this game, or start Fireplace. Until then the game is held.",
+                        game.name
+                    ),
+                );
+                self.emit();
+            }
+            restored?
+        };
+        // The game's status now describes where its saves stand after the restore.
+        let state = if outcome.safety_state == BackupState::Queued { BackupState::Queued } else { BackupState::Ok };
+        let recorded = status(state, format!("Restored a backup. {}", outcome.safety_message), outcome.safety_queue_reason);
+        let _ = self.library.lock().unwrap().set_backup_status(id, recorded);
+        self.emit();
+        if state == BackupState::Queued {
+            self.flush_in_background();
+        }
+        Ok(outcome)
+    }
+
+    pub fn delete_backup(&self, id: &str, backup_id: &str) -> Result<()> {
+        let game = self.game(id)?;
+        let listing = {
+            let _busy = self.begin(id)?;
+            // A queued backup may be in the flush worker's hands right now: wait for
+            // that upload to finish (and keep new ones out) before touching its file.
+            let _uploading = backup_id.starts_with(fireplace_core::provider::PENDING_PREFIX).then(|| self.begin_upload(id));
+            self.with_ctx(None, |ctx| {
+                backup::delete_backup(ctx, &game, backup_id)?;
+                Ok::<_, Error>(backup::list_backups(ctx, &game))
+            })?
+        };
+        self.refresh_status_from(&game, listing);
+        self.emit();
+        Ok(())
+    }
+
+    /// After a backup has been deleted, make the game's status describe what is left:
+    /// the newest remaining backup, or none.
+    fn refresh_status_from(&self, game: &Game, (backups, error): (Vec<BackupSummary>, Option<Error>)) {
+        let previous = self.game(&game.id).ok().and_then(|g| g.last_backup);
+        let next = match backups.first() {
+            Some(newest) if newest.pending => {
+                let reason = previous.as_ref().and_then(|p| p.queue_reason).or(Some(match &error {
+                    Some(e) if e.is_not_set_up() => QueueReason::NotSetUp,
+                    _ => QueueReason::Unreachable,
+                }));
+                Some(status(BackupState::Queued, "The newest backup is waiting on this PC to be uploaded.", reason))
+            }
+            Some(newest) => {
+                let mut recorded = status(BackupState::Ok, "The newest backup is safely stored.", None);
+                recorded.at = newest.created_at.clone();
+                Some(recorded)
+            }
+            // The destination could not be asked, so what is left there is unknown: say nothing new.
+            None if error.as_ref().is_some_and(|e| !e.is_not_set_up()) => return,
+            None => None,
+        };
+        let mut library = self.library.lock().unwrap();
+        let _ = match next {
+            Some(recorded) => library.set_backup_status(&game.id, recorded),
+            None => library.clear_backup_status(&game.id),
+        };
+    }
+
+    fn flush_in_background(self: &Arc<Self>) {
+        let ctx = Arc::clone(self);
+        std::thread::spawn(move || {
+            let _ = ctx.flush_uploads();
+        });
+    }
+
+    /// Try to upload everything in the local queue. Safe to call at any time. Games
+    /// that are busy or already uploading are left for the next round.
+    pub fn flush_uploads(&self) -> Result<FlushReport> {
+        struct Flushing<'a>(&'a AppCtx);
+        impl Drop for Flushing<'_> {
+            fn drop(&mut self) {
+                self.0.flushing.store(false, Ordering::SeqCst);
+                self.0.exit_if_closing();
+            }
+        }
+        if self.flushing.swap(true, Ordering::SeqCst) {
+            return Ok(FlushReport { remaining: self.queued_count(), ..Default::default() });
+        }
+        let _flushing = Flushing(self);
+
+        let settings = self.settings();
+        let drive = self.drive_status();
+        if !Self::destination_ready(&settings, &drive) {
+            // Nothing to try against. The backups keep waiting and their status stays as it is.
+            let waiting_for = match settings.destination {
+                Destination::Gdrive if drive.connected => {
+                    drive.problem.unwrap_or_else(|| "Google Drive needs reconnecting. Reconnect it in Settings.".to_string())
+                }
+                Destination::Gdrive => Error::NotConnected.to_string(),
+                Destination::Local => "No backup folder is set. Choose one in Settings.".to_string(),
+            };
+            return Ok(FlushReport {
+                remaining: self.queued_count(),
+                needs_reconnect: drive.needs_reconnect,
+                error: Some(waiting_for),
+                ..Default::default()
+            });
+        }
+
+        let games = self.library.lock().unwrap().list();
+        let id_of = |key: &str| games.iter().find(|g| g.backup_key == key).map(|g| g.id.clone());
+        let throttle = Throttle::new();
+        let progress = |key: &str, done: u64, total: u64| {
+            if let Some(game_id) = id_of(key) {
+                if throttle.pass(Stage::Uploading, done, total) {
+                    self.emit_progress(ProgressEvent { game_id, op: "upload", stage: Stage::Uploading, done, total });
+                }
+            }
+        };
+        let mut report = self.with_ctx(None, |ctx| {
+            backup::flush_queue_reporting(
+                ctx.provider,
+                &self.queue,
+                ctx.retention,
+                |key| match id_of(key) {
+                    // `None` leaves the game for later: it is busy, or already uploading.
+                    Some(id) => self.try_begin_upload(&id).map(Some),
+                    // Backups of a game that has since been removed still go up.
+                    None => Some(None),
+                },
+                &progress,
+            )
+        });
+        for failure in &mut report.failures {
+            failure.game_id = id_of(&failure.game_key);
+        }
+
+        for game in &games {
+            let current = self.game(&game.id).ok().and_then(|g| g.last_backup);
+            let failure = report.failures.iter().find(|f| f.game_key == game.backup_key);
+            let next = if let Some(failure) = failure {
+                // Still safe on this PC, so not an error; but say why it has not gone up.
+                let reason = if failure.message == fireplace_core::drive::STORAGE_FULL {
+                    QueueReason::StorageFull
+                } else if report.needs_reconnect {
+                    QueueReason::SignInExpired
+                } else {
+                    QueueReason::Unreachable
+                };
+                Some(status(
+                    BackupState::Queued,
+                    format!("A backup is still waiting on this PC. The last attempt to send it failed: {}", failure.message),
+                    Some(reason),
+                ))
+            } else {
+                let was_waiting = current.as_ref().is_some_and(|s| matches!(s.state, BackupState::Queued));
+                let went_up = report.uploaded_keys.contains(&game.backup_key);
+                let none_left = !self.queue_stats().contains_key(&game.backup_key);
+                ((was_waiting || went_up) && none_left).then(|| status(BackupState::Ok, "The queued backup has been uploaded.", None))
+            };
+            if let Some(next) = next {
+                // Do not rewrite an identical status every round.
+                if current.as_ref().is_none_or(|c| c.state != next.state || c.message != next.message) {
+                    let _ = self.library.lock().unwrap().set_backup_status(&game.id, next);
+                }
+            }
+        }
+        self.emit();
+        Ok(report)
+    }
+
+    /// Runs for the life of the app: uploads queued backups once things are reachable.
+    pub fn spawn_upload_worker(self: &Arc<Self>) {
+        let ctx = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            loop {
+                if ctx.queued_count() > 0 {
+                    let _ = ctx.flush_uploads();
+                }
+                std::thread::sleep(Duration::from_secs(300));
+            }
+        });
+    }
+
+    // ---- settings and Google Drive -------------------------------------------------
+
+    pub fn update_settings(self: &Arc<Self>, patch: &SettingsPatch) -> Result<Settings> {
+        let before = self.settings();
+        if let Some(folder) = patch.local_folder.as_deref().filter(|f| !f.is_empty()) {
+            if let Some(reason) = paths::unsupported_path_reason(folder) {
+                return Err(Error::validation(format!("Backup folder: {reason}")));
+            }
+            if !Path::new(folder).is_dir() {
+                return Err(Error::validation("That backup folder does not exist."));
+            }
+            let games = self.library.lock().unwrap().list();
+            for game in games {
+                Self::check_backup_folder_outside(&game.save_folders, folder, &game.name)?;
+            }
+        }
+        let after = self.settings.lock().unwrap().update(patch)?;
+        if after.gdrive_client_id != before.gdrive_client_id {
+            // A sign-in and a client secret both belong to the OAuth client they came with.
+            let _ = self.secrets.delete(SECRET_REFRESH_TOKEN);
+            // The secret belongs to the client it came with. Entering the secret first
+            // and the Client ID second is a perfectly natural order, though: a secret
+            // stored while there was no Client ID yet is the new client's, and stays.
+            if !before.gdrive_client_id.is_empty() {
+                let _ = self.secrets.delete(SECRET_CLIENT_SECRET);
+            }
+            self.secrets_changed();
+            self.drop_drive_handle();
+            self.set_drive_problem(None);
+        }
+        self.emit();
+        if after.auto_artwork && !before.auto_artwork {
+            // Switched on: catch up on the games Steam has not been asked about yet.
+            // (Games it had no match for, or whose artwork the user removed, are left
+            // alone; `match_all_artwork` asks about those again on request.)
+            let waiting = self.unchecked_artwork_ids();
+            self.auto_match(waiting);
+        }
+        Ok(after)
+    }
+
+    pub fn set_drive_secret(&self, secret: &str) -> Result<DriveStatus> {
+        let secret = secret.trim();
+        if secret.len() > 256 || secret.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(Error::validation("That does not look like a client secret."));
+        }
+        if secret.is_empty() {
+            self.secrets.delete(SECRET_CLIENT_SECRET)?;
+        } else {
+            self.secrets.set(SECRET_CLIENT_SECRET, secret)?;
+        }
+        self.secrets_changed();
+        self.emit();
+        Ok(self.drive_status())
+    }
+
+    /// The whole sign-in: open the browser, wait for the loopback redirect, trade the
+    /// code for tokens. Blocks until done, cancelled or timed out.
+    pub fn connect_drive(self: &Arc<Self>) -> Result<DriveStatus> {
+        self.check_ready_to_connect()?;
+        if self.connecting.swap(true, Ordering::SeqCst) {
+            return Err(Error::validation("A Google sign-in is already in progress."));
+        }
+        self.connect_cancel.store(false, Ordering::SeqCst);
+        // This may be a different Google account from last time.
+        self.drop_drive_handle();
+        self.emit();
+        let result = (|| -> Result<()> {
+            let server = LoopbackServer::bind()?;
+            let pkce = Pkce::generate();
+            let state = oauth::random_token(24);
+            let url = oauth::build_auth_url(&self.settings().gdrive_client_id, &server.redirect_uri(), &pkce.challenge, &state);
+            open::that_detached(&url).map_err(|e| Error::Other(format!("Could not open your browser: {e}")))?;
+            let code = server.wait_for_code(&state, Duration::from_secs(300), &self.connect_cancel)?;
+            self.finish_connect(&code, &pkce.verifier, &server.redirect_uri())
+        })();
+        self.connecting.store(false, Ordering::SeqCst);
+        if result.is_ok() {
+            self.set_drive_problem(None);
+        }
+        self.emit();
+        result?;
+        if self.queued_count() > 0 {
+            self.flush_in_background();
+        }
+        Ok(self.drive_status())
+    }
+
+    /// What must be in place before the browser is opened.
+    fn check_ready_to_connect(&self) -> Result<()> {
+        if self.settings().gdrive_client_id.is_empty() {
+            return Err(Error::validation("Enter your Google OAuth Client ID first."));
+        }
+        if !self.secret_flags().0 {
+            // Google would turn the sign-in down at the very last step, after the user
+            // had already gone through the consent screen.
+            return Err(Error::validation(format!("Enter the client secret first. {CLIENT_SECRET_HINT}")));
+        }
+        Ok(())
+    }
+
+    /// Everything after the browser hands back a code. The sign-in is only kept once
+    /// it has been shown to work against Drive. If anything fails after Google issued
+    /// the tokens (Drive API not enabled, permission not ticked, network), no sign-in
+    /// is left stored: the app shows "not connected" with the reason, rather than a
+    /// connection that cannot work.
+    fn finish_connect(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<()> {
+        let (auth, provider) = self.drive_handle()?;
+        let grant = match auth.begin_grant(code, verifier, redirect_uri) {
+            Ok(grant) => grant,
+            Err(e) => {
+                // If the exchange itself failed, Google issued nothing and whatever was
+                // stored before is untouched. If Google did sign the user in but
+                // without the Drive permission, that consent replaced the old one.
+                if matches!(&e, Error::Auth(m) if m == oauth::SCOPE_NOT_GRANTED) {
+                    self.forget_sign_in();
+                }
+                return Err(e);
+            }
+        };
+        // Proves the token works against Drive and gives us a label for the UI.
+        let email = match provider.account_email() {
+            Ok(email) => email,
+            Err(e) => {
+                auth.abandon_grant(grant);
+                self.forget_sign_in();
+                return Err(Error::Other(format!(
+                    "Google signed you in, but Google Drive could not be used, so nothing was connected: {e}"
+                )));
+            }
+        };
+        if let Err(e) = auth.save_grant(grant) {
+            self.forget_sign_in();
+            return Err(e);
+        }
+        self.secrets_changed();
+        self.settings.lock().unwrap().set_account_email(&email)?;
+        Ok(())
+    }
+
+    /// Remove any stored sign-in and its label. Used when a new sign-in failed after
+    /// Google had been asked for tokens: whatever was stored before has been superseded.
+    fn forget_sign_in(&self) {
+        let _ = self.secrets.delete(SECRET_REFRESH_TOKEN);
+        self.secrets_changed();
+        let _ = self.settings.lock().unwrap().set_account_email("");
+        self.drop_drive_handle();
+        self.set_drive_problem(None);
+    }
+
+    pub fn cancel_connect_drive(&self) {
+        self.connect_cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn disconnect_drive(&self) -> Result<DriveStatus> {
+        let (auth, _) = self.drive_handle()?;
+        let disconnected = auth.disconnect();
+        self.secrets_changed();
+        disconnected?;
+        self.settings.lock().unwrap().set_account_email("")?;
+        self.drop_drive_handle();
+        self.set_drive_problem(None);
+        self.emit();
+        Ok(self.drive_status())
+    }
+}
+
+// ---- artwork from Steam ------------------------------------------------------------
+
+/// One search result offered to the user when picking artwork by hand.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtworkMatch {
+    pub app_id: u32,
+    pub name: String,
+    /// A small preview as a data URL (the web view may not load remote images).
+    pub thumbnail: Option<String>,
+}
+
+/// Pause between games when matching in the background, to stay polite to Steam.
+const ARTWORK_PAUSE: Duration = Duration::from_millis(300);
+
+/// How one automatic lookup ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoMatch {
+    Applied,
+    /// Steam answered, and has no game that is certainly this one (or no art for it).
+    NoMatch,
+    /// Nothing to do, or the user got there first.
+    Skipped,
+    /// Steam could not be reached or is limiting requests: stop and try later.
+    Unavailable,
+}
+
+/// Offline or rate limited: asking again right away would fail the same way.
+fn steam_unavailable(error: &Error) -> bool {
+    matches!(error, Error::Network(_) | Error::Remote { status: 429, .. })
+}
+
+impl AppCtx {
+    /// `<data>\artwork\<game id>`: everything stored for one game, removed with it.
+    fn art_dir(&self, id: &str) -> PathBuf {
+        self.data_dir.join("artwork").join(id)
+    }
+
+    fn remove_art_files(&self, id: &str) {
+        // Game ids are validated (letters, digits, dashes), so this is always exactly
+        // one folder inside the app's own artwork folder.
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            let _ = fs::remove_dir_all(self.art_dir(id));
+        }
+    }
+
+    fn artwork_epoch(&self, id: &str) -> u64 {
+        self.artwork_epoch.lock().unwrap().get(id).copied().unwrap_or(0)
+    }
+
+    /// Search Steam for a title. Only ever called because the user asked.
+    pub fn search_artwork(&self, query: &str) -> Result<Vec<ArtworkMatch>> {
+        let found = self.steam.search(query)?;
+        // Previews are fetched side by side; a missing one just leaves the entry without a picture.
+        let thumbnails: Vec<Option<String>> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = found
+                .iter()
+                .map(|app| {
+                    scope.spawn(move || {
+                        let url = app.thumbnail_url.as_deref()?;
+                        let bytes = self.steam.get(url, artwork::MAX_THUMBNAIL_BYTES).ok()?;
+                        let jpeg = art::reencode(&bytes, art::ArtKind::Thumbnail)?;
+                        Some(art::data_url("image/jpeg", &jpeg))
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap_or(None)).collect()
+        });
+        Ok(found
+            .into_iter()
+            .zip(thumbnails)
+            .map(|(app, thumbnail)| ArtworkMatch { app_id: app.app_id, name: app.name, thumbnail })
+            .collect())
+    }
+
+    /// Download, re-encode and store the Steam images for a game the user picked.
+    pub fn apply_artwork(&self, id: &str, app_id: u32) -> Result<Game> {
+        let game = self.game(id)?;
+        if app_id == 0 {
+            return Err(Error::validation("That is not a Steam game."));
+        }
+        let game = self.store_artwork(&game, app_id, None, None)?;
+        self.emit();
+        Ok(game)
+    }
+
+    /// Fetch and store an app's images for a game. `only_if_untouched` is given by the
+    /// automatic path: the artwork epoch it saw before it started downloading. If the
+    /// user has set or cleared this game's artwork since, theirs stands and nothing is written.
+    fn store_artwork(&self, game: &Game, app_id: u32, known_name: Option<&str>, only_if_untouched: Option<u64>) -> Result<Game> {
+        let sources = self.steam.art_sources(app_id);
+        // Nothing fetched is kept as it arrived: each image is decoded and written out
+        // again by this app, so only real images in the expected format reach the disk.
+        let fetch = |urls: &[String], kind: art::ArtKind| self.steam.first_available(urls, artwork::MAX_IMAGE_BYTES, |bytes| art::reencode(bytes, kind));
+        let cover = fetch(&sources.cover, art::ArtKind::Cover)?;
+        // The extras are best effort, with one exception: once Steam is unreachable or
+        // limiting requests, stop asking it for more.
+        let extra = |urls: &[String], kind: art::ArtKind| match fetch(urls, kind) {
+            Ok(image) => Ok(image),
+            Err(e) if steam_unavailable(&e) => Err(e),
+            Err(_) => Ok(None),
+        };
+        let hero = extra(&sources.hero, art::ArtKind::Hero)?;
+        let logo = extra(&sources.logo, art::ArtKind::Logo)?;
+        if cover.is_none() && hero.is_none() {
+            return Err(Error::validation("Steam has no artwork for that game."));
+        }
+
+        let _one_writer = self.artwork_files.lock().unwrap();
+        match only_if_untouched {
+            Some(seen) => {
+                let current = self.game(&game.id)?;
+                if current.artwork.is_some() || self.artwork_epoch(&game.id) != seen {
+                    return Err(Error::validation("The artwork was changed by hand in the meantime."));
+                }
+            }
+            // A choice made by hand: from now on any automatic result that started earlier is void.
+            None => *self.artwork_epoch.lock().unwrap().entry(game.id.clone()).or_insert(0) += 1,
+        }
+        let dir = self.art_dir(&game.id);
+        for (kind, image) in [(art::ArtKind::Cover, &cover), (art::ArtKind::Hero, &hero), (art::ArtKind::Logo, &logo)] {
+            let file = dir.join(kind.file_name());
+            match image {
+                Some(bytes) => fireplace_core::fsutil::write_atomic(&file, bytes)?,
+                None => {
+                    let _ = fs::remove_file(&file);
+                }
+            }
+        }
+        let name = sources.name.as_deref().or(known_name).unwrap_or(&game.name);
+        let artwork = Artwork {
+            source: "steam".into(),
+            app_id,
+            name: name.chars().filter(|c| !c.is_control()).take(200).collect(),
+            cover: cover.is_some(),
+            hero: hero.is_some(),
+            logo: logo.is_some(),
+            rev: random_hex(4),
+        };
+        match self.library.lock().unwrap().set_artwork(&game.id, Some(artwork)) {
+            Ok(game) => Ok(game),
+            Err(e) => {
+                // The game was removed while its art was downloading.
+                self.remove_art_files(&game.id);
+                Err(e)
+            }
+        }
+    }
+
+    pub fn clear_artwork(&self, id: &str) -> Result<Game> {
+        self.game(id)?;
+        let game = {
+            let _one_writer = self.artwork_files.lock().unwrap();
+            *self.artwork_epoch.lock().unwrap().entry(id.to_string()).or_insert(0) += 1;
+            self.remove_art_files(id);
+            self.library.lock().unwrap().set_artwork(id, None)?
+        };
+        self.emit();
+        Ok(game)
+    }
+
+    /// A stored Steam image as a data URL; `None` when the game has none of that kind.
+    pub fn get_art(&self, id: &str, kind: &str) -> Result<Option<String>> {
+        let kind = art::ArtKind::parse(kind).ok_or_else(|| Error::validation("Unknown kind of artwork."))?;
+        let game = self.game(id)?;
+        let stored = game.artwork.as_ref().is_some_and(|a| match kind {
+            art::ArtKind::Cover => a.cover,
+            art::ArtKind::Hero => a.hero,
+            art::ArtKind::Logo => a.logo,
+            art::ArtKind::Thumbnail => false,
+        });
+        if !stored {
+            return Ok(None);
+        }
+        Ok(fs::read(self.art_dir(id).join(kind.file_name())).ok().map(|bytes| art::data_url(kind.mime(), &bytes)))
+    }
+
+    /// Look one game up and apply its artwork if, and only if, the match is certain.
+    /// Never reports a failure to the user: this runs unasked.
+    fn auto_match_one(&self, id: &str) -> AutoMatch {
+        if !self.settings().auto_artwork {
+            return AutoMatch::Skipped;
+        }
+        let Ok(game) = self.game(id) else { return AutoMatch::Skipped };
+        if game.artwork.is_some() {
+            return AutoMatch::Skipped;
+        }
+        let epoch = self.artwork_epoch(id);
+        let found = match self.steam.search(&artwork::search_term(&game.name)) {
+            Ok(found) => found,
+            Err(e) if steam_unavailable(&e) => return AutoMatch::Unavailable,
+            Err(_) => return AutoMatch::Skipped,
+        };
+        let outcome = match artwork::confident_match(&game.name, &found) {
+            None => AutoMatch::NoMatch,
+            Some(app) => match self.store_artwork(&game, app.app_id, Some(&app.name), Some(epoch)) {
+                Ok(_) => AutoMatch::Applied,
+                Err(e) if steam_unavailable(&e) => return AutoMatch::Unavailable,
+                Err(Error::Validation(m)) if m.starts_with("Steam has no artwork") => AutoMatch::NoMatch,
+                Err(_) => return AutoMatch::Skipped,
+            },
+        };
+        if outcome == AutoMatch::NoMatch && self.artwork_epoch(id) == epoch {
+            // A definite answer: do not ask again by ourselves.
+            let _ = self.library.lock().unwrap().set_artwork_checked(id);
+        }
+        self.emit();
+        outcome
+    }
+
+    /// Games Steam has not yet given a definite answer for, and that the user has not
+    /// given a cover of their own.
+    fn unchecked_artwork_ids(&self) -> Vec<String> {
+        let games = self.library.lock().unwrap().list();
+        games.into_iter().filter(|g| g.artwork.is_none() && !g.artwork_checked && g.cover_file.is_empty()).map(|g| g.id).collect()
+    }
+
+    /// Queue games for a background lookup. Returns at once; adding a game, launching
+    /// and backing up never wait for this. One worker thread serves the queue, one
+    /// game at a time with a pause in between.
+    fn auto_match(self: &Arc<Self>, mut ids: Vec<String>) {
+        if !self.settings().auto_artwork {
+            return;
+        }
+        if !ids.is_empty() && self.artwork_retry.swap(false, Ordering::SeqCst) {
+            // Steam was unavailable last time: take the games it left behind along.
+            for id in self.unchecked_artwork_ids() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let mut queue = self.artwork_queue.lock().unwrap();
+        let sender = queue.get_or_insert_with(|| {
+            let (sender, receiver) = mpsc::channel::<String>();
+            let weak = Arc::downgrade(self);
+            std::thread::spawn(move || artwork_worker(weak, receiver));
+            sender
+        });
+        for id in ids {
+            self.artwork_pending.fetch_add(1, Ordering::SeqCst);
+            if sender.send(id).is_err() {
+                self.artwork_pending.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Start a background match for every game that has neither Steam artwork nor a
+    /// cover the user picked. Returns how many games will be looked up (0 when
+    /// automatic artwork is switched off). Unlike the automatic retries, this also
+    /// asks again about games Steam had no match for before.
+    pub fn match_all_artwork(self: &Arc<Self>) -> usize {
+        if !self.settings().auto_artwork {
+            return 0;
+        }
+        let games = self.library.lock().unwrap().list();
+        let ids: Vec<String> = games.into_iter().filter(|g| g.artwork.is_none() && g.cover_file.is_empty()).map(|g| g.id).collect();
+        let count = ids.len();
+        self.auto_match(ids);
+        count
+    }
+}
+
+/// The one thread that performs background artwork lookups.
+fn artwork_worker(ctx: Weak<AppCtx>, queue: mpsc::Receiver<String>) {
+    while let Ok(id) = queue.recv() {
+        let Some(ctx) = ctx.upgrade() else { return };
+        let _looking = ctx.artwork_jobs.lock().unwrap();
+        let outcome = ctx.auto_match_one(&id);
+        ctx.artwork_pending.fetch_sub(1, Ordering::SeqCst);
+        if outcome == AutoMatch::Unavailable {
+            // No point asking about the rest now. They stay unchecked and are picked
+            // up again at the next start or the next time a game is added.
+            ctx.artwork_retry.store(true, Ordering::SeqCst);
+            while queue.try_recv().is_ok() {
+                ctx.artwork_pending.fetch_sub(1, Ordering::SeqCst);
+            }
+            continue;
+        }
+        if outcome != AutoMatch::Skipped {
+            std::thread::sleep(ARTWORK_PAUSE);
+        }
+    }
+}
+
+fn session_processes(processes: Vec<launch::ProcessRef>) -> Vec<SessionProcess> {
+    processes.into_iter().map(|p| SessionProcess { pid: p.pid, created: p.created }).collect()
+}
+
+fn human_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let mb = bytes as f64 / MB;
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{:.0} MB", mb.max(1.0))
+    }
+}
+
+fn human_duration(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => "Less than a minute".to_string(),
+        1 => "1 minute".to_string(),
+        m if m < 120 => format!("{m} minutes"),
+        m => format!("{} hours {} minutes", m / 60, m % 60),
+    }
+}
+
+fn open_folder(folder: &str) -> Result<()> {
+    if folder.is_empty() || !Path::new(folder).is_dir() {
+        return Err(Error::validation("That folder does not exist yet."));
+    }
+    open::that_detached(folder).map_err(|e| Error::Other(format!("Could not open the folder: {e}")))
+}
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "artwork_tests.rs"]
+mod artwork_tests;

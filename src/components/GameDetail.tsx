@@ -1,0 +1,605 @@
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { api, errorText } from '../api'
+import { formatBytes, formatDateTime, formatPlaytime, formatRelative, formatSession } from '../format'
+import { destinationUsable, saveHealth, uploadingIds } from '../lib/library'
+import { progressFraction, progressText, useProgress } from '../lib/progress'
+import { useNow } from '../lib/virtual'
+import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion } from '../types'
+import { Backdrop, Cover, GameTitle, useTint } from './Cover'
+import { ConfirmDialog } from './dialogs'
+import { useGameActions, useLaunching } from './GameActions'
+import { Chip, Ember, Icon, Menu, Notice, Spinner, Working, usePickerOpen, useToast, withPicker } from './ui'
+
+interface Props {
+  game: Game
+  state: AppState
+  /** This page was opened by pressing the game's cover in the grid: the cover travels into it (and back). */
+  morph: boolean
+  onBack: () => void
+  onOpenSettings: () => void
+  /** Development deep link: open the restore confirmation for the newest backup. */
+  restoreOnOpen?: boolean
+}
+
+const KIND_LABEL: Record<BackupSummary['kind'], string> = { manual: 'Manual', auto: 'After playing', safety: 'Before a restore' }
+
+type Op = 'backup' | 'restore' | 'upload'
+
+export function GameDetail({ game, state, morph, onBack, onOpenSettings, restoreOnOpen = false }: Props) {
+  const notify = useToast()
+  const actions = useGameActions()
+  const launching = useLaunching().includes(game.id)
+  const picking = usePickerOpen()
+  const running = state.running.includes(game.id)
+  const busy = state.busy.includes(game.id)
+  // A queued backup of this game is going up in the background. The game is not held (it can be
+  // played), but its backups are not to be restored or deleted until the upload is done.
+  const uploading = uploadingIds(state).includes(game.id) && !busy
+  const usesDrive = state.settings.destination === 'gdrive'
+  const destinationName = usesDrive ? 'Google Drive' : 'the backup folder'
+  // Known from the game record, so the page takes its final shape before any image has loaded.
+  const hasBanner = Boolean(game.artwork?.hero)
+  const hasCoverArt = Boolean(game.coverFile || game.artwork?.cover)
+  const tint = useTint(game)
+  const health = saveHealth(game, state)
+  const progress = useProgress(game.id)
+  const now = useNow(15_000, running)
+  const session = running ? formatSession(state.runningSince?.[game.id], now) : null
+
+  const [suggestions, setSuggestions] = useState<SaveSuggestion[]>([])
+  const [backups, setBackups] = useState<BackupList | null>(null)
+  const [loadingBackups, setLoadingBackups] = useState(false)
+  const [restoreTarget, setRestoreTarget] = useState<BackupSummary | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<BackupSummary | null>(null)
+  const [op, setOp] = useState<Op | null>(null)
+  const [folderWork, setFolderWork] = useState(false)
+  const [folderError, setFolderError] = useState<string | null>(null)
+  const wantsRestore = useRef(restoreOnOpen)
+
+  const act = async (work: () => Promise<unknown>) => {
+    try {
+      await work()
+    } catch (e) {
+      notify('error', errorText(e))
+    }
+  }
+
+  const foldersKey = game.saveFolders.join('|')
+  useEffect(() => {
+    let alive = true
+    api
+      .suggestSaveFolders(game.id)
+      .then((s) => alive && setSuggestions(s))
+      .catch(() => alive && setSuggestions([]))
+    return () => {
+      alive = false
+    }
+  }, [game.id, game.name, game.exePath, foldersKey])
+
+  // Each request takes a number; only the newest one may write its answer into state.
+  const request = useRef(0)
+  const loadBackups = useCallback(async () => {
+    const mine = ++request.current
+    setLoadingBackups(true)
+    try {
+      const list = await api.listBackups(game.id)
+      if (request.current === mine) setBackups(list)
+    } catch (e) {
+      if (request.current === mine) setBackups({ backups: [], error: errorText(e) })
+    } finally {
+      if (request.current === mine) setLoadingBackups(false)
+    }
+  }, [game.id])
+
+  // Reload when the game's backup state changes (a backup finished, the queue drained, …).
+  const statusKey = `${game.lastBackup?.at ?? ''}|${state.destinationReady}|${state.settings.destination}|${state.pendingUploads}|${game.backupKey}`
+  const hasFolders = game.saveFolders.length > 0
+  useEffect(() => {
+    if (hasFolders) void loadBackups()
+    else {
+      request.current++
+      setBackups(null)
+      setLoadingBackups(false)
+    }
+    return () => {
+      // Whatever is still in flight belongs to an older state of the game.
+      request.current++
+    }
+  }, [loadBackups, statusKey, hasFolders])
+
+  useEffect(() => {
+    if (wantsRestore.current && backups?.backups[0]) {
+      wantsRestore.current = false
+      setRestoreTarget(backups.backups[0])
+    }
+  }, [backups])
+
+  const changeFolders = async (work: () => Promise<unknown>) => {
+    if (folderWork) return
+    setFolderWork(true)
+    setFolderError(null)
+    try {
+      await work()
+    } catch (e) {
+      // Rejected folders (inside the install folder, network paths, …) are explained in place.
+      setFolderError(errorText(e))
+    }
+    setFolderWork(false)
+  }
+  const addFolder = (path: string) => changeFolders(() => api.updateGame(game.id, { saveFolders: [...game.saveFolders, path] }))
+  const browseFolder = () =>
+    changeFolders(async () => {
+      const picked = await withPicker(() => api.pickFolder(`Choose a save folder for ${game.name}`))
+      if (picked) await api.updateGame(game.id, { saveFolders: [...game.saveFolders, picked] })
+    })
+  const removeFolder = (index: number) => changeFolders(() => api.updateGame(game.id, { saveFolders: game.saveFolders.filter((_, i) => i !== index) }))
+
+  const backupNow = async () => {
+    if (op || busy) return
+    setOp('backup')
+    await act(async () => {
+      const out = await api.backupNow(game.id)
+      // "Queued" means the backup exists on this PC and is waiting for the destination: not a failure.
+      notify(out.state === 'ok' ? 'ok' : out.state === 'error' ? 'error' : 'info', out.message)
+    })
+    setOp(null)
+  }
+
+  const retryUploads = async () => {
+    if (op) return
+    setOp('upload')
+    await act(async () => {
+      const report = await api.retryUploads()
+      const mine = report.failures?.find((f) => f.gameId === game.id || f.gameKey === game.backupKey)
+      if (mine) notify('error', mine.message)
+      else if (report.error && report.uploaded === 0) notify(destinationUsable(state) ? 'error' : 'info', report.error)
+      else if (report.skippedBusy > 0 && report.uploaded === 0) notify('info', 'A backup or restore is running for this game. Its waiting backups go up when that finishes.')
+      else if (report.uploaded > 0) notify('ok', `Uploaded ${report.uploaded} waiting backup${report.uploaded === 1 ? '' : 's'}.${report.remaining > 0 ? ` ${report.remaining} still waiting.` : ''}`)
+      else notify('info', report.remaining > 0 ? `${report.remaining} backup${report.remaining === 1 ? ' is' : 's are'} still waiting to upload.` : 'Nothing was waiting to upload.')
+    })
+    setOp(null)
+  }
+
+  const restore = async () => {
+    if (!restoreTarget) return
+    setOp('restore')
+    try {
+      const out = await api.restoreBackup(game.id, restoreTarget.id, true)
+      const skipped = out.skippedSources.length > 0 ? ` ${out.skippedSources.length} folder(s) in the backup did not match this game's save folders and were skipped.` : ''
+      notify('ok', `Restored ${out.filesWritten} file${out.filesWritten === 1 ? '' : 's'}. ${out.safetyMessage}${skipped}`)
+      setRestoreTarget(null)
+      void loadBackups()
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      setOp(null)
+    }
+  }
+
+  const deleteBackup = async () => {
+    if (!deleteTarget) return
+    try {
+      await api.deleteBackup(game.id, deleteTarget.id)
+      setDeleteTarget(null)
+      void loadBackups()
+    } catch (e) {
+      notify('error', errorText(e))
+    }
+  }
+
+  const status = game.lastBackup
+  const driveNeedsReconnect = usesDrive && state.drive.needsReconnect
+  const noDestination = !state.destinationReady && !driveNeedsReconnect
+  // `backupNow` only resolves after the upload, but the game is released as soon as zipping is done:
+  // from then on it can be played, while the backup controls stay locked until the call returns.
+  const working = busy || op === 'restore' || (op === 'backup' && !uploading)
+  const backupsLocked = working || uploading || op === 'upload' || op === 'backup'
+  // Real progress when the backend reports it; otherwise say which operation was started.
+  const stage = progress
+    ? progressText(progress, usesDrive ? 'Google Drive' : 'the backup folder')
+    : op === 'backup'
+      ? `Backing up the save folders to ${destinationName}…`
+      : op === 'restore'
+        ? 'Backing up the current saves first, then restoring…'
+        : op === 'upload'
+          ? `Uploading the backups waiting on this PC to ${destinationName}…`
+          : busy
+            ? 'Working on this game’s saves…'
+            : uploading
+              ? `Uploading a waiting backup to ${destinationName}…`
+              : null
+  const fraction = progress ? progressFraction(progress) : null
+
+  const backupBlocked = !hasFolders
+    ? 'Add a save folder first'
+    : running
+      ? 'Close the game first, so the saves are not changing mid-backup'
+      : working
+        ? 'Already working on this game’s saves'
+        : uploading || op === 'upload'
+          ? 'Wait for the upload to finish'
+          : null
+  const removeBlocked = running ? 'Close the game before removing it' : working ? 'Wait for the current backup or restore to finish' : null
+  const list = backups?.backups ?? []
+  const where = usesDrive ? `${state.settings.gdriveRootFolder}/${game.backupKey}` : `${state.settings.localFolder || 'No folder chosen'}\\${game.backupKey}`
+  const queued = status?.state === 'queued' || game.pendingUploads > 0
+
+  return (
+    <div className="page game" style={{ '--tint': tint } as CSSProperties} onContextMenu={(e) => (e.target as HTMLElement).closest('.game-hero') && actions.menu(e, game)}>
+      <section className={`game-hero${running ? ' is-running' : ''}${hasBanner ? ' has-banner' : ''}`}>
+        {/* On a banner page the cover from the library grows into the banner itself. */}
+        {/* The banner is the transition target, and Back, the title and Play travel as their own layers
+            above it, so nothing is hidden under the cover while it grows. */}
+        <Backdrop game={game} soft={!hasBanner && !hasCoverArt} style={hasBanner && morph ? ({ viewTransitionName: 'game-cover' } as CSSProperties) : undefined} />
+        <button className="crumb" onClick={onBack} aria-keyshortcuts="Alt+ArrowLeft" title="Back (Alt+Left)" style={hasBanner && morph ? ({ viewTransitionName: 'game-crumb' } as CSSProperties) : undefined}>
+          <Icon name="back" /> Back
+        </button>
+        <div className="game-hero-body" style={hasBanner && morph ? ({ viewTransitionName: 'game-hero-body' } as CSSProperties) : undefined}>
+          {!hasBanner && (
+            <button className="hero-cover" onClick={() => actions.artwork(game)} aria-label="Change the artwork" title="Change the artwork">
+              {/* The name is set in type beside the cover, so the generated cover goes without it here. */}
+              <Cover game={game} plain style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
+              <span className="hero-cover-hint" aria-hidden="true">
+                <Icon name="image" /> Change artwork
+              </span>
+            </button>
+          )}
+          <div className="game-hero-info">
+            <GameTitle game={game} className="game-title" />
+            <div className="game-actions">
+              <button className={`btn-play${running ? ' is-running' : ''}`} onClick={() => actions.play(game.id)} disabled={running || launching || working} title={working && !running ? 'Wait for the backup or restore to finish' : undefined}>
+                {running ? <Ember /> : launching ? <Spinner size={16} /> : <Icon name="play" size={22} />}
+                {running ? (session ? `Running · ${session}` : 'Running') : launching ? 'Starting…' : 'Play'}
+              </button>
+              <div className="game-links">
+                {running && (
+                  <button className="btn btn-glass" onClick={() => actions.stop(game)}>
+                    <Icon name="stop" size={13} /> Stop
+                  </button>
+                )}
+                <button className={`btn btn-glass btn-square${game.favorite ? ' is-fav' : ''}`} onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? 'Remove from favourites' : 'Add to favourites'} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'}>
+                  <Icon name="star" fill={game.favorite} />
+                </button>
+                <button className="btn btn-glass" onClick={() => actions.edit(game)}>
+                  <Icon name="pencil" /> Edit
+                </button>
+                <button className="btn btn-glass" onClick={() => actions.openFolder(game)} aria-label="Open folder" title="Open the game’s folder">
+                  <Icon name="folder" /> <span className="hide-narrow">Open folder</span>
+                </button>
+                <Menu
+                  className="btn btn-glass btn-square"
+                  ariaLabel="More actions"
+                  title="More actions"
+                  place="below-end"
+                  label={<Icon name="more" />}
+                  items={[
+                    { key: 'cover', label: 'Artwork…', icon: 'image', onSelect: () => actions.artwork(game) },
+                    { key: 'remove', label: 'Remove from library…', icon: 'trash', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <dl className="statband">
+        <div>
+          <dt>Last played</dt>
+          <dd>{running ? 'Now' : formatRelative(game.lastPlayedAt)}</dd>
+        </div>
+        <div>
+          <dt>Time played</dt>
+          <dd>{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : 'None yet'}</dd>
+        </div>
+        <div>
+          <dt>Added</dt>
+          <dd>{formatRelative(game.addedAt)}</dd>
+        </div>
+        <div className="stat-saves">
+          <dt>Saves</dt>
+          <dd>
+            <Chip tone={health.tone} title={health.detail}>
+              {health.label}
+            </Chip>
+          </dd>
+        </div>
+      </dl>
+
+      <div className="game-cols">
+        <section className="panel saves-panel" id="saves" aria-labelledby="saves-head">
+          <header className="panel-head">
+            <div className="panel-titles">
+              <h2 id="saves-head">Backups</h2>
+              <p className="where" title={where}>
+                <Icon name={usesDrive ? 'cloud' : 'folder'} size={14} />
+                <span className="mono path">{where}</span>
+              </p>
+            </div>
+            <div className="panel-tools">
+              {hasFolders && (
+                <button className="icon-btn" onClick={() => void loadBackups()} aria-label="Refresh the backup list" title="Refresh" disabled={loadingBackups}>
+                  {loadingBackups ? <Spinner /> : <Icon name="refresh" />}
+                </button>
+              )}
+              <button className="btn btn-primary" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
+                {op === 'backup' ? <Spinner /> : <Icon name="upload" />}
+                {op === 'backup' ? 'Backing up…' : 'Back up now'}
+              </button>
+            </div>
+          </header>
+
+          {stage && <Working label={stage} fraction={fraction} />}
+
+          {/* Only worth saying once there is something to back up. */}
+          {noDestination && hasFolders && (
+            <Notice
+              tone="warn"
+              title={usesDrive ? 'Google Drive is not connected' : 'No backup folder is set'}
+              action={
+                <button className="btn" onClick={onOpenSettings}>
+                  {usesDrive ? 'Connect Drive' : 'Choose a folder'}
+                </button>
+              }
+            >
+              {usesDrive
+                ? 'Backups you take now are kept on this PC and upload once Google Drive is connected.'
+                : 'Backups you take now are kept on this PC and move to the backup folder once you choose one.'}
+            </Notice>
+          )}
+          {driveNeedsReconnect && hasFolders && (
+            <Notice
+              tone="error"
+              title="Google Drive needs to be reconnected"
+              action={
+                <button className="btn" onClick={onOpenSettings}>
+                  Reconnect
+                </button>
+              }
+            >
+              {state.drive.problem} Backups you take now are kept on this PC and upload once you reconnect.
+            </Notice>
+          )}
+          {status?.state === 'error' && (
+            <Notice
+              tone="error"
+              title="The last backup failed"
+              action={
+                <button className="btn" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
+                  Try again
+                </button>
+              }
+            >
+              {status.message} <span className="muted">({formatRelative(status.at)})</span>
+            </Notice>
+          )}
+          {queued && !noDestination && !driveNeedsReconnect && (
+            <Notice
+              tone={status?.queueReason === 'storageFull' ? 'error' : 'warn'}
+              title={
+                status?.queueReason === 'storageFull'
+                  ? `${usesDrive ? 'Google Drive' : 'The backup folder'} is full`
+                  : game.pendingUploads > 1
+                    ? `${game.pendingUploads} backups have not reached ${destinationName} yet`
+                    : `The last backup has not reached ${destinationName} yet`
+              }
+              action={
+                <button className="btn" onClick={retryUploads} disabled={op !== null || uploading}>
+                  {op === 'upload' || uploading ? <Spinner /> : <Icon name="refresh" />}
+                  {op === 'upload' || uploading ? 'Uploading…' : 'Retry upload'}
+                </button>
+              }
+            >
+              {status?.state === 'queued' ? `${status.message} ` : ''}
+              {status?.queueReason === 'storageFull' ? 'The backups are safe on this PC. Free some space, then retry.' : 'They are safe on this PC and upload automatically; Fireplace retries every few minutes.'}
+              {status && <span className="muted"> ({formatRelative(status.at)})</span>}
+            </Notice>
+          )}
+          {/* A destination that is not set up is not an error of this list; the notice above covers it. */}
+          {backups?.error && !noDestination && (
+            <Notice
+              tone="error"
+              title={`Could not list backups in ${destinationName}`}
+              action={
+                <button className="btn" onClick={() => void loadBackups()} disabled={loadingBackups}>
+                  Try again
+                </button>
+              }
+            >
+              {backups.error}
+            </Notice>
+          )}
+
+          {!hasFolders ? (
+            <div className="quiet-empty">
+              <strong>Backups are off for this game</strong>
+              <p>
+                Tell Fireplace where this game keeps its saves and it backs them up every time the game closes.
+                {suggestions.length > 0 ? ' It found a likely folder; check it under Save folders.' : ''}
+              </p>
+              <div className="row row-center">
+                <button className="btn" onClick={browseFolder} disabled={folderWork || picking}>
+                  <Icon name="plus" /> Add a save folder
+                </button>
+              </div>
+            </div>
+          ) : !backups ? (
+            <ul className="timeline" aria-busy="true" aria-label="Loading backups">
+              {[0, 1, 2].map((i) => (
+                <li key={i} className="bk bk-skeleton">
+                  <span className="bk-node" />
+                  <span className="skeleton" style={{ width: `${46 - i * 8}%` }} />
+                  <span className="skeleton skeleton-short" />
+                </li>
+              ))}
+            </ul>
+          ) : list.length === 0 ? (
+            (!backups.error || noDestination) && (
+              <div className="quiet-empty">
+                <strong>No backups yet</strong>
+                <p>{state.settings.autoBackupOnExit ? 'The first one is taken when you next close the game, or right now with “Back up now”.' : 'Automatic backup is off. Use “Back up now” to take one.'}</p>
+              </div>
+            )
+          ) : (
+            <ol className="timeline">
+              {list.map((b, i) => (
+                <li key={b.id} className={`bk${i === 0 ? ' is-latest' : ''}${b.pending ? ' is-pending' : ''}`}>
+                  <span className="bk-node" aria-hidden="true" />
+                  <div className="bk-main">
+                    <div className="bk-when">
+                      <time dateTime={b.createdAt}>{formatDateTime(b.createdAt)}</time>
+                      {i === 0 && <span className="tag tag-latest">Latest</span>}
+                      {b.pending && (
+                        <span className="tag tag-warn" title={`Saved on this PC; uploads to ${destinationName} automatically`}>
+                          Waiting to upload
+                        </span>
+                      )}
+                    </div>
+                    <div className="bk-sub">
+                      <span>{KIND_LABEL[b.kind]}</span>
+                      <span>
+                        {b.fileCount} {b.fileCount === 1 ? 'file' : 'files'}
+                      </span>
+                      <span>{formatBytes(b.sizeBytes)}</span>
+                    </div>
+                  </div>
+                  <div className="bk-actions">
+                    <button className="btn btn-small" onClick={() => setRestoreTarget(b)} disabled={backupsLocked || running} title={running ? 'Close the game first' : working ? 'Wait for the current work to finish' : backupsLocked ? 'Wait for the upload to finish' : undefined}>
+                      <Icon name="history" size={14} /> Restore
+                    </button>
+                    <button className="icon-btn" aria-label={`Delete the backup from ${formatDateTime(b.createdAt)}`} title="Delete this backup" onClick={() => setDeleteTarget(b)} disabled={backupsLocked}>
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+          {hasFolders && (
+            <p className="panel-note">
+              {state.settings.autoBackupOnExit ? 'A backup is taken each time the game closes, if the saves changed.' : 'Automatic backup when a game closes is turned off in Settings.'} The newest {state.settings.retention} are kept.
+            </p>
+          )}
+        </section>
+
+        <div className="game-side">
+          <section className="panel" aria-labelledby="folders-head">
+            <header className="panel-head">
+              <div className="panel-titles">
+                <h2 id="folders-head">Save folders</h2>
+              </div>
+              <button className="btn btn-small" onClick={browseFolder} disabled={folderWork || picking}>
+                <Icon name="plus" size={14} /> Add folder
+              </button>
+            </header>
+            {hasFolders ? (
+              <ul className="path-list">
+                {game.saveFolders.map((folder, i) => (
+                  <li key={folder}>
+                    <Icon name="folder" />
+                    <span className="mono path">{folder}</span>
+                    <button className="icon-btn icon-btn-small" onClick={() => act(() => api.openSaveFolder(game.id, i))} aria-label={`Open ${folder}`} title="Open in Explorer">
+                      <Icon name="folder" size={14} />
+                    </button>
+                    <button className="icon-btn icon-btn-small" aria-label={`Stop backing up ${folder}`} title="Stop backing up this folder (its files are not deleted)" onClick={() => removeFolder(i)} disabled={folderWork || working}>
+                      <Icon name="x" size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">None yet. Only the folders listed here are backed up, and a restore only ever writes inside them.</p>
+            )}
+            {folderError && (
+              <p className="field-error" role="alert">
+                {folderError}
+              </p>
+            )}
+            {suggestions.length > 0 && (
+              <div className="suggestions">
+                <h3>Likely save locations</h3>
+                <p className="muted small">Matched by folder name. Check one is right before adding it.</p>
+                <ul className="path-list">
+                  {suggestions.map((s) => (
+                    <li key={s.path} className="suggest">
+                      {/* Where it was found and the button share a row; the path gets the full width below. */}
+                      <span className="suggest-top">
+                        <span className="tag">{s.origin}</span>
+                        <button className="btn btn-small" onClick={() => addFolder(s.path)} disabled={folderWork} aria-label={`Add ${s.path}`}>
+                          <Icon name="plus" size={13} /> Add
+                        </button>
+                      </span>
+                      <span className="mono path">{s.path}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+
+          <section className="panel" aria-labelledby="launch-head">
+            <header className="panel-head">
+              <div className="panel-titles">
+                <h2 id="launch-head">Launch details</h2>
+              </div>
+              <button className="btn btn-small" onClick={() => actions.edit(game)}>
+                <Icon name="pencil" size={14} /> Edit
+              </button>
+            </header>
+            <dl className="facts">
+              <div>
+                <dt>Executable</dt>
+                <dd className="mono path">{game.exePath}</dd>
+              </div>
+              {game.args && (
+                <div>
+                  <dt>Arguments</dt>
+                  <dd className="mono path">{game.args}</dd>
+                </div>
+              )}
+              {game.cwd && (
+                <div>
+                  <dt>Working directory</dt>
+                  <dd className="mono path">{game.cwd}</dd>
+                </div>
+              )}
+            </dl>
+          </section>
+        </div>
+      </div>
+
+      {restoreTarget && (
+        <ConfirmDialog title="Restore this backup?" confirmLabel="Roll back to this backup" workingLabel="Restoring…" danger onClose={() => setRestoreTarget(null)} onConfirm={restore}>
+          <p>
+            The save folders will be put back exactly as they were on <strong>{formatDateTime(restoreTarget.createdAt)}</strong> ({restoreTarget.fileCount} {restoreTarget.fileCount === 1 ? 'file' : 'files'}).
+          </p>
+          <p>
+            <strong>Files that are not in that backup are removed</strong>, including saves made since then. This applies to:
+          </p>
+          <ul className="path-list path-list-plain">
+            {game.saveFolders.map((f) => (
+              <li key={f}>
+                <Icon name="folder" />
+                <span className="mono path">{f}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="safety">
+            <Icon name="shield" size={18} />
+            <p>Your current saves are backed up first, as a “Before a restore” backup, so this can be undone. If that safety backup cannot be made, nothing is changed.</p>
+          </div>
+          {op === 'restore' && <Working label={stage ?? 'Restoring…'} fraction={fraction} />}
+        </ConfirmDialog>
+      )}
+
+      {deleteTarget && (
+        <ConfirmDialog title="Delete this backup?" confirmLabel="Delete backup" workingLabel="Deleting…" danger onClose={() => setDeleteTarget(null)} onConfirm={deleteBackup}>
+          <p>
+            The backup from <strong>{formatDateTime(deleteTarget.createdAt)}</strong> will be removed
+            {deleteTarget.pending ? ' from this PC. It has not been uploaded, so no other copy exists.' : usesDrive ? ' (moved to the Google Drive trash, where Google keeps it for 30 days).' : ' from the backup folder.'}
+          </p>
+        </ConfirmDialog>
+      )}
+    </div>
+  )
+}

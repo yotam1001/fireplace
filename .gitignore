@@ -1,0 +1,16 @@
+# dependencies and build output
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+.vite/
+coverage/
+*.log
+
+# never commit OAuth credentials or tokens
+.env
+.env.*
+client_secret*.json
+credentials*.json
+token*.json

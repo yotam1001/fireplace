@@ -1,0 +1,283 @@
+//! The Tauri command surface. Thin on purpose: each command validates what the web
+//! view sent, then runs the blocking operation off the UI thread.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use fireplace_core::backup::{BackupOutcome, FlushReport, RestoreOutcome};
+use fireplace_core::library::{clean_exe_path, default_game_name};
+use fireplace_core::model::{BackupKind, Game, GameInput, GamePatch, SaveSuggestion, ScanCandidate, Settings, SettingsPatch};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::app::{AppCtx, AppState, ArtworkMatch, BackupList, CoverArt, DriveStatus};
+
+type CmdResult<T> = Result<T, String>;
+
+fn ctx(app: &AppHandle) -> Arc<AppCtx> {
+    app.state::<Arc<AppCtx>>().inner().clone()
+}
+
+/// Run blocking work on the blocking pool and flatten errors to text for the UI.
+async fn run<T, F>(app: &AppHandle, work: F) -> CmdResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<AppCtx>) -> fireplace_core::Result<T> + Send + 'static,
+{
+    let ctx = ctx(app);
+    tauri::async_runtime::spawn_blocking(move || work(ctx).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("Internal error: {e}"))?
+}
+
+/// Ids are opaque to the UI, but anything from the web view is checked before use.
+fn check_id(id: &str) -> CmdResult<()> {
+    if !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        Ok(())
+    } else {
+        Err("Invalid game id.".into())
+    }
+}
+
+fn check_text(value: &str, max: usize, what: &str) -> CmdResult<()> {
+    if value.len() > max || value.chars().any(|c| c.is_control()) {
+        Err(format!("Invalid {what}."))
+    } else {
+        Ok(())
+    }
+}
+
+/// A native file dialog that belongs to the main window: it opens centred on it,
+/// stays in front of it, and blocks it while open, instead of floating free where it
+/// can end up hidden behind the app.
+fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    let dialog = app.dialog().file();
+    match app.get_webview_window("main") {
+        Some(window) => dialog.set_parent(&window),
+        None => dialog,
+    }
+}
+
+#[tauri::command]
+pub async fn get_state(app: AppHandle) -> CmdResult<AppState> {
+    run(&app, |c| Ok(c.snapshot())).await
+}
+
+#[tauri::command]
+pub async fn pick_exe(app: AppHandle) -> CmdResult<Option<String>> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        file_dialog(&app).set_title("Choose the game's executable").add_filter("Programs", &["exe"]).blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, title: Option<String>) -> CmdResult<Option<String>> {
+    let title = title.unwrap_or_else(|| "Choose a folder".into());
+    check_text(&title, 120, "title")?;
+    let picked = tauri::async_runtime::spawn_blocking(move || file_dialog(&app).set_title(title).blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn default_name_for_exe(exe_path: String) -> CmdResult<String> {
+    let exe = clean_exe_path(&exe_path).map_err(|e| e.to_string())?;
+    Ok(default_game_name(&exe))
+}
+
+#[tauri::command]
+pub async fn add_game(app: AppHandle, input: GameInput) -> CmdResult<Game> {
+    run(&app, move |c| c.add_game(&input)).await
+}
+
+#[tauri::command]
+pub async fn update_game(app: AppHandle, id: String, patch: GamePatch) -> CmdResult<Game> {
+    check_id(&id)?;
+    run(&app, move |c| c.update_game(&id, &patch)).await
+}
+
+#[tauri::command]
+pub async fn remove_game(app: AppHandle, id: String) -> CmdResult<()> {
+    check_id(&id)?;
+    run(&app, move |c| c.remove_game(&id)).await
+}
+
+#[tauri::command]
+pub async fn scan_folder(app: AppHandle, folder: String) -> CmdResult<Vec<ScanCandidate>> {
+    check_text(&folder, 1024, "folder")?;
+    run(&app, move |c| c.scan_folder(&folder)).await
+}
+
+#[tauri::command]
+pub async fn suggest_save_folders(app: AppHandle, id: String) -> CmdResult<Vec<SaveSuggestion>> {
+    check_id(&id)?;
+    run(&app, move |c| c.suggest_save_folders(&id)).await
+}
+
+#[tauri::command]
+pub async fn get_cover(app: AppHandle, id: String) -> CmdResult<Option<CoverArt>> {
+    check_id(&id)?;
+    run(&app, move |c| c.get_cover(&id)).await
+}
+
+/// The image is chosen in a native dialog opened here, so the web view never gets to
+/// name an arbitrary file to read.
+#[tauri::command]
+pub async fn pick_cover(app: AppHandle, id: String) -> CmdResult<Option<Game>> {
+    check_id(&id)?;
+    let dialog_app = app.clone();
+    let picked: Option<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
+        file_dialog(&dialog_app)
+            .set_title("Choose cover art")
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .and_then(|p| p.into_path().ok());
+    let Some(path) = picked else { return Ok(None) };
+    run(&app, move |c| c.set_cover_from(&id, &path).map(Some)).await
+}
+
+#[tauri::command]
+pub async fn clear_cover(app: AppHandle, id: String) -> CmdResult<Game> {
+    check_id(&id)?;
+    run(&app, move |c| c.clear_cover(&id)).await
+}
+
+/// Search Steam for artwork. The title the user typed is the only thing sent.
+#[tauri::command]
+pub async fn search_artwork(app: AppHandle, query: String) -> CmdResult<Vec<ArtworkMatch>> {
+    check_text(&query, 200, "search")?;
+    run(&app, move |c| c.search_artwork(&query)).await
+}
+
+#[tauri::command]
+pub async fn apply_artwork(app: AppHandle, game_id: String, app_id: u32) -> CmdResult<Game> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.apply_artwork(&game_id, app_id)).await
+}
+
+#[tauri::command]
+pub async fn clear_artwork(app: AppHandle, game_id: String) -> CmdResult<Game> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.clear_artwork(&game_id)).await
+}
+
+#[tauri::command]
+pub async fn get_art(app: AppHandle, game_id: String, kind: String) -> CmdResult<Option<String>> {
+    check_id(&game_id)?;
+    check_text(&kind, 16, "artwork kind")?;
+    run(&app, move |c| c.get_art(&game_id, &kind)).await
+}
+
+/// Look up artwork for every game that has none. Returns how many were queued.
+#[tauri::command]
+pub async fn match_all_artwork(app: AppHandle) -> CmdResult<usize> {
+    run(&app, |c| Ok(c.match_all_artwork())).await
+}
+
+#[tauri::command]
+pub async fn launch_game(app: AppHandle, id: String) -> CmdResult<()> {
+    check_id(&id)?;
+    run(&app, move |c| c.launch_game(&id)).await
+}
+
+#[tauri::command]
+pub async fn stop_game(app: AppHandle, game_id: String) -> CmdResult<()> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.stop_game(&game_id)).await
+}
+
+#[tauri::command]
+pub async fn set_favorite(app: AppHandle, game_id: String, favorite: bool) -> CmdResult<Game> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.set_favorite(&game_id, favorite)).await
+}
+
+#[tauri::command]
+pub fn dismiss_notice(app: AppHandle, id: String) -> CmdResult<()> {
+    check_text(&id, 64, "notice id")?;
+    ctx(&app).dismiss_notice(&id);
+    Ok(())
+}
+
+/// Give up on undoing an interrupted restore of this game: its saves stay as they are
+/// now, and what the restore left behind is set aside (not deleted). Returns where.
+#[tauri::command]
+pub async fn abandon_interrupted_restore(app: AppHandle, game_id: String) -> CmdResult<Vec<String>> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.abandon_interrupted_restore(&game_id)).await
+}
+
+#[tauri::command]
+pub async fn open_game_folder(app: AppHandle, id: String) -> CmdResult<()> {
+    check_id(&id)?;
+    run(&app, move |c| c.open_game_folder(&id)).await
+}
+
+#[tauri::command]
+pub async fn open_save_folder(app: AppHandle, id: String, index: usize) -> CmdResult<()> {
+    check_id(&id)?;
+    run(&app, move |c| c.open_save_folder(&id, index)).await
+}
+
+#[tauri::command]
+pub async fn backup_now(app: AppHandle, id: String) -> CmdResult<BackupOutcome> {
+    check_id(&id)?;
+    run(&app, move |c| c.backup(&id, BackupKind::Manual)).await
+}
+
+#[tauri::command]
+pub async fn list_backups(app: AppHandle, id: String) -> CmdResult<BackupList> {
+    check_id(&id)?;
+    run(&app, move |c| c.list_backups(&id)).await
+}
+
+#[tauri::command]
+pub async fn restore_backup(app: AppHandle, id: String, backup_id: String, confirmed: bool) -> CmdResult<RestoreOutcome> {
+    check_id(&id)?;
+    check_text(&backup_id, 300, "backup id")?;
+    run(&app, move |c| c.restore_backup(&id, &backup_id, confirmed)).await
+}
+
+#[tauri::command]
+pub async fn delete_backup(app: AppHandle, id: String, backup_id: String) -> CmdResult<()> {
+    check_id(&id)?;
+    check_text(&backup_id, 300, "backup id")?;
+    run(&app, move |c| c.delete_backup(&id, &backup_id)).await
+}
+
+#[tauri::command]
+pub async fn retry_uploads(app: AppHandle) -> CmdResult<FlushReport> {
+    run(&app, |c| c.flush_uploads()).await
+}
+
+#[tauri::command]
+pub async fn update_settings(app: AppHandle, patch: SettingsPatch) -> CmdResult<Settings> {
+    run(&app, move |c| c.update_settings(&patch)).await
+}
+
+#[tauri::command]
+pub async fn set_drive_secret(app: AppHandle, secret: String) -> CmdResult<DriveStatus> {
+    run(&app, move |c| c.set_drive_secret(&secret)).await
+}
+
+#[tauri::command]
+pub async fn connect_drive(app: AppHandle) -> CmdResult<DriveStatus> {
+    run(&app, |c| c.connect_drive()).await
+}
+
+#[tauri::command]
+pub fn cancel_connect_drive(app: AppHandle) {
+    ctx(&app).cancel_connect_drive();
+}
+
+#[tauri::command]
+pub async fn disconnect_drive(app: AppHandle) -> CmdResult<DriveStatus> {
+    run(&app, |c| c.disconnect_drive()).await
+}

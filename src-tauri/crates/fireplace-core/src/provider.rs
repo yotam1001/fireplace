@@ -1,0 +1,398 @@
+//! The one small interface every backup destination implements, plus the local-folder
+//! destination and the on-disk queue for backups that could not be uploaded yet.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::archive::read_manifest;
+use crate::error::{Error, Result};
+use crate::fsutil::{move_file, random_hex};
+use crate::library::is_valid_backup_key;
+use crate::model::{BackupKind, BackupSummary};
+
+/// The few facts about a backup that every destination must be able to list cheaply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupMeta {
+    pub created_at: String,
+    pub kind: BackupKind,
+    pub hash: String,
+    pub file_count: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredBackup {
+    /// Opaque id understood by the provider that returned it.
+    pub id: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub meta: BackupMeta,
+}
+
+impl StoredBackup {
+    pub fn summary(&self, pending: bool) -> BackupSummary {
+        BackupSummary {
+            id: self.id.clone(),
+            file_name: self.file_name.clone(),
+            size_bytes: self.size_bytes,
+            created_at: self.meta.created_at.clone(),
+            kind: self.meta.kind,
+            hash: self.meta.hash.clone(),
+            file_count: self.meta.file_count,
+            total_bytes: self.meta.total_bytes,
+            pending,
+        }
+    }
+}
+
+/// A place backups can live. `game_key` is a validated folder name (see
+/// [`is_valid_backup_key`]); each game's backups are kept apart under it.
+pub trait BackupProvider: Send + Sync {
+    /// Short label for messages, e.g. "Google Drive".
+    fn label(&self) -> &'static str;
+    fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>>;
+    fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup>;
+    fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()>;
+    fn remove(&self, game_key: &str, id: &str) -> Result<()>;
+
+    /// [`upload`](Self::upload), calling `progress(bytes sent, bytes in all)` on the
+    /// way. Destinations that cannot tell report the start and the end.
+    fn upload_reporting(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta, progress: &dyn Fn(u64, u64)) -> Result<StoredBackup> {
+        let total = fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
+        progress(0, total);
+        let stored = self.upload(game_key, file_name, zip_path, meta)?;
+        progress(total, total);
+        Ok(stored)
+    }
+
+    /// [`download`](Self::download), calling `progress(bytes received, bytes in all)`;
+    /// a total of 0 means the size is not known in advance.
+    fn download_reporting(&self, game_key: &str, id: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
+        progress(0, 0);
+        self.download(game_key, id, dest)?;
+        let size = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        progress(size, size);
+        Ok(())
+    }
+}
+
+/// `20260102T030405Z_manual_ab12cd34.zip` and nothing fancier.
+pub fn is_backup_file_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".zip") else { return false };
+    !stem.is_empty()
+        && stem.len() <= 120
+        && stem.as_bytes()[0].is_ascii_alphanumeric()
+        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !stem.contains("..")
+}
+
+pub fn check_backup_file_name(name: &str) -> Result<()> {
+    if is_backup_file_name(name) {
+        Ok(())
+    } else {
+        Err(Error::validation("Invalid backup file name."))
+    }
+}
+
+pub fn check_game_key(key: &str) -> Result<()> {
+    if is_valid_backup_key(key) {
+        Ok(())
+    } else {
+        Err(Error::validation("Invalid backup folder name."))
+    }
+}
+
+fn list_zip_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
+    let read = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_backup_file_name(&name) {
+            continue;
+        }
+        // Not one of ours, or still being synced: leave it alone.
+        let (Ok(meta), Ok(m)) = (entry.metadata(), read_manifest(&entry.path())) else { continue };
+        out.push(StoredBackup {
+            id: format!("{id_prefix}{name}"),
+            file_name: name,
+            size_bytes: meta.len(),
+            meta: BackupMeta { created_at: m.created_at, kind: m.kind, hash: m.hash, file_count: m.file_count, total_bytes: m.total_bytes },
+        });
+    }
+    Ok(out)
+}
+
+/// Stores backups as plain zip files under `<root>\<game>\`. Point it at a folder synced
+/// by a cloud client to get cloud backup without any API setup.
+pub struct LocalFolderProvider {
+    root: PathBuf,
+}
+
+impl LocalFolderProvider {
+    pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        if !root.is_absolute() {
+            return Err(Error::validation("Backup folder must be an absolute path."));
+        }
+        Ok(LocalFolderProvider { root })
+    }
+
+    /// The folder was chosen while it existed, so a missing root means the drive it
+    /// lives on is not there right now. That must not look like "no backups yet".
+    fn check_root(&self) -> Result<()> {
+        if self.root.is_dir() {
+            Ok(())
+        } else {
+            Err(Error::Unreachable(format!(
+                "The backup folder \"{}\" can't be reached. If it is on a removable or network drive, connect it.",
+                self.root.display()
+            )))
+        }
+    }
+
+    fn write_failed(&self, e: std::io::Error) -> Error {
+        Error::Unreachable(format!("Could not write to the backup folder \"{}\": {e}", self.root.display()))
+    }
+
+    fn file_path(&self, game_key: &str, id: &str) -> Result<PathBuf> {
+        check_game_key(game_key)?;
+        check_backup_file_name(id)?;
+        Ok(self.root.join(game_key).join(id))
+    }
+}
+
+impl BackupProvider for LocalFolderProvider {
+    fn label(&self) -> &'static str {
+        "the backup folder"
+    }
+
+    fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
+        check_game_key(game_key)?;
+        self.check_root()?;
+        list_zip_dir(&self.root.join(game_key), "")
+    }
+
+    fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup> {
+        let dest = self.file_path(game_key, file_name)?;
+        let dir = dest.parent().expect("joined path has a parent");
+        // A problem with the zip itself is not the destination's fault.
+        let size_bytes = fs::metadata(zip_path)?.len();
+        self.check_root()?;
+        // From here on every failure is about the destination (unplugged, full, read-only),
+        // so the caller keeps the zip in the local queue instead of dropping it.
+        fs::create_dir_all(dir).map_err(|e| self.write_failed(e))?;
+        // Copy under a temporary name first so sync clients never see a half-written zip.
+        let partial = dir.join(format!(".{file_name}.{}.partial", random_hex(4)));
+        let copied = fs::copy(zip_path, &partial).and_then(|_| fs::rename(&partial, &dest));
+        if let Err(e) = copied {
+            let _ = fs::remove_file(&partial);
+            return Err(self.write_failed(e));
+        }
+        Ok(StoredBackup { id: file_name.into(), file_name: file_name.into(), size_bytes, meta: meta.clone() })
+    }
+
+    fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()> {
+        let source = self.file_path(game_key, id)?;
+        self.check_root()?;
+        fs::copy(source, dest)?;
+        Ok(())
+    }
+
+    fn remove(&self, game_key: &str, id: &str) -> Result<()> {
+        let path = self.file_path(game_key, id)?;
+        self.check_root()?;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Stands in while no destination has been chosen. Every call fails with the same
+/// "not set up" error, which makes new backups wait in the local queue.
+pub struct Unconfigured {
+    label: &'static str,
+    message: String,
+}
+
+impl Unconfigured {
+    pub fn new(label: &'static str, message: impl Into<String>) -> Self {
+        Unconfigured { label, message: message.into() }
+    }
+
+    fn error(&self) -> Error {
+        Error::NotConfigured(self.message.clone())
+    }
+}
+
+impl BackupProvider for Unconfigured {
+    fn label(&self) -> &'static str {
+        self.label
+    }
+    fn list(&self, _: &str) -> Result<Vec<StoredBackup>> {
+        Err(self.error())
+    }
+    fn upload(&self, _: &str, _: &str, _: &Path, _: &BackupMeta) -> Result<StoredBackup> {
+        Err(self.error())
+    }
+    fn download(&self, _: &str, _: &str, _: &Path) -> Result<()> {
+        Err(self.error())
+    }
+    fn remove(&self, _: &str, _: &str) -> Result<()> {
+        Err(self.error())
+    }
+}
+
+pub const PENDING_PREFIX: &str = "pending:";
+
+/// Finished backup zips waiting for the destination to become reachable again.
+/// Lives in the app data folder as `<root>\<game key>\<file>.zip`.
+pub struct PendingQueue {
+    root: PathBuf,
+}
+
+impl PendingQueue {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        PendingQueue { root: root.into() }
+    }
+
+    pub fn path(&self, game_key: &str, file_name: &str) -> Result<PathBuf> {
+        check_game_key(game_key)?;
+        check_backup_file_name(file_name)?;
+        Ok(self.root.join(game_key).join(file_name))
+    }
+
+    /// Take ownership of a finished zip.
+    pub fn enqueue(&self, game_key: &str, file_name: &str, zip_path: &Path) -> Result<()> {
+        Ok(move_file(zip_path, &self.path(game_key, file_name)?)?)
+    }
+
+    /// Queued backups for one game; ids carry [`PENDING_PREFIX`].
+    pub fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
+        check_game_key(game_key)?;
+        list_zip_dir(&self.root.join(game_key), PENDING_PREFIX)
+    }
+
+    pub fn game_keys(&self) -> Vec<String> {
+        let Ok(read) = fs::read_dir(&self.root) else { return Vec::new() };
+        let mut keys: Vec<String> = read
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|k| is_valid_backup_key(k))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    pub fn count(&self) -> usize {
+        self.stats().values().map(|(count, _)| count).sum()
+    }
+
+    /// `(number of queued backups, their size in bytes)` per game key. Reads folder
+    /// listings only; no zip is opened, so this stays cheap however much is queued.
+    pub fn stats(&self) -> std::collections::BTreeMap<String, (usize, u64)> {
+        let mut out = std::collections::BTreeMap::new();
+        for key in self.game_keys() {
+            let Ok(read) = fs::read_dir(self.root.join(&key)) else { continue };
+            let (mut count, mut bytes) = (0usize, 0u64);
+            for entry in read.flatten() {
+                if is_backup_file_name(&entry.file_name().to_string_lossy()) {
+                    count += 1;
+                    bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+            if count > 0 {
+                out.insert(key, (count, bytes));
+            }
+        }
+        out
+    }
+
+    pub fn remove(&self, game_key: &str, file_name: &str) -> Result<()> {
+        let path = self.path(game_key, file_name)?;
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        // Drop the game's folder once it is empty; ignore "not empty".
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_file_names_are_strict() {
+        assert!(is_backup_file_name("20260102T030405Z_manual_ab12cd34.zip"));
+        for bad in ["", ".zip", "a.txt", "../a.zip", "a/b.zip", "a\\b.zip", ".hidden.zip", "a..b.zip", "a b.zip", "pending:a.zip"] {
+            assert!(!is_backup_file_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn local_provider_rejects_escaping_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = LocalFolderProvider::new(dir.path()).unwrap();
+        assert!(p.list("..").is_err());
+        assert!(p.list("a/b").is_err());
+        assert!(p.download("Game", "..\\..\\x.zip", &dir.path().join("out")).is_err());
+        assert!(p.remove("Game", "../x.zip").is_err());
+        assert!(LocalFolderProvider::new("relative").is_err());
+        assert!(p.list("Never Backed Up").unwrap().is_empty());
+    }
+
+    fn meta() -> BackupMeta {
+        BackupMeta { created_at: "2026-01-02T03:04:05Z".into(), kind: BackupKind::Manual, hash: "h".into(), file_count: 1, total_bytes: 1 }
+    }
+
+    #[test]
+    fn a_missing_backup_folder_is_unreachable_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("a.zip");
+        fs::write(&zip, b"zip bytes").unwrap();
+        // As if the USB drive holding the folder had been unplugged.
+        let p = LocalFolderProvider::new(dir.path().join("unplugged")).unwrap();
+        for err in [
+            p.list("Game").map(|_| ()),
+            p.upload("Game", "20260102T030405Z_manual_ab12cd34.zip", &zip, &meta()).map(|_| ()),
+            p.download("Game", "20260102T030405Z_manual_ab12cd34.zip", &dir.path().join("out.zip")),
+            p.remove("Game", "20260102T030405Z_manual_ab12cd34.zip"),
+        ] {
+            assert!(matches!(&err, Err(Error::Unreachable(_))), "{err:?}");
+            assert!(err.unwrap_err().is_destination_failure());
+        }
+        assert!(!dir.path().join("unplugged").exists(), "the missing folder is not silently recreated");
+    }
+
+    #[test]
+    fn a_destination_that_cannot_be_written_is_a_destination_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("a.zip");
+        fs::write(&zip, b"zip bytes").unwrap();
+        let root = dir.path().join("dest");
+        fs::create_dir_all(&root).unwrap();
+        // A file where the game's folder should be: create_dir_all fails.
+        fs::write(root.join("Game"), b"in the way").unwrap();
+        let p = LocalFolderProvider::new(&root).unwrap();
+        let err = p.upload("Game", "20260102T030405Z_manual_ab12cd34.zip", &zip, &meta());
+        assert!(matches!(&err, Err(e) if e.is_destination_failure()), "{err:?}");
+    }
+
+    #[test]
+    fn unconfigured_destination_always_says_so() {
+        let p = Unconfigured::new("the backup folder", "No backup folder is set. Choose one in Settings.");
+        let err = p.list("Game").unwrap_err();
+        assert!(err.is_destination_failure() && err.is_not_set_up());
+        assert_eq!(err.to_string(), "No backup folder is set. Choose one in Settings.");
+    }
+}

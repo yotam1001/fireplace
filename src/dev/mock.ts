@@ -1,0 +1,604 @@
+// Development only: a stand-in for the Rust backend so the interface runs in a plain browser
+// (`npm run dev:web`). main.tsx imports this file only when `import.meta.env.DEV` is true and Tauri
+// is absent, so it never reaches a production bundle.
+//
+// Query parameters:
+//   drive=connected | off | reconnect | nosecret   Google Drive state (default: connected)
+//   dest=local                                      back up to a folder instead of Drive
+//   games=0                                         start with an empty library (first run)
+//   games=600                                       a generated library of that many games (performance work)
+//   notice=1                                        start with a one-time notice showing
+//   pending=<n>                                     backups waiting to upload (default: 2)
+//   chrome=native                                   pretend Windows still draws its own title bar
+//   view=game:<part of name> | saves | settings | welcome,  modal=add|scan|edit|remove|cover|restore,
+//   q=<search>, scroll=<element id>                 (read by App.tsx) open the app in a given place
+
+import { emit } from '@tauri-apps/api/event'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import { hashName, seededRandom } from '../lib/art'
+import type { AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings } from '../types'
+import { standInCover, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
+
+type MockGame = Game
+type MockSettings = Settings
+
+const params = new URLSearchParams(window.location.search)
+const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
+
+const artworkFor = (name: string, logo = true): Artwork => ({ source: 'steam', appId: 100000 + (hashName(name) % 899999), name, cover: true, hero: true, logo, rev: '1' })
+
+interface Seed {
+  name: string
+  hours: number
+  played: number | null
+  added: number
+  folders?: number
+  backup?: ['ok' | 'error' | 'queued' | 'skipped', number, string]
+  art?: boolean | 'nologo'
+  icon?: boolean
+  own?: boolean
+  args?: string
+  fav?: boolean
+}
+
+const SEEDS: Seed[] = [
+  { name: 'Lanternwake', hours: 41.3, played: 0.1, added: 900, folders: 1, backup: ['ok', 26, 'Backed up 14 files.'], art: true },
+  { name: 'Saltmarsh Cartographer', fav: true, hours: 212, played: 22, added: 2400, folders: 2, backup: ['ok', 22, 'Backed up 61 files.'], art: true },
+  { name: 'The Long Quiet Road', hours: 9.5, played: 70, added: 300, folders: 1, backup: ['error', 70, 'Google Drive refused the upload: the storage quota for this account is full.'], art: true },
+  { name: 'Vesper Circuit', hours: 640, played: 118, added: 9000, folders: 1, backup: ['queued', 118, 'Google Drive could not be reached.'], art: true, args: '-novid -windowed' },
+  { name: 'Thornwood Almanac', hours: 0, played: null, added: 30, art: true },
+  { name: 'Kiln & Compass', fav: true, hours: 3.2, played: 200, added: 700, folders: 1, backup: ['ok', 200, 'Backed up 3 files.'], icon: true },
+  { name: 'Starless Harbor: Tidewatch', hours: 88, played: 340, added: 4000, folders: 1, backup: ['ok', 340, 'Backed up 22 files.'], art: true },
+  { name: 'Understory', hours: 0.44, played: 500, added: 520, folders: 1 },
+  { name: 'Ninefold Gate', fav: true, hours: 1204, played: 760, added: 20000, folders: 3, backup: ['ok', 760, 'Backed up 208 files.'], art: 'nologo' },
+  { name: 'Paper Moons Over Calder Station: The Complete Anthology Edition', hours: 17, played: 900, added: 1500, folders: 1, backup: ['ok', 900, 'Backed up 9 files.'], icon: true },
+  { name: 'Brinehollow', hours: 15, played: 1300, added: 2000, folders: 1, backup: ['skipped', 1300, 'No save files found in the save folders yet.'], art: true },
+  { name: 'Glasswright', hours: 6, played: 1600, added: 1700, folders: 1, backup: ['ok', 1600, 'Backed up 5 files.'], own: true },
+  { name: 'Antikytheria_Supercalifragilistic_DirectorsCut_Remastered_v2.1.4-final', hours: 0, played: null, added: 60, icon: true },
+  { name: 'Cinder Rally ’87', hours: 54, played: 2100, added: 5000, folders: 1, backup: ['ok', 2100, 'Backed up 31 files.'], art: true },
+  { name: 'Mossgate', hours: 0, played: null, added: 3 },
+  { name: 'Owl Hours', hours: 2.1, played: 46, added: 100, folders: 1, backup: ['ok', 46, 'Backed up 2 files.'], art: true }
+]
+
+/** A large invented library, for checking that long lists stay smooth. */
+function manySeeds(count: number): Seed[] {
+  const first = ['Amber', 'Hollow', 'Quiet', 'Iron', 'Salt', 'Glass', 'Ember', 'Winter', 'Paper', 'Copper', 'Velvet', 'Thorn', 'Cinder', 'Marrow', 'Lantern', 'Static', 'Pale', 'Sunken', 'Rust', 'Indigo', 'Brass', 'Ashen', 'Feral', 'Gilded', 'Low']
+  const second = ['Harbor', 'Circuit', 'Almanac', 'Orchard', 'Signal', 'Verge', 'Foundry', 'Tide', 'Archive', 'Hollow', 'Crown', 'Garden', 'Engine', 'Atlas', 'Reach', 'Vigil', 'Meridian', 'Parade', 'Courier', 'Monarch', 'Lattice', 'Passage', 'Kiln', 'Ledger']
+  const tail = ['', '', '', ' II', ' Tactics', ': Afterlight', ' Online', ' Remastered', ': The Long Way Down', ' 3', ' Zero', ' Chronicles']
+  const r = seededRandom(20261204)
+  const seen = new Set(SEEDS.map((s) => s.name))
+  const out: Seed[] = [...SEEDS]
+  while (out.length < count) {
+    const name = `${first[Math.floor(r() * first.length)]} ${second[Math.floor(r() * second.length)]}${tail[Math.floor(r() * tail.length)]}`
+    if (seen.has(name)) continue
+    seen.add(name)
+    const played = r() > 0.25
+    const kind = r()
+    const days = Math.floor(r() * 700) + 1
+    out.push({
+      name,
+      hours: played ? Math.round(r() * r() * 400 * 10) / 10 : 0,
+      played: played ? days * 24 : null,
+      added: (days + Math.floor(r() * 300)) * 24,
+      folders: r() > 0.3 ? 1 : 0,
+      backup: played && r() > 0.3 ? ['ok', days * 24, 'Backed up.'] : undefined,
+      art: kind < 0.66,
+      icon: kind >= 0.66 && kind < 0.85,
+      fav: r() > 0.96
+    })
+  }
+  return out.map((s) => (s.folders ? s : { ...s, backup: undefined }))
+}
+
+const icons = new Set<string>()
+const ownImages = new Set<string>()
+
+function seedGame(s: Seed, i: number): MockGame {
+  const id = `g${i + 1}`
+  const key = slug(s.name)
+  const folder = s.name.replace(/[^A-Za-z0-9 ]/g, '').trim()
+  if (s.icon) icons.add(id)
+  if (s.own) ownImages.add(id)
+  const saveFolders = Array.from({ length: s.folders ?? 0 }, (_, n) =>
+    n === 0 ? `C:\\Users\\sam\\AppData\\LocalLow\\${folder.split(' ')[0]} Works\\${folder}\\Saves` : n === 1 ? `C:\\Users\\sam\\Documents\\My Games\\${folder}\\Profiles` : `D:\\Games\\${folder}\\userdata\\slot-data`
+  )
+  return {
+    id,
+    name: s.name,
+    exePath: `D:\\Games\\${folder}\\${folder.replace(/ /g, '')}.exe`,
+    args: s.args ?? '',
+    cwd: '',
+    coverFile: s.own ? `${id}.png` : '',
+    saveFolders,
+    backupKey: key,
+    addedAt: ago(s.added),
+    lastPlayedAt: s.played === null ? null : ago(s.played),
+    playtimeSeconds: Math.round(s.hours * 3600),
+    lastBackup: s.backup ? { state: s.backup[0], at: ago(s.backup[1]), message: s.backup[2], queueReason: s.backup[0] === 'queued' ? 'unreachable' : null } : null,
+    artwork: s.art ? artworkFor(s.name, s.art !== 'nologo') : null,
+    favorite: Boolean(s.fav),
+    pendingUploads: s.backup?.[0] === 'queued' ? 1 : 0,
+    artworkChecked: true
+  }
+}
+
+function initialDrive(): DriveStatus {
+  const mode = params.get('drive') ?? 'connected'
+  const base: DriveStatus = { hasClientId: true, hasClientSecret: true, connected: true, needsReconnect: false, problem: null, accountEmail: 'sam.okafor@example.com', connecting: false }
+  if (mode === 'off') return { ...base, hasClientId: false, hasClientSecret: false, connected: false, accountEmail: '' }
+  if (mode === 'nosecret') return { ...base, hasClientSecret: false, connected: false, accountEmail: '' }
+  if (mode === 'reconnect') return { ...base, needsReconnect: true, problem: 'Google ended the sign-in (testing-mode sign-ins expire after 7 days).' }
+  return base
+}
+
+export function installMockBackend(): void {
+  const wanted = Number(params.get('games') ?? NaN)
+  const empty = wanted === 0
+  const local = params.get('dest') === 'local'
+  const drive = initialDrive()
+  const games: MockGame[] = empty ? [] : (wanted > SEEDS.length ? manySeeds(wanted) : SEEDS).map(seedGame)
+  const settings: MockSettings = {
+    destination: local ? 'local' : 'gdrive',
+    localFolder: local ? 'E:\\Backups\\Game saves' : '',
+    retention: 10,
+    autoBackupOnExit: true,
+    gdriveClientId: drive.hasClientId ? '482913057716-k3v9s0q2m7.apps.googleusercontent.com' : '',
+    gdriveRootFolder: 'GameSaves',
+    gdriveAccountEmail: drive.accountEmail,
+    autoArtwork: true
+  }
+  let running: string[] = empty ? [] : ['g1']
+  const runningSince: Record<string, string> = empty ? {} : { g1: ago(0.31) }
+  let notices: Notice[] = params.get('notice') ? [{ id: 'n1', kind: 'sessionRecovered', gameId: 'g2', message: 'Fireplace closed while this game was running. The session was recorded as 1 h 12 min and its saves were backed up.' }] : []
+  let busy: string[] = []
+  let uploading: string[] = []
+  let pendingUploads = empty ? 0 : Number(params.get('pending') ?? 2)
+  let connectCancel: (() => void) | null = null
+  let nextId = games.length + 1
+  const backups = new Map<string, BackupSummary[]>()
+
+  const destinationReady = () => (settings.destination === 'local' ? settings.localFolder !== '' : drive.connected && !drive.needsReconnect)
+  const snapshot = (): AppState =>
+    structuredClone({ games, running, uploading, runningSince, queueBytes: pendingUploads * 1_480_000, queueWarning: null, notices, busy, settings, drive, pendingUploads, destinationReady: destinationReady() })
+  const progress = (p: Progress) => void emit('progress', p)
+  /** Reports byte progress for one stage over roughly `ms`. */
+  const stage = async (gameId: string, op: Progress['op'], name: Progress['stage'], total: number, ms: number) => {
+    const steps = 12
+    for (let i = 0; i <= steps; i++) {
+      progress({ gameId, op, stage: name, done: Math.round((total * i) / steps), total })
+      await wait(ms / steps)
+    }
+  }
+  const changed = () => void emit('state-changed', snapshot())
+  const find = (id: string): MockGame => {
+    const g = games.find((x) => x.id === id)
+    if (!g) throw 'That game is no longer in the library.'
+    return g
+  }
+
+  const historyFor = (g: MockGame): BackupSummary[] => {
+    let list = backups.get(g.id)
+    if (list) return list
+    list = []
+    if (g.lastBackup && g.lastBackup.state !== 'skipped') {
+      const r = seededRandom(hashName(g.name))
+      const count = 3 + Math.floor(r() * 6)
+      const start = (Date.now() - new Date(g.lastBackup.at).getTime()) / 3_600_000
+      for (let i = 0; i < count; i++) {
+        const files = 2 + Math.floor(r() * 60)
+        const size = files * (20_000 + Math.floor(r() * 900_000))
+        const kind = i === 2 ? 'safety' : r() > 0.75 ? 'manual' : 'auto'
+        list.push({
+          id: `${g.id}-b${i}`,
+          fileName: `${g.backupKey}_${i}.zip`,
+          sizeBytes: size,
+          totalBytes: Math.round(size * 1.8),
+          createdAt: ago(start + i * (20 + r() * 90)),
+          kind,
+          hash: (hashName(`${g.name}${i}`) >>> 0).toString(16).padStart(8, '0'),
+          fileCount: files,
+          pending: i === 0 && g.lastBackup.state === 'queued'
+        })
+      }
+      if (g.lastBackup.state === 'error') list.shift()
+      list.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    }
+    backups.set(g.id, list)
+    return list
+  }
+
+  const takeBackup = async (g: MockGame, kind: BackupSummary['kind']): Promise<BackupOutcome> => {
+    busy = [...busy, g.id]
+    changed()
+    const ready = destinationReady()
+    await stage(g.id, 'backup', 'zipping', 2_900_000, 1100)
+    // As in the real app: the game is released once its saves are zipped; the upload that follows
+    // lists it under `uploading`, and the command only resolves when that is done too.
+    busy = busy.filter((x) => x !== g.id)
+    if (ready) {
+      uploading = [...uploading, g.id]
+      changed()
+      await stage(g.id, 'backup', 'uploading', 1_480_000, 1800)
+      uploading = uploading.filter((x) => x !== g.id)
+    }
+    const summary: BackupSummary = {
+      id: `${g.id}-b${Date.now()}`,
+      fileName: `${g.backupKey}_${Date.now()}.zip`,
+      sizeBytes: 1_480_000,
+      totalBytes: 2_900_000,
+      createdAt: new Date().toISOString(),
+      kind,
+      hash: 'a91c04e2',
+      fileCount: 14,
+      pending: !ready
+    }
+    historyFor(g).unshift(summary)
+    const where = settings.destination === 'gdrive' ? 'Google Drive' : 'the backup folder'
+    const message = ready ? 'Backed up 14 files.' : `Saved on this PC. It uploads once ${settings.destination === 'gdrive' ? 'Google Drive is connected' : 'a backup folder is chosen'}.`
+    const reason: QueueReason | null = ready ? null : drive.needsReconnect ? 'signInExpired' : 'notSetUp'
+    if (!ready) {
+      pendingUploads++
+      g.pendingUploads++
+    }
+    g.lastBackup = { state: ready ? 'ok' : 'queued', at: summary.createdAt, message: ready ? message : `Waiting to reach ${where}.`, queueReason: reason }
+    changed()
+    return { state: ready ? 'ok' : 'queued', message, backup: summary, queueReason: reason, skippedLinks: [] }
+  }
+
+  const endSession = async (g: MockGame) => {
+    if (!running.includes(g.id)) return
+    const since = runningSince[g.id]
+    running = running.filter((x) => x !== g.id)
+    delete runningSince[g.id]
+    g.playtimeSeconds += since ? Math.round((Date.now() - new Date(since).getTime()) / 1000) : 0
+    changed()
+    if (settings.autoBackupOnExit && g.saveFolders.length > 0) await takeBackup(g, 'auto')
+  }
+
+  const catalogue = (): string[] => [...SEEDS.map((s) => s.name), 'Lanternwake II: Ashfall', 'Saltmarsh Cartographer: Low Tide', 'Vesper Circuit Turbo', 'Gate of Nine', 'Harbor Lights', 'Quiet Roads', 'Owl Hours: Night Shift']
+
+  const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
+    get_state: async () => {
+      await wait(450)
+      return snapshot()
+    },
+    pick_exe: async () => {
+      await wait(500)
+      return 'D:\\Games\\Hollow Lantern\\HollowLantern.exe'
+    },
+    pick_folder: async (a) => {
+      await wait(500)
+      const title = String(a.title ?? '')
+      if (title.includes('save folder')) return 'C:\\Users\\sam\\Saved Games\\Picked Folder'
+      if (title.includes('backups')) return 'E:\\Backups\\Game saves'
+      return 'D:\\Games\\'
+    },
+    default_name_for_exe: async (a) => {
+      await wait(120)
+      const parts = String(a.exePath).split('\\')
+      return parts[parts.length - 2] ?? 'New game'
+    },
+    add_game: async (a) => {
+      const input = a.input as GameInput
+      await wait(350)
+      if (/^\\\\/.test(input.exePath)) throw 'Network (UNC) paths are not supported. Choose an executable on a local drive.'
+      if (/\\windows\\/i.test(input.exePath)) throw 'That executable is inside the Windows folder, so it cannot be added as a game.'
+      if (games.some((g) => g.exePath === input.exePath)) throw 'That executable is already in your library.'
+      const g: MockGame = {
+        id: `g${nextId++}`,
+        name: input.name,
+        exePath: input.exePath,
+        args: input.args ?? '',
+        cwd: input.cwd ?? '',
+        coverFile: '',
+        saveFolders: input.saveFolders ?? [],
+        backupKey: slug(input.name),
+        addedAt: new Date().toISOString(),
+        lastPlayedAt: null,
+        playtimeSeconds: 0,
+        lastBackup: null,
+        artwork: null,
+        favorite: false,
+        pendingUploads: 0,
+        artworkChecked: false
+      }
+      games.push(g)
+      icons.add(g.id)
+      // As in the real app, the command resolves before the state event reaches the interface.
+      window.setTimeout(changed, 150)
+      // The silent background match lands a moment later.
+      if (settings.autoArtwork && hashName(g.name) % 4 !== 0) {
+        void wait(2600).then(() => {
+          if (games.includes(g) && !g.artwork) {
+            g.artwork = artworkFor(g.name)
+            changed()
+          }
+        })
+      }
+      return structuredClone(g)
+    },
+    update_game: async (a) => {
+      const g = find(String(a.id))
+      const patch = a.patch as GamePatch
+      await wait(300)
+      if (patch.name !== undefined && !patch.name.trim()) throw 'A game needs a name.'
+      const install = g.exePath.slice(0, g.exePath.lastIndexOf('\\'))
+      for (const f of patch.saveFolders ?? []) {
+        if (/^\\\\/.test(f)) throw 'Network (UNC) paths are not supported as save folders.'
+        if (install.toLowerCase().startsWith(f.toLowerCase())) throw 'That folder contains the game itself. Choose the folder that holds only the saves.'
+      }
+      if (patch.backupKey !== undefined && patch.backupKey !== g.backupKey) {
+        g.lastBackup = null
+        backups.set(g.id, [])
+      }
+      Object.assign(g, patch)
+      changed()
+      return structuredClone(g)
+    },
+    remove_game: async (a) => {
+      const id = String(a.id)
+      await wait(500)
+      if (running.includes(id) || busy.includes(id)) throw 'Close the game and let its backup finish before removing it.'
+      games.splice(games.indexOf(find(id)), 1)
+      changed()
+    },
+    scan_folder: async (a): Promise<ScanCandidate[]> => {
+      await wait(900)
+      const folder = String(a.folder)
+      const base = folder.replace(/\\+$/, '')
+      const row = (name: string, dir: string, exe: string, alternatives: string[] = [], alreadyInLibrary = false): ScanCandidate => ({
+        name,
+        // The backend echoes the folder in the form it was given, trailing slash and all.
+        folder: `${base}\\${dir}${folder.endsWith('\\') ? '\\' : ''}`,
+        exePath: `${base}\\${dir}\\${exe}`,
+        alternatives: alternatives.map((x) => `${base}\\${dir}\\${x}`),
+        alreadyInLibrary
+      })
+      return [
+        row('Hollow Lantern', 'Hollow Lantern', 'HollowLantern.exe'),
+        row('Ash and Ivy', 'AshAndIvy', 'bin\\x64\\AshIvy-Win64-Shipping.exe', ['AshIvyLauncher.exe', 'bin\\x64\\AshIvy-Win64-Shipping.exe']),
+        row('Lanternwake', 'Lanternwake', 'Lanternwake.exe', [], true),
+        row('', '~~~', 'game.exe'),
+        row('Quarry of the Seven Sleepers and Other Stories From the Lower Valley', 'Quarry7', 'Quarry.exe', ['Quarry.exe', 'tools\\ModManager.exe']),
+        row('Tinderbox Tactics', 'Tinderbox Tactics', 'Tinderbox.exe'),
+        row('Saltmarsh Cartographer', 'Saltmarsh Cartographer', 'SaltmarshCartographer.exe', [], true)
+      ]
+    },
+    suggest_save_folders: async (a) => {
+      const g = find(String(a.id))
+      await wait(300)
+      if (g.saveFolders.length > 0) return []
+      const folder = g.name.replace(/[^A-Za-z0-9 ]/g, '').trim().slice(0, 28)
+      return [
+        { path: `C:\\Users\\sam\\AppData\\LocalLow\\${folder}`, origin: 'LocalLow', score: 0.9 },
+        { path: `C:\\Users\\sam\\Documents\\My Games\\${folder}`, origin: 'Documents', score: 0.7 }
+      ]
+    },
+    get_cover: async (a): Promise<CoverArt | null> => {
+      const g = find(String(a.id))
+      await wait(120)
+      if (g.coverFile) return { kind: 'image', dataUrl: standInCover(`${g.name} `) }
+      if (icons.has(g.id)) return { kind: 'icon', dataUrl: standInIcon(g.name) }
+      return null
+    },
+    pick_cover: async (a) => {
+      const g = find(String(a.id))
+      await wait(900)
+      g.coverFile = `${g.id}-${Date.now()}.png`
+      changed()
+      return structuredClone(g)
+    },
+    clear_cover: async (a) => {
+      const g = find(String(a.id))
+      await wait(400)
+      g.coverFile = ''
+      changed()
+      return structuredClone(g)
+    },
+    search_artwork: async (a): Promise<ArtworkMatch[]> => {
+      await wait(800)
+      const q = String(a.query).trim()
+      if (/zzz|qqq/i.test(q)) return []
+      const terms = q.toLowerCase().split(/\s+/)
+      const hits = catalogue().filter((n) => terms.some((t) => t.length > 2 && n.toLowerCase().includes(t)))
+      const names = [...new Set([...hits, q, `${q}: Definitive Edition`, `${q} II`, `${q} Demo`])].slice(0, 8)
+      return names.map((name) => ({ appId: artworkFor(name).appId, name, thumbnail: name.endsWith('Demo') ? null : standInThumb(name) }))
+    },
+    apply_artwork: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(1100)
+      const appId = Number(a.appId)
+      const name = [...catalogue(), g.name, `${g.name}: Definitive Edition`, `${g.name} II`].find((n) => artworkFor(n).appId === appId) ?? g.name
+      g.artwork = { ...artworkFor(name), rev: String(Date.now()) }
+      changed()
+      return structuredClone(g)
+    },
+    clear_artwork: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(400)
+      g.artwork = null
+      changed()
+      return structuredClone(g)
+    },
+    get_art: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(160)
+      if (!g.artwork) return null
+      const kind = String(a.kind)
+      if (kind === 'cover') return g.artwork.cover ? standInCover(g.artwork.name) : null
+      if (kind === 'hero') return g.artwork.hero ? standInHero(g.artwork.name) : null
+      return g.artwork.logo ? standInLogo(g.artwork.name) : null
+    },
+    match_all_artwork: async () => {
+      if (!settings.autoArtwork) return 0
+      const missing = games.filter((g) => !g.artwork && hashName(g.name) % 4 !== 0)
+      missing.forEach((g, i) =>
+        void wait(1500 + i * 900).then(() => {
+          if (games.includes(g) && !g.artwork) {
+            g.artwork = artworkFor(g.name)
+            changed()
+          }
+        })
+      )
+      return missing.length
+    },
+    launch_game: async (a) => {
+      const g = find(String(a.id))
+      if (busy.includes(g.id)) throw 'A backup is running for this game. Start it when that finishes.'
+      await wait(700)
+      running = [...running, g.id]
+      runningSince[g.id] = new Date().toISOString()
+      g.lastPlayedAt = runningSince[g.id] as string
+      changed()
+      // The "session" ends by itself after a while (or when stopped), then the exit backup runs.
+      void wait(45000).then(() => endSession(g))
+    },
+    stop_game: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(700)
+      if (!running.includes(g.id)) throw 'That game is not running.'
+      void endSession(g)
+    },
+    set_favorite: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(120)
+      g.favorite = Boolean(a.favorite)
+      changed()
+      return structuredClone(g)
+    },
+    dismiss_notice: async (a) => {
+      notices = notices.filter((n) => n.id !== a.id)
+      changed()
+    },
+    open_game_folder: async () => undefined,
+    open_save_folder: async () => undefined,
+    backup_now: async (a) => {
+      const g = find(String(a.id))
+      if (busy.includes(g.id)) throw 'A backup is already running for this game.'
+      return takeBackup(g, 'manual')
+    },
+    list_backups: async (a) => {
+      const g = find(String(a.id))
+      await wait(650)
+      return { backups: structuredClone(historyFor(g)), error: null }
+    },
+    restore_backup: async (a): Promise<RestoreOutcome> => {
+      const g = find(String(a.id))
+      busy = [...busy, g.id]
+      changed()
+      await stage(g.id, 'restore', 'zipping', 2_000_000, 900)
+      await stage(g.id, 'restore', 'downloading', 1_480_000, 1300)
+      await stage(g.id, 'restore', 'verifying', 1_480_000, 700)
+      busy = busy.filter((x) => x !== g.id)
+      const target = historyFor(g).find((b) => b.id === a.backupId)
+      const safety: BackupSummary = { id: `${g.id}-s${Date.now()}`, fileName: 'safety.zip', sizeBytes: 1_200_000, totalBytes: 2_000_000, createdAt: new Date().toISOString(), kind: 'safety', hash: '00c0ffee', fileCount: 14, pending: false }
+      historyFor(g).unshift(safety)
+      g.lastBackup = { state: 'ok', at: safety.createdAt, message: 'Backed up 14 files.', queueReason: null }
+      changed()
+      return { filesWritten: target?.fileCount ?? 0, restoredFolders: g.saveFolders, skippedSources: [], safetyBackup: safety, safetyMessage: 'Your previous saves were backed up first.', safetyState: 'ok', safetyQueueReason: null }
+    },
+    delete_backup: async (a) => {
+      const g = find(String(a.id))
+      await wait(900)
+      backups.set(g.id, historyFor(g).filter((b) => b.id !== a.backupId))
+    },
+    retry_uploads: async (): Promise<FlushReport> => {
+      if (!destinationReady()) {
+        await wait(400)
+        return { uploaded: 0, remaining: pendingUploads, error: 'No backup destination is set up yet.', needsReconnect: drive.needsReconnect, failures: [], uploadedKeys: [], skippedBusy: 0 }
+      }
+      // Uploading does not hold the game: it is listed in `uploading`, not `busy`.
+      for (const g of games.filter((x) => x.pendingUploads > 0)) {
+        uploading = [...uploading, g.id]
+        changed()
+        await stage(g.id, 'upload', 'uploading', 1_480_000, 2600)
+        uploading = uploading.filter((x) => x !== g.id)
+      }
+      await wait(300)
+      const uploaded = pendingUploads
+      pendingUploads = 0
+      const keys: string[] = []
+      for (const g of games) {
+        if (g.lastBackup?.state === 'queued' || g.pendingUploads > 0) {
+          g.pendingUploads = 0
+          if (g.lastBackup) g.lastBackup = { state: 'ok', at: g.lastBackup.at, message: 'Backed up.', queueReason: null }
+          historyFor(g).forEach((b) => (b.pending = false))
+          keys.push(g.backupKey)
+        }
+      }
+      changed()
+      return { uploaded, remaining: 0, error: null, needsReconnect: false, failures: [], uploadedKeys: keys, skippedBusy: 0 }
+    },
+    update_settings: async (a) => {
+      const patch = a.patch as Partial<MockSettings>
+      await wait(350)
+      if (patch.gdriveClientId !== undefined && patch.gdriveClientId !== '' && !patch.gdriveClientId.endsWith('.apps.googleusercontent.com')) {
+        throw 'That does not look like an OAuth client ID. It should end in .apps.googleusercontent.com.'
+      }
+      if (patch.retention !== undefined && (patch.retention < 1 || patch.retention > 200)) throw 'Keep between 1 and 200 backups.'
+      if (patch.localFolder !== undefined && /saves/i.test(patch.localFolder) && games.some((g) => g.saveFolders.some((f) => patch.localFolder?.startsWith(f)))) {
+        throw 'The backup folder cannot be inside a game’s save folder.'
+      }
+      if (patch.gdriveClientId !== undefined && patch.gdriveClientId !== settings.gdriveClientId) {
+        drive.hasClientSecret = false
+        drive.hasClientId = patch.gdriveClientId !== ''
+      }
+      Object.assign(settings, patch)
+      changed()
+      return structuredClone(settings)
+    },
+    set_drive_secret: async (a) => {
+      await wait(400)
+      drive.hasClientSecret = String(a.secret) !== ''
+      changed()
+      return structuredClone(drive)
+    },
+    connect_drive: async () => {
+      if (!drive.hasClientSecret) throw 'Enter the client secret before connecting.'
+      drive.connecting = true
+      changed()
+      const cancelled = await new Promise<boolean>((resolve) => {
+        const t = window.setTimeout(() => resolve(false), 6000)
+        connectCancel = () => {
+          window.clearTimeout(t)
+          resolve(true)
+        }
+      })
+      connectCancel = null
+      drive.connecting = false
+      if (cancelled) {
+        changed()
+        throw 'Sign-in was cancelled.'
+      }
+      Object.assign(drive, { connected: true, needsReconnect: false, problem: null, accountEmail: 'sam.okafor@example.com' })
+      settings.gdriveAccountEmail = drive.accountEmail
+      changed()
+      return structuredClone(drive)
+    },
+    cancel_connect_drive: async () => connectCancel?.(),
+    disconnect_drive: async () => {
+      await wait(1800)
+      Object.assign(drive, { connected: false, needsReconnect: false, problem: null, accountEmail: '' })
+      changed()
+      return structuredClone(drive)
+    }
+  }
+
+  const windowCommands: Record<string, () => unknown> = {
+    'plugin:window|is_decorated': () => params.get('chrome') === 'native',
+    'plugin:window|is_maximized': () => false
+  }
+
+  mockWindows('main')
+  mockIPC(
+    (cmd, payload) => {
+      if (cmd.startsWith('plugin:window|')) return windowCommands[cmd]?.() ?? null
+      const handler = handlers[cmd]
+      if (!handler) throw `The mock backend has no "${cmd}" command.`
+      return handler((payload ?? {}) as Record<string, unknown>)
+    },
+    { shouldMockEvents: true }
+  )
+}

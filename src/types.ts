@@ -1,0 +1,272 @@
+// Mirrors the camelCase JSON produced by the Rust side (fireplace-core `model` and the app's `AppState`).
+
+export type BackupKind = 'manual' | 'auto' | 'safety'
+export type BackupState = 'ok' | 'skipped' | 'queued' | 'error'
+export type Destination = 'gdrive' | 'local'
+
+/** Why a finished backup is waiting on this PC. Set exactly when the state is `queued`. */
+export type QueueReason = 'notSetUp' | 'unreachable' | 'signInExpired' | 'storageFull'
+
+export interface BackupStatus {
+  at: string
+  state: BackupState
+  message: string
+  /** Set exactly when `state` is `queued`. */
+  queueReason: QueueReason | null
+}
+
+export interface Game {
+  id: string
+  name: string
+  exePath: string
+  args: string
+  cwd: string
+  coverFile: string
+  saveFolders: string[]
+  backupKey: string
+  addedAt: string
+  lastPlayedAt: string | null
+  playtimeSeconds: number
+  lastBackup: BackupStatus | null
+  /** Steam artwork stored for this game, or null. Fetch images with `api.getArt`. */
+  artwork: Artwork | null
+  favorite: boolean
+  /** Cached achievement counts, or null when unknown (no Steam match, none found, or achievements are off). */
+  achievements: AchievementSummary | null
+  /** Backups of this game waiting on this PC to be uploaded. */
+  pendingUploads: number
+  /** True once Steam has been asked about this game (whether or not it matched). */
+  artworkChecked: boolean
+}
+
+export type ArtKind = 'cover' | 'hero' | 'logo'
+
+export interface AchievementSummary {
+  total: number
+  unlocked: number
+  /** ISO time the summary was last worked out. */
+  updatedAt: string
+}
+
+export interface Achievement {
+  /** The achievement's API name (as in Steam and in the local unlock files). */
+  id: string
+  name: string
+  description: string
+  hidden: boolean
+  unlocked: boolean
+  /** ISO time, or null when locked or the time is not known. */
+  unlockedAt: string | null
+  /** Share of all players who have it, 0-100, or null when Steam did not say. */
+  globalPercent: number | null
+  progress: { current: number; max: number } | null
+}
+
+export interface AchievementList {
+  /** The game's Steam app id (from its artwork match), or null when it has none. */
+  appId: number | null
+  /** Where unlocks were read from, e.g. "GSE Saves"; null when no local file was found. */
+  source: string | null
+  items: Achievement[]
+  /** Why the list is empty or incomplete ("no Steam match", offline, ...). Not a rejection. */
+  error: string | null
+}
+
+/** Payload of the `achievement-unlocked` event. */
+export interface AchievementUnlocked {
+  gameId: string
+  achievement: Achievement
+}
+
+/** One play session. */
+export interface Session {
+  startedAt: string
+  seconds: number
+}
+
+export interface Artwork {
+  source: 'steam'
+  appId: number
+  /** The game's name on Steam. */
+  name: string
+  /** Which images are stored. */
+  cover: boolean
+  hero: boolean
+  logo: boolean
+  /** Changes whenever the stored images change; use it as a cache key. */
+  rev: string
+}
+
+export interface ArtworkMatch {
+  appId: number
+  name: string
+  /** Data URL of a small preview, or null if it could not be fetched. */
+  thumbnail: string | null
+}
+
+export interface GameInput {
+  name: string
+  exePath: string
+  args?: string
+  cwd?: string
+  saveFolders?: string[]
+}
+
+export interface GamePatch {
+  name?: string
+  exePath?: string
+  args?: string
+  cwd?: string
+  saveFolders?: string[]
+  backupKey?: string
+}
+
+export interface Settings {
+  destination: Destination
+  localFolder: string
+  retention: number
+  autoBackupOnExit: boolean
+  gdriveClientId: string
+  gdriveRootFolder: string
+  gdriveAccountEmail: string
+  /** Look new games up on Steam for artwork. Default true. */
+  autoArtwork: boolean
+  /** Read local achievement files and ask Steam for achievement names. Default true. */
+  achievements: boolean
+}
+
+export type SettingsPatch = Partial<Omit<Settings, 'gdriveAccountEmail'>>
+
+export interface DriveStatus {
+  hasClientId: boolean
+  hasClientSecret: boolean
+  connected: boolean
+  needsReconnect: boolean
+  problem: string | null
+  accountEmail: string
+  connecting: boolean
+}
+
+export type ProgressOp = 'backup' | 'restore' | 'upload'
+export type ProgressStage = 'zipping' | 'uploading' | 'downloading' | 'verifying'
+
+/** Payload of the `progress` event. Byte counts; `total: 0` means indeterminate. */
+export interface Progress {
+  gameId: string
+  op: ProgressOp
+  stage: ProgressStage
+  done: number
+  total: number
+}
+
+/** Something the app did or found by itself that the user should be told once. */
+export interface Notice {
+  id: string
+  /**
+   * restoreRecovered: an interrupted restore was undone. restoreLeftovers: it was not undone (the saves had
+   * changed, or the user gave up on it); the older files were set aside. restoreRecoveryFailed: it could not
+   * be undone yet and the game is held (offer `api.abandonInterruptedRestore`).
+   */
+  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered'
+  gameId: string | null
+  message: string
+}
+
+export interface AppState {
+  games: Game[]
+  running: string[]
+  /** Ids of games with an upload in flight. Uploading does not hold the game (it is not in `busy`). */
+  uploading: string[]
+  /** ISO start time of each running game, by game id. */
+  runningSince: Record<string, string>
+  /** Bytes of backups waiting on this PC. */
+  queueBytes: number
+  /** Set when the local queue has grown large while no destination is usable. */
+  queueWarning: string | null
+  /** Dismiss with `api.dismissNotice(id)`. */
+  notices: Notice[]
+  busy: string[]
+  settings: Settings
+  drive: DriveStatus
+  pendingUploads: number
+  destinationReady: boolean
+}
+
+export interface ScanCandidate {
+  name: string
+  exePath: string
+  folder: string
+  alternatives: string[]
+  alreadyInLibrary: boolean
+}
+
+export interface SaveSuggestion {
+  path: string
+  origin: string
+  score: number
+}
+
+export interface BackupSummary {
+  id: string
+  fileName: string
+  sizeBytes: number
+  createdAt: string
+  kind: BackupKind
+  hash: string
+  fileCount: number
+  totalBytes: number
+  pending: boolean
+}
+
+export interface BackupOutcome {
+  state: BackupState
+  message: string
+  backup: BackupSummary | null
+  /** `notSetUp`: no destination yet (not an error). `signInExpired`: reconnect Google Drive. */
+  queueReason: QueueReason | null
+  /** Junctions/symlinks inside the save folders that were not followed (absolute paths). */
+  skippedLinks: string[]
+}
+
+export interface BackupList {
+  backups: BackupSummary[]
+  error: string | null
+}
+
+export interface RestoreOutcome {
+  filesWritten: number
+  restoredFolders: string[]
+  skippedSources: string[]
+  safetyBackup: BackupSummary | null
+  safetyMessage: string
+  /** What became of the safety backup: `ok`, `skipped` (already backed up / nothing to protect) or `queued`. Always sent by the app. */
+  safetyState?: BackupState
+  safetyQueueReason?: QueueReason | null
+}
+
+export interface FlushFailure {
+  /** The game's `backupKey`. */
+  gameKey: string
+  /** The game's id, or null if it is no longer in the library. */
+  gameId: string | null
+  message: string
+}
+
+export interface FlushReport {
+  uploaded: number
+  remaining: number
+  /** The first failure, or why nothing was tried (destination not set up). */
+  error: string | null
+  needsReconnect: boolean
+  /** One entry per game whose queued backups could not be sent. */
+  failures: FlushFailure[]
+  /** `backupKey`s of games that had at least one queued backup uploaded. */
+  uploadedKeys: string[]
+  /** Games skipped this round because a backup or restore was running for them. */
+  skippedBusy: number
+}
+
+export interface CoverArt {
+  kind: 'image' | 'icon'
+  dataUrl: string
+}

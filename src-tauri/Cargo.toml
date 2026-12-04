@@ -1,0 +1,53 @@
+[workspace]
+members = [".", "crates/fireplace-core"]
+resolver = "2"
+
+[package]
+name = "fireplace"
+version = "0.1.0"
+description = "A launcher for standalone PC games with save-file backup"
+edition = "2021"
+publish = false
+
+[lib]
+name = "fireplace_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fireplace"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fireplace-core = { path = "crates/fireplace-core" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+keyring = "4"
+open = "5"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+fireplace-core = { path = "crates/fireplace-core", features = ["test-support"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,592 @@
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import type { Tone } from '../lib/library'
+
+// ---- icons ---------------------------------------------------------------------------
+
+const ICONS = {
+  play: 'M8 5.2v13.6a.6.6 0 0 0 .9.5l11-6.8a.6.6 0 0 0 0-1L8.900 4.700a.6.6 0 0 0-.9.5z',
+  plus: 'M12 5v14M5 12h14',
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-3.9-3.9',
+  gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.5-2-3.4-2.3.9a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.5 2.5a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-2 3.4 2 1.5a7.6 7.6 0 0 0 0 3l-2 1.5 2 3.4 2.3-.9a7.6 7.6 0 0 0 2.6 1.5l.5 2.5h4l.5-2.5a7.6 7.6 0 0 0 2.6-1.5l2.3.9 2-3.4z',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  cloud: 'M7 18a4.5 4.500 0 0 1-.6-8.960A6 6 0 0 1 18 10.5a3.750 3.750 0 0 1-.5 7.5z',
+  cloudOff: 'M7 18a4.5 4.500 0 0 1-.6-8.960 6 6 0 0 1 1.700-2.700M11 5.100a6 6 0 0 1 7 5.400 3.750 3.750 0 0 1 2.300 6.200M17.500 18H7M4 4l16 16',
+  shield: 'M12 3.5l7 2.500v5.500c0 4.200-2.800 7.600-7 9-4.200-1.400-7-4.800-7-9V6zM9 12l2.200 2.200L15.200 10',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  alert: 'M12 4l9 16H3zM12 10v4.5M12 17.2v.3',
+  trash: 'M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7',
+  pencil: 'M4 20l1-4.5L16.5 4l3.500 3.500L8.500 19zM14.500 6l3.500 3.500',
+  back: 'M14.5 5.5L8 12l6.5 6.5',
+  chevron: 'M6.5 9.5L12 15l5.5-5.500',
+  refresh: 'M19 6v5h-5M5 18v-5h5M18.200 11A6.500 6.500 0 0 0 6.600 8.200M5.800 13a6.500 6.500 0 0 0 11.600 2.800',
+  grid: 'M4.5 4.500h6v6h-6zM13.500 4.500h6v6h-6zM4.500 13.500h6v6h-6zM13.500 13.500h6v6h-6z',
+  list: 'M4.500 6.500h1M9 6.500h10.500M4.500 12h1M9 12h10.500M4.500 17.500h1M9 17.500h10.500',
+  clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4.500l3 1.800',
+  history: 'M4.500 12a7.500 7.500 0 1 0 2.400-5.500M4 4.500v3.500h3.500M12 8.500v4l2.500 1.500',
+  upload: 'M12 16V5M7.500 9.500L12 5l4.500 4.500M5 19h14',
+  image: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 16l4.500-4.500 4 4 2.500-2.500L20 18M15 9.500a1.250 1.250 0 1 0 0-2.500 1.250 1.250 0 0 0 0 2.500z',
+  more: 'M6 12h.01M12 12h.01M18 12h.01',
+  sort: 'M7 5v14M3.500 15.500L7 19l3.500-3.500M13 7h8M13 12h6M13 17h4',
+  panel: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM9.500 4v16',
+  star: 'M12 4.200l2.350 4.900 5.350.700-3.900 3.750.950 5.350L12 16.300l-4.750 2.600.950-5.350-3.900-3.750 5.350-.700z',
+  stop: 'M7 7h10v10H7z',
+  x: 'M6 6l12 12M18 6L6 18'
+} as const
+
+export type IconName = keyof typeof ICONS
+
+export function Icon({ name, size = 16, fill = false }: { name: IconName; size?: number; fill?: boolean }) {
+  const filled = name === 'play' || name === 'stop' || fill
+  return (
+    <svg
+      className="icon"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke={filled ? 'none' : 'currentColor'}
+      strokeWidth={name === 'more' ? 2.6 : 1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={ICONS[name]} />
+    </svg>
+  )
+}
+
+export function Spinner({ size = 14 }: { size?: number }) {
+  return <span className="spinner" style={{ width: size, height: size }} aria-hidden="true" />
+}
+
+/** The small living light used wherever a game is running. */
+export function Ember() {
+  return <span className="ember" aria-hidden="true" />
+}
+
+const TONE_ICON: Partial<Record<Tone, IconName>> = { ok: 'check', warn: 'alert', error: 'alert' }
+
+export function Chip({ tone = 'quiet', children, title, icon }: { tone?: Tone; children: ReactNode; title?: string; icon?: IconName | false }) {
+  const glyph = icon === false ? undefined : (icon ?? TONE_ICON[tone])
+  return (
+    <span className={`chip chip-${tone}`} title={title}>
+      {tone === 'info' && icon !== false ? <Spinner size={11} /> : glyph ? <Icon name={glyph} size={12} /> : null}
+      <span className="chip-text">{children}</span>
+    </span>
+  )
+}
+
+/**
+ * Work in flight. With a `fraction` it is a real progress bar; without one (the backend has not
+ * reported a size yet) the bar only shows that something is happening.
+ */
+export function Working({ label, fraction = null }: { label: string; fraction?: number | null }) {
+  return (
+    <div className="working" role="status">
+      <div className="working-text">
+        <Spinner /> <span>{label}</span>
+        {fraction !== null && <span className="working-pct">{Math.round(fraction * 100)}%</span>}
+      </div>
+      {fraction !== null ? (
+        <progress value={fraction} max={1} aria-label={label} />
+      ) : (
+        <div className="working-bar" aria-hidden="true">
+          <span />
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---- native pickers ------------------------------------------------------------------
+
+let pickerOpen = false
+const pickerListeners = new Set<() => void>()
+const subscribePicker = (l: () => void) => {
+  pickerListeners.add(l)
+  return () => void pickerListeners.delete(l)
+}
+
+/** Runs `open` unless a native file or folder dialog is already showing; returns undefined if it is. */
+export async function withPicker<T>(open: () => Promise<T>): Promise<T | undefined> {
+  if (pickerOpen) return undefined
+  pickerOpen = true
+  pickerListeners.forEach((l) => l())
+  try {
+    return await open()
+  } finally {
+    pickerOpen = false
+    pickerListeners.forEach((l) => l())
+  }
+}
+
+/** True while a native dialog is open, so the buttons that open one can show as unavailable. */
+export function usePickerOpen(): boolean {
+  return useSyncExternalStore(subscribePicker, () => pickerOpen)
+}
+
+// ---- toasts --------------------------------------------------------------------------
+
+type ToastKind = 'ok' | 'error' | 'info'
+interface Toast {
+  id: number
+  kind: ToastKind
+  text: string
+}
+
+const ToastContext = createContext<(kind: ToastKind, text: string) => void>(() => undefined)
+
+export function useToast() {
+  return useContext(ToastContext)
+}
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const nextId = useRef(1)
+  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), [])
+  const notify = useCallback(
+    (kind: ToastKind, text: string) => {
+      const id = nextId.current++
+      // The same message twice in a row replaces itself instead of stacking.
+      setToasts((t) => [...t.filter((x) => x.text !== text).slice(-2), { id, kind, text }])
+      window.setTimeout(() => dismiss(id), kind === 'error' ? 10000 : 4500)
+    },
+    [dismiss]
+  )
+  return (
+    <ToastContext.Provider value={notify}>
+      {children}
+      {/* Outside the app root, so toasts stay readable and dismissible while a dialog holds the rest inert. */}
+      {createPortal(
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast toast-${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
+            <span className="toast-mark" aria-hidden="true">
+              <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'ok' ? 'check' : 'cloud'} size={14} />
+            </span>
+            <span className="toast-text">{t.text}</span>
+            <button className="icon-btn icon-btn-small" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
+              <Icon name="x" size={13} />
+            </button>
+          </div>
+        ))}
+      </div>,
+        document.body
+      )}
+    </ToastContext.Provider>
+  )
+}
+
+// ---- modal ---------------------------------------------------------------------------
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+
+function focusables(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null || el === document.activeElement)
+}
+
+// The element that last held focus outside any dialog. A dialog often opens after its trigger has
+// been disabled (a native picker is showing) and focus has already dropped to <body>, so the
+// opener is remembered as focus moves, not looked up when the dialog mounts.
+let lastFocused: HTMLElement | null = null
+if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      const t = e.target as HTMLElement | null
+      // Dialogs, right-click menus and toasts are passing places, never where focus should return to.
+      if (t && t !== document.body && !t.closest('.modal, .menu-floating, .toasts, .caption')) lastFocused = t
+    },
+    true
+  )
+}
+
+interface OpenModal {
+  dialog: HTMLElement
+  close: () => void
+  isBusy: () => boolean
+}
+const modalStack: OpenModal[] = []
+
+function syncInert(): void {
+  // What is behind the dialogs is inert: not focusable, not clickable, hidden from assistive tech.
+  // The title bar itself is left alone, so a frameless window can still be dragged, minimised and
+  // closed during a long operation; only its search box and sidebar toggle are held.
+  const held = modalStack.length > 0
+  document.querySelectorAll('#root .sidebar, #root .main, #root .titlebar-search, #root .titlebar-rail').forEach((el) => el.toggleAttribute('inert', held))
+}
+
+function onDocumentKey(e: globalThis.KeyboardEvent): void {
+  const top = modalStack[modalStack.length - 1]
+  if (!top) return
+  const root = top.dialog
+  const inside = root.contains(document.activeElement)
+  if (e.key === 'Escape') {
+    // A menu or field inside the dialog may have used this Escape already.
+    if (e.defaultPrevented) return
+    e.preventDefault()
+    if (!top.isBusy()) top.close()
+    return
+  }
+  if (e.key !== 'Tab') return
+  const items = focusables(root)
+  if (items.length === 0) {
+    e.preventDefault()
+    root.focus()
+    return
+  }
+  const first = items[0] as HTMLElement
+  const last = items[items.length - 1] as HTMLElement
+  const active = document.activeElement
+  if (!inside) {
+    // Focus fell out of the dialog (its focused button was disabled): bring it back.
+    e.preventDefault()
+    ;(e.shiftKey ? last : first).focus()
+  } else if (e.shiftKey && (active === first || active === root)) {
+    e.preventDefault()
+    last.focus()
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault()
+    first.focus()
+  }
+}
+
+export function Modal(props: {
+  title: string
+  subtitle?: ReactNode
+  onClose: () => void
+  children: ReactNode
+  footer?: ReactNode
+  size?: 'small' | 'medium' | 'wide'
+  /** While true the dialog cannot be dismissed: no Escape, no backdrop click, no close button. */
+  busy?: boolean
+}) {
+  const { busy = false } = props
+  const dialog = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  const live = useRef({ close: props.onClose, busy })
+  live.current = { close: props.onClose, busy }
+
+  // Focus the first control on open; give focus back to whatever opened the dialog on close.
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null
+    const opener = active && active !== document.body && !active.closest('.modal, .menu-floating, .toasts') ? active : lastFocused
+    const root = dialog.current
+    if (!root) return
+    const entry: OpenModal = { dialog: root, close: () => live.current.close(), isBusy: () => live.current.busy }
+    modalStack.push(entry)
+    if (modalStack.length === 1) document.addEventListener('keydown', onDocumentKey)
+    syncInert()
+    const preferred = root.querySelector<HTMLElement>('[data-autofocus]:not([disabled])')
+    const body = root.querySelector<HTMLElement>('.modal-body')
+    const first = preferred ?? (body ? focusables(body)[0] : undefined) ?? focusables(root).find((el) => !el.classList.contains('modal-close')) ?? root
+    first.focus()
+    if (first instanceof HTMLInputElement && first.type === 'text' && !first.readOnly) first.select()
+    return () => {
+      modalStack.splice(modalStack.indexOf(entry), 1)
+      if (modalStack.length === 0) document.removeEventListener('keydown', onDocumentKey)
+      syncInert()
+      const next = modalStack[modalStack.length - 1]
+      if (next) next.dialog.focus()
+      else if (opener && opener.isConnected && !(opener as HTMLButtonElement).disabled) opener.focus()
+      else document.querySelector<HTMLElement>('.main')?.focus()
+    }
+  }, [])
+
+  // After every render: if focus has dropped to <body> (the focused control was disabled or
+  // removed), put it on the dialog so the keyboard still works.
+  // The browser only drops focus from a newly disabled button on its next frame, so look then too.
+  useEffect(() => {
+    const reclaim = () => {
+      const root = dialog.current
+      const active = document.activeElement
+      // A toast being dismissed is allowed to hold focus for a moment.
+      if (root && modalStack[modalStack.length - 1]?.dialog === root && !root.contains(active) && !active?.closest('.toasts')) root.focus()
+    }
+    reclaim()
+    const frame = requestAnimationFrame(() => requestAnimationFrame(reclaim))
+    return () => cancelAnimationFrame(frame)
+  })
+
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && props.onClose()}>
+      <div ref={dialog} className={`modal modal-${props.size ?? 'medium'}`} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={busy} tabIndex={-1}>
+        <header className="modal-head">
+          <div className="modal-titles">
+            <h2 id={titleId}>{props.title}</h2>
+            {props.subtitle && <p className="modal-sub">{props.subtitle}</p>}
+          </div>
+          <button className="icon-btn modal-close" aria-label="Close" onClick={props.onClose} disabled={busy}>
+            <Icon name="x" />
+          </button>
+        </header>
+        <div className="modal-body">{props.children}</div>
+        {props.footer && <footer className="modal-foot">{props.footer}</footer>}
+      </div>
+    </div>,
+    document.body
+  )
+}
+
+// ---- menu ----------------------------------------------------------------------------
+
+export interface MenuItem {
+  key: string
+  label: string
+  icon?: IconName
+  hint?: string
+  checked?: boolean
+  danger?: boolean
+  disabled?: boolean
+  onSelect: () => void
+}
+
+/** A button that opens a small menu. Closes on outside press, Escape, Tab, or a choice. */
+export function Menu(props: {
+  label: ReactNode
+  ariaLabel?: string
+  title?: string
+  items: MenuItem[]
+  className?: string
+  place?: 'below-start' | 'below-end' | 'above-start' | 'above-end'
+  disabled?: boolean
+  radio?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: PointerEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    const first = list.current?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ?? list.current?.querySelector<HTMLElement>('button:not(:disabled)')
+    first?.focus()
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [open])
+
+  const close = (refocus: boolean) => {
+    setOpen(false)
+    if (refocus) trigger.current?.focus()
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      e.preventDefault()
+      close(true)
+      return
+    }
+    if (e.key === 'Tab') {
+      setOpen(false)
+      return
+    }
+    const items = Array.from(list.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])
+    if (items.length === 0) return
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    let next = -1
+    if (e.key === 'ArrowDown') next = (at + 1) % items.length
+    else if (e.key === 'ArrowUp') next = (at - 1 + items.length) % items.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = items.length - 1
+    if (next >= 0) {
+      e.preventDefault()
+      items[next]?.focus()
+    }
+  }
+
+  return (
+    <div className={`menu-wrap${open ? ' is-open' : ''}`} ref={wrap} onKeyDown={onKeyDown}>
+      <button
+        ref={trigger}
+        type="button"
+        className={props.className ?? 'btn'}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={props.ariaLabel}
+        title={props.title}
+        disabled={props.disabled}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {props.label}
+      </button>
+      {open && (
+        <div ref={list} className={`menu menu-${props.place ?? 'below-start'}`} role="menu">
+          {props.items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role={props.radio ? 'menuitemradio' : 'menuitem'}
+              aria-checked={props.radio ? Boolean(item.checked) : undefined}
+              className={`menu-item${item.danger ? ' is-danger' : ''}`}
+              disabled={item.disabled}
+              title={item.disabled ? item.hint : undefined}
+              onClick={() => {
+                close(true)
+                item.onSelect()
+              }}
+            >
+              {props.radio ? <span className="menu-check">{item.checked && <Icon name="check" size={14} />}</span> : item.icon ? <Icon name={item.icon} /> : null}
+              <span className="menu-label">{item.label}</span>
+              {item.hint && !props.radio && <span className="menu-hint">{item.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The same menu, opened at a point (a right-click). The caller owns whether it is open.
+ */
+export function FloatingMenu(props: { x: number; y: number; label: string; items: MenuItem[]; /** What the menu was opened on; focus goes back to it. */ anchor?: HTMLElement | null; onClose: () => void }) {
+  const { onClose } = props
+  const list = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: props.x, top: props.y })
+  const opener = useRef<HTMLElement | null>(null)
+
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el) return
+    // Keep the whole menu inside the window.
+    const r = el.getBoundingClientRect()
+    setPos({ left: Math.max(8, Math.min(props.x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(props.y, window.innerHeight - r.height - 8)) })
+  }, [props.x, props.y])
+
+  useEffect(() => {
+    const anchor = props.anchor ?? null
+    const anchored = anchor ? (anchor.matches('button, a[href], [tabindex]') ? anchor : anchor.querySelector<HTMLElement>('button:not([tabindex="-1"])')) : null
+    opener.current = anchored ?? (document.activeElement as HTMLElement | null)
+    list.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    const onDown = (e: PointerEvent) => {
+      if (list.current && !list.current.contains(e.target as Node)) onClose()
+    }
+    const dismiss = () => onClose()
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('blur', dismiss)
+    window.addEventListener('resize', dismiss)
+    document.addEventListener('scroll', dismiss, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('blur', dismiss)
+      window.removeEventListener('resize', dismiss)
+      document.removeEventListener('scroll', dismiss, true)
+    }
+  }, [onClose])
+
+  const close = (refocus: boolean) => {
+    onClose()
+    if (refocus && opener.current?.isConnected) opener.current.focus()
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault()
+      e.stopPropagation()
+      close(true)
+      return
+    }
+    const items = Array.from(list.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    let next = -1
+    if (e.key === 'ArrowDown') next = (at + 1) % items.length
+    else if (e.key === 'ArrowUp') next = (at - 1 + items.length) % items.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = items.length - 1
+    if (next >= 0) {
+      e.preventDefault()
+      items[next]?.focus()
+    }
+  }
+
+  return createPortal(
+    <div ref={list} className="menu menu-floating" role="menu" aria-label={props.label} style={pos} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+      {props.items.map((item) =>
+        item.key.startsWith('---') ? (
+          <div key={item.key} className="menu-rule" role="separator" />
+        ) : (
+          <button
+            key={item.key}
+            type="button"
+            role="menuitem"
+            className={`menu-item${item.danger ? ' is-danger' : ''}`}
+            disabled={item.disabled}
+            title={item.disabled ? item.hint : undefined}
+            onClick={() => {
+              // Focus goes back to the card or row first, so an action leaves it there and a dialog
+              // opened by the action returns to it when it closes.
+              close(true)
+              item.onSelect()
+            }}
+          >
+            {item.icon ? <Icon name={item.icon} /> : <span className="menu-check" />}
+            <span className="menu-label">{item.label}</span>
+            {item.hint && !item.disabled && <span className="menu-hint">{item.hint}</span>}
+          </button>
+        )
+      )}
+    </div>,
+    document.body
+  )
+}
+
+// ---- form pieces ---------------------------------------------------------------------
+
+/** A labelled single control. For a row of controls under one label, pass `group`. */
+export function Field(props: { label: string; hint?: ReactNode; error?: string | null; /** A caution that does not block saving. */ warning?: string | null; status?: ReactNode; group?: boolean; children: ReactNode }) {
+  const labelId = useId()
+  const head = (
+    <span className="field-head">
+      <span className="field-label" id={labelId}>
+        {props.label}
+      </span>
+      {props.status && <span className="field-status">{props.status}</span>}
+    </span>
+  )
+  const foot = props.error ? (
+    <span className="field-error" role="alert">
+      {props.error}
+    </span>
+  ) : props.warning ? (
+    <span className="field-warning">{props.warning}</span>
+  ) : props.hint ? (
+    <span className="field-hint">{props.hint}</span>
+  ) : null
+  if (props.group) {
+    return (
+      <div className="field" role="group" aria-labelledby={labelId}>
+        {head}
+        {props.children}
+        {foot}
+      </div>
+    )
+  }
+  return (
+    <label className="field">
+      {head}
+      {props.children}
+      {foot}
+    </label>
+  )
+}
+
+/** Notices sit inline, next to what they are about. */
+export function Notice(props: { tone: 'warn' | 'error' | 'info'; title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className={`notice notice-${props.tone}`} role={props.tone === 'error' ? 'alert' : undefined}>
+      <Icon name={props.tone === 'info' ? 'cloud' : 'alert'} size={18} />
+      <div className="notice-body">
+        <strong>{props.title}</strong>
+        {props.children && <p>{props.children}</p>}
+      </div>
+      {props.action && <div className="notice-action">{props.action}</div>}
+    </div>
+  )
+}

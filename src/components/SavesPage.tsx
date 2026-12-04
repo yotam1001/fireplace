@@ -1,0 +1,354 @@
+import { useEffect, useState } from 'react'
+import { api, errorText } from '../api'
+import { formatBytes, formatRelative } from '../format'
+import { destinationUsable, saveHealth, sortGames, type SaveHealth } from '../lib/library'
+import { progressFraction, progressText, useProgress } from '../lib/progress'
+import type { AppState, Game, SaveSuggestion } from '../types'
+import { Thumb } from './Cover'
+import { useGameActions } from './GameActions'
+import { Chip, Ember, Icon, Notice, Spinner, useToast } from './ui'
+
+interface Props {
+  games: Game[]
+  state: AppState
+  onOpenSettings: () => void
+}
+
+type Group = 'attention' | 'protected' | 'unset'
+
+function groupOf(h: SaveHealth): Group {
+  if (h.kind === 'none') return 'unset'
+  if (h.kind === 'ok' || h.kind === 'nosaves' || h.kind === 'working') return 'protected'
+  return 'attention'
+}
+
+const GROUP_HEAD: Record<Group, { title: string; note: string }> = {
+  attention: { title: 'Needs attention', note: 'Saves that exist only on this PC right now.' },
+  protected: { title: 'Backed up', note: 'Nothing newer is waiting on this PC.' },
+  unset: { title: 'Not set up', note: 'Pick where each game keeps its saves to start backing it up.' }
+}
+/** Rows shown per group before "Show all". */
+const PAGE = 40
+
+export function SavesPage({ games, state, onOpenSettings }: Props) {
+  const notify = useToast()
+  const actions = useGameActions()
+  const [pending, setPending] = useState<string[]>([])
+  const [sweep, setSweep] = useState<{ done: number; total: number; id: string; name: string } | null>(null)
+  const [retrying, setRetrying] = useState(false)
+  const [expanded, setExpanded] = useState<Group[]>([])
+  const sweepProgress = useProgress(sweep?.id ?? null)
+
+  const usesDrive = state.settings.destination === 'gdrive'
+  const { drive } = state
+  const destinationName = usesDrive ? 'Google Drive' : 'the backup folder'
+  const destReady = destinationUsable(state)
+  const rows = sortGames(games, 'name').map((game) => ({ game, health: saveHealth(game, state) }))
+  const groups: Record<Group, typeof rows> = { attention: [], protected: [], unset: [] }
+  for (const r of rows) groups[groupOf(r.health)].push(r)
+  const withFolders = rows.filter((r) => r.health.kind !== 'none')
+  const eligible = withFolders.filter((r) => !state.running.includes(r.game.id) && !state.busy.includes(r.game.id))
+
+  const backupOne = async (game: Game) => {
+    if (pending.includes(game.id) || sweep) return
+    setPending((p) => [...p, game.id])
+    await actions.backup(game)
+    setPending((p) => p.filter((id) => id !== game.id))
+  }
+
+  const backupAll = async () => {
+    if (sweep || eligible.length === 0) return
+    let ok = 0
+    let unchanged = 0
+    let waiting = 0
+    const problems: string[] = []
+    for (const [i, { game }] of eligible.entries()) {
+      setSweep({ done: i, total: eligible.length, id: game.id, name: game.name })
+      try {
+        const out = await api.backupNow(game.id)
+        if (out.state === 'ok') ok++
+        else if (out.state === 'skipped') unchanged++
+        else if (out.state === 'queued') waiting++
+        else problems.push(`${game.name}: ${out.message}`)
+      } catch (e) {
+        problems.push(`${game.name}: ${errorText(e)}`)
+      }
+    }
+    setSweep(null)
+    if (problems.length > 0) notify('error', `${problems.length} of ${eligible.length} backups did not finish. ${problems.slice(0, 4).join(' ')}${problems.length > 4 ? ' …' : ''}`)
+    else if (waiting > 0 && ok === 0) notify('info', `${waiting} ${waiting === 1 ? 'backup is' : 'backups are'} saved on this PC and will upload when ${destinationName} can be reached.`)
+    else notify('ok', `Backed up ${ok} ${ok === 1 ? 'game' : 'games'}${unchanged > 0 ? `; ${unchanged} had no changes` : ''}${waiting > 0 ? `; ${waiting} waiting to upload` : ''}.`)
+  }
+
+  const retryUploads = async () => {
+    if (retrying) return
+    setRetrying(true)
+    try {
+      const report = await api.retryUploads()
+      const failed = report.failures?.length ?? 0
+      if (failed > 0) {
+        const named = report.failures.slice(0, 4).map((f) => `${games.find((g) => g.id === f.gameId)?.name ?? f.gameKey}: ${f.message}`)
+        notify('error', `${report.uploaded > 0 ? `Uploaded ${report.uploaded}. ` : ''}${failed} ${failed === 1 ? 'game' : 'games'} could not be uploaded. ${named.join(' ')}`)
+      } else if (report.error && report.uploaded === 0) notify(destReady ? 'error' : 'info', report.error)
+      else if (report.uploaded > 0) notify('ok', `Uploaded ${report.uploaded} waiting backup${report.uploaded === 1 ? '' : 's'}.${report.skippedBusy > 0 ? ` ${report.skippedBusy} skipped while a backup is running.` : ''}`)
+      else notify('info', report.remaining > 0 ? `${report.remaining} still waiting to upload.` : 'Nothing was waiting to upload.')
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  const summary =
+    games.length === 0
+      ? 'Add a game and its saves can be backed up from here.'
+      : withFolders.length === 0
+        ? 'No game has a save folder yet. Pick one for each game below to start backing it up.'
+        : groups.attention.length === 0
+          ? `All ${groups.protected.length} ${groups.protected.length === 1 ? 'game' : 'games'} with a save folder ${groups.protected.length === 1 ? 'is' : 'are'} backed up.`
+          : `${groups.protected.length} of ${withFolders.length} games with a save folder are backed up. ${groups.attention.length} ${groups.attention.length === 1 ? 'needs' : 'need'} attention.`
+
+  const sweepFraction = sweep ? (sweep.done + (sweepProgress ? (progressFraction(sweepProgress) ?? 0) : 0)) / sweep.total : 0
+
+  return (
+    <div className="page saves">
+      <header className="page-head">
+        <div>
+          <h1>Saves</h1>
+          <p className="lede">{summary}</p>
+        </div>
+        <button className="btn btn-primary" onClick={backupAll} disabled={sweep !== null || eligible.length === 0} title={eligible.length === 0 ? 'No game is ready to back up' : !destReady ? 'Backups are kept on this PC until the destination is ready' : undefined}>
+          {sweep ? <Spinner /> : <Icon name="upload" />}
+          {sweep ? `Backing up ${sweep.done + 1} of ${sweep.total}…` : 'Back up everything now'}
+        </button>
+      </header>
+
+      {sweep && (
+        <div className="sweep" role="status">
+          <span>
+            <strong>{sweep.name}</strong>
+            {sweepProgress ? ` · ${progressText(sweepProgress, usesDrive ? 'Google Drive' : 'the backup folder')}` : ''}
+          </span>
+          <progress value={sweepFraction} max={1} />
+        </div>
+      )}
+
+      <section className={`dest-card dest-card-${destReady ? 'ok' : 'warn'}`} aria-label="Backup destination">
+        <span className="dest-card-icon">
+          <Icon name={usesDrive ? (destReady ? 'cloud' : 'cloudOff') : 'folder'} size={26} />
+        </span>
+        <div className="dest-card-body">
+          <h2>
+            {usesDrive ? 'Google Drive' : 'A folder on this PC'}
+            {usesDrive ? (
+              drive.connecting ? (
+                <Chip tone="info">Connecting</Chip>
+              ) : drive.needsReconnect ? (
+                <Chip tone="error">Reconnect needed</Chip>
+              ) : drive.connected ? (
+                <Chip tone="ok">Connected</Chip>
+              ) : (
+                <Chip tone="warn">Not connected</Chip>
+              )
+            ) : destReady ? (
+              <Chip tone="ok">Ready</Chip>
+            ) : (
+              <Chip tone="warn">No folder chosen</Chip>
+            )}
+          </h2>
+          <dl className="dest-facts">
+            {usesDrive && drive.connected && drive.accountEmail && (
+              <div>
+                <dt>Account</dt>
+                <dd>{drive.accountEmail}</dd>
+              </div>
+            )}
+            <div>
+              <dt>{usesDrive ? 'Drive folder' : 'Folder'}</dt>
+              <dd className="mono path">{usesDrive ? state.settings.gdriveRootFolder : state.settings.localFolder || 'None'}</dd>
+            </div>
+            <div>
+              <dt>When a game closes</dt>
+              <dd>{state.settings.autoBackupOnExit ? 'Back up automatically' : 'Do nothing'}</dd>
+            </div>
+            <div>
+              <dt>Kept per game</dt>
+              <dd>{state.settings.retention} backups</dd>
+            </div>
+          </dl>
+          {usesDrive && drive.needsReconnect && drive.problem && <p className="dest-problem">{drive.problem}</p>}
+        </div>
+        <button className={`btn${destReady ? '' : ' btn-primary'}`} onClick={onOpenSettings}>
+          {destReady ? 'Change' : usesDrive ? (drive.needsReconnect ? 'Reconnect' : 'Connect Drive') : 'Choose a folder'}
+        </button>
+      </section>
+
+      {state.queueWarning && (
+        <Notice tone="warn" title="Backups are piling up on this PC">
+          {state.queueWarning}
+        </Notice>
+      )}
+
+      {state.pendingUploads > 0 && (
+        <Notice
+          tone={destReady ? 'warn' : 'info'}
+          title={`${state.pendingUploads} backup${state.pendingUploads === 1 ? ' is' : 's are'} waiting to upload${state.queueBytes > 0 ? ` (${formatBytes(state.queueBytes)})` : ''}`}
+          action={
+            <button className="btn" onClick={retryUploads} disabled={retrying || !destReady} title={!destReady ? 'The destination has to be ready first' : undefined}>
+              {retrying ? <Spinner /> : <Icon name="refresh" />}
+              {retrying ? 'Uploading…' : 'Retry now'}
+            </button>
+          }
+        >
+          {destReady
+            ? `They are safe on this PC because ${destinationName} could not be reached. Fireplace retries every few minutes and when it starts.`
+            : `They are safe on this PC and upload once ${usesDrive ? (drive.needsReconnect ? 'Google Drive is reconnected' : 'Google Drive is connected') : 'a backup folder is chosen'}.`}
+        </Notice>
+      )}
+
+      {(['attention', 'unset', 'protected'] as const).map((group) => {
+        const all = groups[group]
+        if (all.length === 0) return null
+        const open = expanded.includes(group)
+        const visible = open ? all : all.slice(0, PAGE)
+        return (
+          <section key={group} className="save-group" aria-labelledby={`group-${group}`}>
+            <header className="group-head">
+              <h2 id={`group-${group}`} className="section-head">
+                {GROUP_HEAD[group].title}
+                <span className="section-count">{all.length}</span>
+              </h2>
+              <p className="muted">{GROUP_HEAD[group].note}</p>
+            </header>
+            <ul className="save-rows">
+              {visible.map(({ game, health }) => {
+                const running = state.running.includes(game.id)
+                const working = pending.includes(game.id) || health.kind === 'working' || sweep?.id === game.id
+                if (health.kind === 'none') return <UnsetRow key={game.id} game={game} running={running} />
+                return (
+                  <li key={game.id} className="save-row" onContextMenu={(e) => actions.menu(e, game)}>
+                    <Thumb game={game} />
+                    <div className="save-row-main">
+                      <button className="save-row-name" onClick={() => actions.open(game.id)}>
+                        <span>{game.name}</span>
+                      </button>
+                      <p className="save-row-detail">
+                        {running && (
+                          <>
+                            <Ember /> Running.{' '}
+                          </>
+                        )}
+                        {health.kind === 'ok' ? `${game.saveFolders.length} save ${game.saveFolders.length === 1 ? 'folder' : 'folders'}` : health.detail}
+                      </p>
+                    </div>
+                    <Chip tone={working ? 'info' : health.tone} title={health.detail}>
+                      {working ? 'Backing up' : health.kind === 'ok' && game.lastBackup ? formatRelative(game.lastBackup.at) : health.label}
+                    </Chip>
+                    <div className="save-row-action">
+                      {health.kind === 'queued' && destReady ? (
+                        <button className="btn btn-small" onClick={retryUploads} disabled={retrying}>
+                          Retry upload
+                        </button>
+                      ) : (
+                        <button className="btn btn-small" onClick={() => backupOne(game)} disabled={working || running || sweep !== null} title={running ? 'Close the game first' : undefined}>
+                          Back up now
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+            {all.length > PAGE && (
+              <button className="btn btn-quiet show-all" onClick={() => setExpanded((e) => (open ? e.filter((g) => g !== group) : [...e, group]))}>
+                {open ? 'Show fewer' : `Show all ${all.length}`}
+              </button>
+            )}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * A game with no save folder: its best detected folder is offered with one button. Choosing it is
+ * the user's confirmation; nothing is applied without that click.
+ */
+function UnsetRow({ game, running }: { game: Game; running: boolean }) {
+  const actions = useGameActions()
+  const [found, setFound] = useState<SaveSuggestion[] | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    api
+      .suggestSaveFolders(game.id)
+      .then((s) => alive && setFound([...s].sort((a, b) => b.score - a.score)))
+      .catch(() => alive && setFound([]))
+    return () => {
+      alive = false
+    }
+  }, [game.id])
+
+  const best = found?.[0]
+  const use = async () => {
+    if (!best || saving) return
+    setSaving(true)
+    setProblem(null)
+    try {
+      await api.updateGame(game.id, { saveFolders: [best.path] })
+    } catch (e) {
+      setProblem(errorText(e))
+      setSaving(false)
+    }
+  }
+
+  return (
+    <li className="save-row" onContextMenu={(e) => actions.menu(e, game)}>
+      <Thumb game={game} />
+      <div className="save-row-main">
+        <button className="save-row-name" onClick={() => actions.open(game.id)}>
+          <span>{game.name}</span>
+        </button>
+        <p className="save-row-detail">
+          {running && (
+            <>
+              <Ember /> Running.{' '}
+            </>
+          )}
+          {problem ? (
+            <span className="field-error">{problem}</span>
+          ) : found === null ? (
+            'Looking for its save folder…'
+          ) : best ? (
+            <>
+              <span className="tag">{best.origin}</span> <span className="mono path">{best.path}</span>
+              {found.length > 1 && <span className="muted"> and {found.length - 1} more</span>}
+            </>
+          ) : (
+            'No save folder found yet. Games often create one on first play.'
+          )}
+        </p>
+      </div>
+      <div className="save-row-action">
+        {best ? (
+          <>
+            <button className="btn btn-small" onClick={use} disabled={saving} title="Back up this folder for this game">
+              {saving && <Spinner size={11} />}
+              Use this folder
+            </button>
+            <button className="btn btn-small btn-quiet" onClick={() => actions.open(game.id)}>
+              Other…
+            </button>
+          </>
+        ) : (
+          <button className="btn btn-small" onClick={() => actions.open(game.id)}>
+            Set up
+          </button>
+        )}
+      </div>
+    </li>
+  )
+}
