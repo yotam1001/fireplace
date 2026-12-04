@@ -48,6 +48,34 @@ windows = { version = "0.62", features = [
 tempfile = "3"
 fireplace-core = { path = "crates/fireplace-core", features = ["test-support"] }
 
+# Image decoding, resizing and encoding is tens of times slower unoptimised. Debug builds
+# (and so the tests, which re-encode full-size Steam artwork) optimise just these crates;
+# without it the artwork tests can run past their time limits when the whole suite runs.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.moxcms]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+
 [profile.release]
 opt-level = "s"
 lto = true
