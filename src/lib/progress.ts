@@ -41,7 +41,7 @@ export function useProgress(gameId: string | null): Progress | null {
 }
 
 const STAGE: Record<Progress['stage'], string> = {
-  zipping: 'Zipping the save folders',
+  zipping: 'Reading the save folders',
   uploading: 'Uploading',
   downloading: 'Downloading the backup',
   verifying: 'Checking the files'

@@ -308,4 +308,18 @@ pub struct BackupSummary {
     pub total_bytes: u64,
     /// True while the backup only exists on this PC, waiting to be uploaded.
     pub pending: bool,
+    pub format: BackupFormat,
+    /// Space this backup took beyond what earlier backups already held. For a zip, its
+    /// whole size; for an incremental backup, the files that had changed.
+    pub added_bytes: u64,
+}
+
+/// How a backup is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupFormat {
+    /// One zip holding every file (backups made by earlier versions).
+    Zip,
+    /// A manifest plus content blobs shared with the game's other backups.
+    Snapshot,
 }

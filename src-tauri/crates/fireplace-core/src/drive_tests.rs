@@ -9,7 +9,9 @@ use crate::fake_drive::{FakeDrive, CLIENT_ID, CLIENT_SECRET};
 use crate::model::BackupState;
 use crate::oauth::{MemorySecretStore, SecretStore, SECRET_CLIENT_SECRET, SECRET_REFRESH_TOKEN};
 use crate::paths::KnownDirs;
-use crate::provider::PendingQueue;
+use crate::fake_drive::FakeFile;
+use crate::provider::{is_backup_file_name, PendingQueue};
+use crate::snapshot::is_blob_name;
 use std::fs;
 use std::path::PathBuf;
 
@@ -55,6 +57,21 @@ fn rig() -> Rig {
     }
 }
 
+/// Backup files (zips and snapshot manifests) the fake holds, trashed or not.
+fn backup_files(r: &Rig) -> Vec<FakeFile> {
+    r.fake.files().into_iter().filter(|f| is_backup_file_name(&f.name)).collect()
+}
+
+/// Content blobs the fake holds, trashed or not.
+fn blob_files(r: &Rig) -> Vec<FakeFile> {
+    r.fake.files().into_iter().filter(|f| is_blob_name(&f.name)).collect()
+}
+
+/// Upload chunks the client must have sent for every file the fake holds.
+fn chunks_for_all(r: &Rig, chunk: usize) -> usize {
+    r.fake.files().iter().filter(|f| !f.mime.contains("folder")).map(|f| f.content.len().div_ceil(chunk)).sum()
+}
+
 impl Rig {
     fn ctx(&self, retention: usize) -> BackupContext<'_> {
         BackupContext { provider: &self.provider, queue: Some(&self.queue), known: &self.known, work_dir: &self.work, retention, progress: None }
@@ -79,11 +96,19 @@ fn backup_lands_in_gamesaves_game_folder_with_listing_metadata() {
     assert_eq!(r.fake.path_of(&backup.id), format!("GameSaves/Test Game/{}", backup.file_name));
 
     let file = r.fake.files().into_iter().find(|f| f.id == backup.id).unwrap();
-    assert_eq!(file.mime, "application/zip");
+    assert_eq!(file.mime, "application/json");
     assert_eq!(file.app_properties["hash"], serde_json::json!(backup.hash));
     assert_eq!(file.app_properties["kind"], "manual");
     assert_eq!(file.app_properties["fileCount"], "2");
-    assert_eq!(file.content.len() as u64, backup.size_bytes);
+    assert_eq!(file.app_properties["format"], "snapshot");
+    // The file contents live in blobs beside it, one per distinct content.
+    let blobs = blob_files(&r);
+    assert_eq!(blobs.len(), 2);
+    for b in &blobs {
+        assert_eq!(r.fake.path_of(&b.id), format!("GameSaves/Test Game/blobs/{}", b.name));
+    }
+    assert_eq!(blobs.iter().map(|b| b.content.len() as u64).sum::<u64>(), backup.size_bytes);
+    assert_eq!(backup.added_bytes, backup.size_bytes);
 
     // Listing rebuilds the same summary from Drive metadata alone (no download).
     r.fake.clear_log();
@@ -97,11 +122,12 @@ fn backup_lands_in_gamesaves_game_folder_with_listing_metadata() {
 fn upload_is_resumable_and_chunked() {
     let r = rig();
     let g = game(&[&r.saves]);
-    let backup = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
-    let expected_chunks = (backup.size_bytes as usize).div_ceil(CHUNK_UNIT);
-    assert!(expected_chunks >= 5, "test data should need several chunks");
-    assert_eq!(r.fake.count("POST", "uploadType=resumable"), 1);
-    assert_eq!(r.fake.count("PUT", "upload_id="), expected_chunks);
+    create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap();
+    let world = blob_files(&r).into_iter().map(|b| b.content.len()).max().unwrap();
+    assert!(world.div_ceil(CHUNK_UNIT) >= 5, "test data should need several chunks");
+    // Two blobs and the manifest, each in a session of its own.
+    assert_eq!(r.fake.count("POST", "uploadType=resumable"), 3);
+    assert_eq!(r.fake.count("PUT", "upload_id="), chunks_for_all(&r, CHUNK_UNIT));
     // The session was opened with the metadata and size up front.
     let log = r.fake.log();
     let start = log.iter().position(|(m, u)| m == "POST" && u.contains("uploadType=resumable")).unwrap();
@@ -123,7 +149,8 @@ fn folders_are_found_not_duplicated() {
 
     assert_eq!(r.fake.live_files_named("GameSaves").len(), 1);
     assert_eq!(r.fake.live_files_named("Test Game").len(), 1);
-    assert_eq!(r.fake.count("POST", "/drive/v3/files?fields=id"), 2, "root + game folder created exactly once");
+    assert_eq!(r.fake.live_files_named("blobs").len(), 1);
+    assert_eq!(r.fake.count("POST", "/drive/v3/files?fields=id"), 3, "root, game and blob folders created exactly once");
     assert_eq!(again.list("Test Game").unwrap().len(), 3);
 }
 
@@ -158,10 +185,14 @@ fn retention_trashes_the_oldest_on_drive() {
     let (list, _) = list_backups(&r.ctx(3), &g);
     assert_eq!(list.len(), 3);
     assert_eq!(list[0].created_at, crate::library::iso(t(4)));
-    let zips: Vec<_> = r.fake.files().into_iter().filter(|f| f.mime == "application/zip").collect();
-    assert_eq!(zips.len(), 5);
-    assert_eq!(zips.iter().filter(|f| f.trashed).count(), 2, "pruned backups go to Drive's trash");
-    assert_eq!(r.fake.count("PATCH", "/drive/v3/files/"), 2);
+    let backups = backup_files(&r);
+    assert_eq!(backups.len(), 5);
+    assert_eq!(backups.iter().filter(|f| f.trashed).count(), 2, "pruned backups go to Drive's trash");
+    // Their "level 0" and "level 1" blobs followed them; world.bin, shared by all, stayed.
+    let blobs = blob_files(&r);
+    assert_eq!(blobs.len(), 6);
+    assert_eq!(blobs.iter().filter(|f| f.trashed).count(), 2);
+    assert_eq!(r.fake.count("PATCH", "/drive/v3/files/"), 4);
 }
 
 #[test]
@@ -291,14 +322,15 @@ fn connection_lost_mid_upload_queues_and_a_later_flush_uploads_once() {
     r.fake.drop_connection("PUT", "upload_id=", 100);
     let out = create_backup(&r.ctx(10), &g, BackupKind::Auto, t(0)).unwrap();
     assert_eq!(out.state, BackupState::Queued);
-    assert!(r.fake.files().iter().all(|f| f.mime != "application/zip"));
+    assert!(backup_files(&r).is_empty());
     let report = flush_queue(&r.provider, &r.queue, 10);
     assert_eq!((report.uploaded, report.remaining), (0, 1), "still failing: the queue survives");
 
     r.fake.clear_faults();
     let report = flush_queue(&r.provider, &r.queue, 10);
     assert_eq!((report.uploaded, report.remaining, report.error), (1, 0, None));
-    assert_eq!(r.fake.files().iter().filter(|f| f.mime == "application/zip" && !f.trashed).count(), 1);
+    assert_eq!(backup_files(&r).iter().filter(|f| !f.trashed).count(), 1);
+    assert_eq!(blob_files(&r).len(), 2, "no blob was stored twice");
     // Flushing again is a no-op.
     assert_eq!(flush_queue(&r.provider, &r.queue, 10), crate::backup::FlushReport::default());
 }
@@ -311,10 +343,9 @@ fn a_server_error_mid_upload_is_retried() {
     let out = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap();
     assert_eq!(out.state, BackupState::Ok, "{}", out.message);
     let backup = out.backup.unwrap();
-    let stored = r.fake.files().into_iter().find(|f| f.id == backup.id).unwrap();
-    assert_eq!(stored.content.len() as u64, backup.size_bytes);
+    assert_eq!(blob_files(&r).iter().map(|b| b.content.len() as u64).sum::<u64>(), backup.size_bytes);
 
-    // Restoring proves the reassembled bytes are a valid, complete zip.
+    // Restoring proves the reassembled bytes are complete and intact.
     write(&r.saves.join("slot1.sav"), b"changed");
     restore_backup(&r.ctx(10), &g, &backup.id, t(1)).unwrap();
     assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1");
@@ -344,7 +375,8 @@ fn losing_the_final_response_still_completes_the_upload_once() {
     r.fake.lose_response("PUT", "upload_id=", 1);
     let out = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap();
     assert_eq!(out.state, BackupState::Ok, "{}", out.message);
-    assert_eq!(r.fake.files().iter().filter(|f| f.mime == "application/zip").count(), 1);
+    assert_eq!(backup_files(&r).len(), 1);
+    assert_eq!(blob_files(&r).len(), 1, "the blob whose answer was lost was not stored twice");
 }
 
 #[test]
@@ -431,7 +463,7 @@ fn folder_id(r: &Rig, name: &str) -> String {
 }
 
 fn zip_count(r: &Rig) -> usize {
-    r.fake.files().iter().filter(|f| f.mime == "application/zip").count()
+    backup_files(r).len()
 }
 
 #[test]
@@ -494,7 +526,7 @@ fn simultaneous_first_uploads_do_not_create_duplicate_folders() {
     let provider = Arc::new(connected_provider(&r.fake));
     let zip = r.work.join("x.zip");
     write(&zip, b"not really a zip, the fake does not care");
-    let meta = BackupMeta { created_at: crate::library::iso(t(0)), kind: BackupKind::Auto, hash: "h".into(), file_count: 1, total_bytes: 1 };
+    let meta = BackupMeta { created_at: crate::library::iso(t(0)), kind: BackupKind::Auto, hash: "h".into(), file_count: 1, total_bytes: 1, stored_bytes: 0, added_bytes: 0 };
     let threads: Vec<_> = (0..8)
         .map(|i| {
             let (provider, zip, meta) = (provider.clone(), zip.clone(), meta.clone());
@@ -596,7 +628,8 @@ fn a_download_redirect_to_a_content_host_is_followed_without_the_token() {
     write(&r.saves.join("slot1.sav"), b"changed");
     restore_backup(&r.ctx(10), &g, &first.id, t(1)).unwrap();
     assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1");
-    assert_eq!(r.fake.count("GET", "googleusercontent.com"), 1);
+    // The manifest and both blobs.
+    assert_eq!(r.fake.count("GET", "googleusercontent.com"), 3);
     assert!(r.fake.bearer_leaks().is_empty(), "the sign-in token went to a non-API host: {:?}", r.fake.bearer_leaks());
 }
 
@@ -620,7 +653,7 @@ fn an_upload_confirmed_by_id_alone_still_counts() {
     let out = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap();
     assert_eq!(out.state, BackupState::Ok, "{}", out.message);
     let backup = out.backup.unwrap();
-    assert!(backup.file_name.ends_with(".zip") && !backup.pending);
+    assert!(backup.file_name.ends_with(".snapshot.json") && !backup.pending);
     assert_eq!(r.fake.path_of(&backup.id), format!("GameSaves/Test Game/{}", backup.file_name));
     assert_eq!(r.queue.count(), 0);
 }
@@ -632,8 +665,8 @@ fn chunks_are_always_a_multiple_of_256_kib() {
     // An odd size is rounded to what Drive accepts; the fake rejects anything else.
     let provider = connected_provider(&r.fake).with_upload_tuning(300_000, Duration::ZERO);
     let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
-    let backup = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
-    assert_eq!(r.fake.count("PUT", "upload_id="), (backup.size_bytes as usize).div_ceil(CHUNK_UNIT));
+    create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
+    assert_eq!(r.fake.count("PUT", "upload_id="), chunks_for_all(&r, CHUNK_UNIT));
 }
 
 #[test]
@@ -684,4 +717,122 @@ fn a_308_claiming_everything_is_stored_is_an_error_not_an_empty_chunk() {
     assert!(matches!(&err, Err(Error::Remote { status: 308, .. })), "{err:?}");
     assert!(r.fake.log().iter().all(|(_, url)| !url.is_empty()));
     assert_eq!(r.fake.bad_ranges(), 0, "no chunk with an impossible Content-Range was sent");
+}
+
+// ---- incremental backups on Drive -------------------------------------------------
+
+/// Bytes sent in upload chunks since the log was last cleared, counted from the files
+/// that exist now (each uploaded once).
+fn uploaded_since(r: &Rig, before: &[FakeFile]) -> Vec<FakeFile> {
+    r.fake.files().into_iter().filter(|f| !f.mime.contains("folder") && !before.iter().any(|b| b.id == f.id)).collect()
+}
+
+#[test]
+fn a_second_backup_sends_only_the_changed_file_and_its_manifest() {
+    let r = rig();
+    let g = game(&[&r.saves]);
+    let first = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let before = r.fake.files();
+    r.fake.clear_log();
+
+    write(&r.saves.join("slot1.sav"), b"level 2");
+    let second = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(1)).unwrap().backup.unwrap();
+    let new = uploaded_since(&r, &before);
+    assert_eq!(new.len(), 2, "one blob and one manifest: {:?}", new.iter().map(|f| &f.name).collect::<Vec<_>>());
+    assert_eq!(r.fake.count("POST", "uploadType=resumable"), 2);
+    let sent: usize = new.iter().map(|f| f.content.len()).sum();
+    assert!(sent < 10_000, "the 1.2 MB world file was not sent again: {sent} bytes");
+    assert!(second.added_bytes < 100, "{}", second.added_bytes);
+    assert!(second.size_bytes > WORLD_BYTES as u64, "restoring it still brings back everything");
+    assert_eq!(first.added_bytes, first.size_bytes);
+
+    // Both restore from Drive.
+    restore_backup(&r.ctx(10), &g, &first.id, t(2)).unwrap();
+    assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1");
+    let list = list_backups(&r.ctx(10), &g).0;
+    let second = list.iter().find(|b| b.hash == second.hash).unwrap();
+    restore_backup(&r.ctx(10), &g, &second.id, t(3)).unwrap();
+    assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 2");
+    assert_eq!(fs::read(r.saves.join("world.bin")).unwrap().len(), WORLD_BYTES);
+}
+
+#[test]
+fn blobs_are_listed_in_pages_not_one_request_per_file() {
+    let r = rig();
+    for i in 0..7 {
+        write(&r.saves.join(format!("slot{i}.sav")), format!("slot {i}").as_bytes());
+    }
+    let g = game(&[&r.saves]);
+    create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap();
+    r.fake.set_page_size(3);
+    r.fake.clear_log();
+    let blobs = r.provider.list_blobs("Test Game").unwrap();
+    assert_eq!(blobs.len(), 8, "slot0 to slot6, and world.bin: {blobs:?}");
+    assert_eq!(r.fake.count("GET", "alt=media"), 0, "nothing is downloaded to list");
+    let listing_pages = r.fake.log().iter().filter(|(m, u)| m == "GET" && u.contains("/drive/v3/files?") && u.contains("in+parents") && u.contains("nextPageToken")).count();
+    assert_eq!(listing_pages, 3, "8 blobs in pages of 3");
+    for b in &blobs {
+        assert!(is_blob_name(&b.hash) && b.size > 0);
+    }
+}
+
+#[test]
+fn an_old_zip_backup_on_drive_still_lists_restores_and_deletes() {
+    let r = rig();
+    let g = game(&[&r.saves]);
+    let zip = crate::backup::tests::legacy_zip_for(&r.known, &r.work, &r.provider, &g, t(0));
+    assert_eq!(r.fake.files().into_iter().find(|f| f.id == zip.id).unwrap().mime, "application/zip");
+
+    write(&r.saves.join("slot1.sav"), b"level 2");
+    create_backup(&r.ctx(10), &g, BackupKind::Manual, t(1)).unwrap();
+    let list = list_backups(&r.ctx(10), &g).0;
+    assert_eq!(list.len(), 2);
+    let old = list.iter().find(|b| b.id == zip.id).unwrap();
+    assert_eq!((old.format, old.size_bytes, old.added_bytes), (crate::model::BackupFormat::Zip, zip.size_bytes, zip.size_bytes));
+
+    restore_backup(&r.ctx(10), &g, &zip.id, t(2)).unwrap();
+    assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1");
+    assert_eq!(fs::read(r.saves.join("world.bin")).unwrap().len(), WORLD_BYTES);
+
+    let blobs_before = blob_files(&r).iter().filter(|b| !b.trashed).count();
+    delete_backup(&r.ctx(10), &g, &zip.id).unwrap();
+    assert!(r.fake.is_in_trash(&zip.id));
+    assert_eq!(blob_files(&r).iter().filter(|b| !b.trashed).count(), blobs_before, "deleting a zip touches no blob");
+}
+
+#[test]
+fn deleting_on_drive_trashes_only_the_blobs_no_backup_needs() {
+    let r = rig();
+    let g = game(&[&r.saves]);
+    let first = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    write(&r.saves.join("slot1.sav"), b"level 2");
+    create_backup(&r.ctx(10), &g, BackupKind::Manual, t(1)).unwrap();
+    delete_backup(&r.ctx(10), &g, &first.id).unwrap();
+    let blobs = blob_files(&r);
+    assert_eq!(blobs.len(), 3);
+    let trashed: Vec<&FakeFile> = blobs.iter().filter(|b| b.trashed).collect();
+    assert_eq!(trashed.len(), 1, "only 'level 1' went");
+    assert!(trashed[0].content.len() < 100);
+
+    // The remaining backup restores in full.
+    let left = list_backups(&r.ctx(10), &g).0;
+    write(&r.saves.join("world.bin"), b"x");
+    restore_backup(&r.ctx(10), &g, &left[0].id, t(2)).unwrap();
+    assert_eq!(fs::read(r.saves.join("world.bin")).unwrap().len(), WORLD_BYTES);
+}
+
+#[test]
+fn a_blob_deleted_in_drive_makes_restore_refuse_plainly() {
+    let r = rig();
+    let g = game(&[&r.saves]);
+    let first = create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let small = blob_files(&r).into_iter().min_by_key(|b| b.content.len()).unwrap();
+    r.fake.trash(&small.id);
+    write(&r.saves.join("slot1.sav"), b"mine");
+    let err = restore_backup(&r.ctx(10), &g, &first.id, t(1));
+    assert!(
+        matches!(&err, Err(Error::Archive(m)) if m.contains("missing from Google Drive") && m.contains("Nothing was changed")),
+        "{err:?}"
+    );
+    assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"mine");
 }

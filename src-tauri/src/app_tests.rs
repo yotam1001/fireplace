@@ -375,6 +375,7 @@ fn reconnect_needed_is_set_by_a_rejected_sign_in_and_cleared_only_by_a_working_c
     r.connect_drive();
     assert_eq!(r.ctx.backup(&r.id, BackupKind::Auto).unwrap().state, BackupState::Ok);
     assert!(!r.ctx.drive_status().needs_reconnect);
+    let sessions = r.fake.count("POST", "uploadType=resumable");
 
     r.fake.revoke_grant();
     r.save("level 2");
@@ -388,7 +389,7 @@ fn reconnect_needed_is_set_by_a_rejected_sign_in_and_cleared_only_by_a_working_c
     assert_eq!(r.status().unwrap().queue_reason, Some(QueueReason::SignInExpired));
     let report = r.ctx.flush_uploads().unwrap();
     assert!(report.needs_reconnect && report.uploaded == 0 && report.error.unwrap().contains("Reconnect"));
-    assert_eq!(r.fake.count("POST", "uploadType=resumable"), 1, "nothing is attempted against a rejected sign-in");
+    assert_eq!(r.fake.count("POST", "uploadType=resumable"), sessions, "nothing is attempted against a rejected sign-in");
 
     // Operations that end fine without Drive having accepted anything prove nothing.
     assert_eq!(r.ctx.backup(&r.id, BackupKind::Auto).unwrap().state, BackupState::Skipped);
@@ -976,9 +977,10 @@ fn interrupted_restore(r: &Rig, moves: usize) -> BackupSummary {
     let backup = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
     r.save("progress made after the backup");
     fs::write(r.saves.join("other.sav"), b"another file").unwrap();
-    let zip = r.dest.join("Test Game").join(&backup.file_name);
+    let stored = r.dest.join("Test Game");
+    let manifest = fireplace_core::snapshot::read_snapshot(&stored.join(&backup.file_name)).unwrap();
     let targets = [(0u32, r.saves.clone())].into_iter().collect();
-    archive::testing::leave_interrupted(&zip, &targets, moves).unwrap();
+    archive::testing::leave_interrupted_blobs(&manifest.blob_files(&stored.join("blobs")), &targets, moves).unwrap();
     backup
 }
 

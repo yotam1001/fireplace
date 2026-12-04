@@ -251,7 +251,13 @@ export interface BackupSummary {
   fileCount: number
   totalBytes: number
   pending: boolean
+  /** `snapshot`: unchanged files are shared with the game's other backups. `zip`: made by an earlier version. */
+  format: BackupFormat
+  /** Space this backup took beyond what earlier backups already held (a zip: its whole size). */
+  addedBytes: number
 }
+
+export type BackupFormat = 'zip' | 'snapshot'
 
 export interface BackupOutcome {
   state: BackupState
@@ -266,6 +272,8 @@ export interface BackupOutcome {
 export interface BackupList {
   backups: BackupSummary[]
   error: string | null
+  /** Space the game's backups take at the destination, shared files counted once. */
+  storageBytes: number | null
 }
 
 export interface RestoreOutcome {

@@ -8,7 +8,8 @@ use crate::archive::read_manifest;
 use crate::error::{Error, Result};
 use crate::fsutil::{move_file, random_hex};
 use crate::library::is_valid_backup_key;
-use crate::model::{BackupKind, BackupSummary};
+use crate::model::{BackupFormat, BackupKind, BackupSummary};
+use crate::snapshot::{is_blob_name, is_snapshot_name, list_blob_dir, read_snapshot, BLOBS_DIR, SNAPSHOT_SUFFIX};
 
 /// The few facts about a backup that every destination must be able to list cheaply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,21 @@ pub struct BackupMeta {
     pub hash: String,
     pub file_count: u64,
     pub total_bytes: u64,
+    /// Incremental backups only: compressed size of every blob the backup needs.
+    pub stored_bytes: u64,
+    /// Incremental backups only: compressed size of the blobs it added when stored.
+    pub added_bytes: u64,
+}
+
+/// One content blob at a destination (see [`crate::snapshot`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredBlob {
+    /// SHA-256 of the uncompressed content.
+    pub hash: String,
+    /// Opaque id understood by the provider that returned it.
+    pub id: String,
+    /// Size as stored (compressed).
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +46,13 @@ pub struct StoredBackup {
 }
 
 impl StoredBackup {
+    /// An incremental backup (a snapshot manifest plus shared blobs), not a zip.
+    pub fn is_snapshot(&self) -> bool {
+        is_snapshot_name(&self.file_name)
+    }
+
     pub fn summary(&self, pending: bool) -> BackupSummary {
+        let snapshot = self.is_snapshot();
         BackupSummary {
             id: self.id.clone(),
             file_name: self.file_name.clone(),
@@ -41,6 +63,8 @@ impl StoredBackup {
             file_count: self.meta.file_count,
             total_bytes: self.meta.total_bytes,
             pending,
+            format: if snapshot { BackupFormat::Snapshot } else { BackupFormat::Zip },
+            added_bytes: if snapshot { self.meta.added_bytes } else { self.size_bytes },
         }
     }
 }
@@ -54,6 +78,29 @@ pub trait BackupProvider: Send + Sync {
     fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup>;
     fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()>;
     fn remove(&self, game_key: &str, id: &str) -> Result<()>;
+
+    /// Every content blob stored for the game, in one listing.
+    fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>>;
+    /// Store one blob, named `hash`, from the local file `path`.
+    fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob>;
+    fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()>;
+    fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()>;
+
+    /// Store several blobs, calling `progress(bytes sent, bytes in all)` on the way.
+    /// Stops at the first failure.
+    fn upload_blobs(&self, game_key: &str, blobs: &[(String, PathBuf)], progress: &dyn Fn(u64, u64)) -> Result<Vec<StoredBlob>> {
+        let total: u64 = blobs.iter().map(|(_, p)| fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
+        let mut done = 0u64;
+        progress(0, total);
+        let mut out = Vec::with_capacity(blobs.len());
+        for (hash, path) in blobs {
+            let stored = self.upload_blob(game_key, hash, path)?;
+            done += fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            progress(done, total);
+            out.push(stored);
+        }
+        Ok(out)
+    }
 
     /// [`upload`](Self::upload), calling `progress(bytes sent, bytes in all)` on the
     /// way. Destinations that cannot tell report the start and the end.
@@ -76,9 +123,10 @@ pub trait BackupProvider: Send + Sync {
     }
 }
 
-/// `20260102T030405Z_manual_ab12cd34.zip` and nothing fancier.
+/// `20260102T030405Z_manual_ab12cd34.zip` (a zip backup) or
+/// `20260102T030405Z_manual_ab12cd34.snapshot.json` (an incremental one), and nothing fancier.
 pub fn is_backup_file_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".zip") else { return false };
+    let Some(stem) = name.strip_suffix(".zip").or_else(|| name.strip_suffix(SNAPSHOT_SUFFIX)) else { return false };
     !stem.is_empty()
         && stem.len() <= 120
         && stem.as_bytes()[0].is_ascii_alphanumeric()
@@ -102,7 +150,28 @@ pub fn check_game_key(key: &str) -> Result<()> {
     }
 }
 
-fn list_zip_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
+pub fn check_blob_name(hash: &str) -> Result<()> {
+    if is_blob_name(hash) {
+        Ok(())
+    } else {
+        Err(Error::validation("Invalid stored file name."))
+    }
+}
+
+/// The listing facts of a backup file on disk: from the manifest inside a zip, or from
+/// a snapshot manifest. `None` for anything that is not a readable backup of ours.
+fn read_backup_file(path: &Path, name: &str) -> Option<(BackupMeta, u64)> {
+    if is_snapshot_name(name) {
+        let m = read_snapshot(path).ok()?;
+        let stored = m.stored_bytes;
+        return Some((m.meta(), stored));
+    }
+    let size = fs::metadata(path).ok()?.len();
+    let m = read_manifest(path).ok()?;
+    Some((BackupMeta { created_at: m.created_at, kind: m.kind, hash: m.hash, file_count: m.file_count, total_bytes: m.total_bytes, stored_bytes: 0, added_bytes: 0 }, size))
+}
+
+fn list_backup_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
     let read = match fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -115,13 +184,8 @@ fn list_zip_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
             continue;
         }
         // Not one of ours, or still being synced: leave it alone.
-        let (Ok(meta), Ok(m)) = (entry.metadata(), read_manifest(&entry.path())) else { continue };
-        out.push(StoredBackup {
-            id: format!("{id_prefix}{name}"),
-            file_name: name,
-            size_bytes: meta.len(),
-            meta: BackupMeta { created_at: m.created_at, kind: m.kind, hash: m.hash, file_count: m.file_count, total_bytes: m.total_bytes },
-        });
+        let Some((meta, size_bytes)) = read_backup_file(&entry.path(), &name) else { continue };
+        out.push(StoredBackup { id: format!("{id_prefix}{name}"), file_name: name, size_bytes, meta });
     }
     Ok(out)
 }
@@ -163,6 +227,29 @@ impl LocalFolderProvider {
         check_backup_file_name(id)?;
         Ok(self.root.join(game_key).join(id))
     }
+
+    fn blob_path(&self, game_key: &str, hash: &str) -> Result<PathBuf> {
+        check_game_key(game_key)?;
+        check_blob_name(hash)?;
+        Ok(self.root.join(game_key).join(BLOBS_DIR).join(hash))
+    }
+
+    /// Copy a file into the destination. From the first write on, every failure is about
+    /// the destination (unplugged, full, read-only), so the caller keeps the backup in
+    /// the local queue instead of dropping it.
+    fn copy_in(&self, from: &Path, dest: &Path) -> Result<()> {
+        let dir = dest.parent().expect("joined path has a parent");
+        let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        fs::create_dir_all(dir).map_err(|e| self.write_failed(e))?;
+        // Copy under a temporary name first so sync clients never see a half-written file.
+        let partial = dir.join(format!(".{name}.{}.partial", random_hex(4)));
+        let copied = fs::copy(from, &partial).and_then(|_| fs::rename(&partial, dest));
+        if let Err(e) = copied {
+            let _ = fs::remove_file(&partial);
+            return Err(self.write_failed(e));
+        }
+        Ok(())
+    }
 }
 
 impl BackupProvider for LocalFolderProvider {
@@ -173,26 +260,50 @@ impl BackupProvider for LocalFolderProvider {
     fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
         check_game_key(game_key)?;
         self.check_root()?;
-        list_zip_dir(&self.root.join(game_key), "")
+        list_backup_dir(&self.root.join(game_key), "")
     }
 
     fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup> {
         let dest = self.file_path(game_key, file_name)?;
-        let dir = dest.parent().expect("joined path has a parent");
         // A problem with the zip itself is not the destination's fault.
-        let size_bytes = fs::metadata(zip_path)?.len();
+        let file_size = fs::metadata(zip_path)?.len();
         self.check_root()?;
-        // From here on every failure is about the destination (unplugged, full, read-only),
-        // so the caller keeps the zip in the local queue instead of dropping it.
-        fs::create_dir_all(dir).map_err(|e| self.write_failed(e))?;
-        // Copy under a temporary name first so sync clients never see a half-written zip.
-        let partial = dir.join(format!(".{file_name}.{}.partial", random_hex(4)));
-        let copied = fs::copy(zip_path, &partial).and_then(|_| fs::rename(&partial, &dest));
-        if let Err(e) = copied {
-            let _ = fs::remove_file(&partial);
-            return Err(self.write_failed(e));
-        }
+        self.copy_in(zip_path, &dest)?;
+        let size_bytes = if is_snapshot_name(file_name) { meta.stored_bytes } else { file_size };
         Ok(StoredBackup { id: file_name.into(), file_name: file_name.into(), size_bytes, meta: meta.clone() })
+    }
+
+    fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
+        check_game_key(game_key)?;
+        self.check_root()?;
+        let found = list_blob_dir(&self.root.join(game_key).join(BLOBS_DIR))?;
+        Ok(found.into_iter().map(|(hash, size)| StoredBlob { id: hash.clone(), hash, size }).collect())
+    }
+
+    fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
+        let dest = self.blob_path(game_key, hash)?;
+        let size = fs::metadata(path)?.len();
+        self.check_root()?;
+        if !dest.is_file() {
+            self.copy_in(path, &dest)?;
+        }
+        Ok(StoredBlob { hash: hash.into(), id: hash.into(), size })
+    }
+
+    fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()> {
+        let source = self.blob_path(game_key, &blob.id)?;
+        self.check_root()?;
+        fs::copy(source, dest)?;
+        Ok(())
+    }
+
+    fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()> {
+        let path = self.blob_path(game_key, &blob.id)?;
+        self.check_root()?;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()> {
@@ -245,12 +356,26 @@ impl BackupProvider for Unconfigured {
     fn remove(&self, _: &str, _: &str) -> Result<()> {
         Err(self.error())
     }
+    fn list_blobs(&self, _: &str) -> Result<Vec<StoredBlob>> {
+        Err(self.error())
+    }
+    fn upload_blob(&self, _: &str, _: &str, _: &Path) -> Result<StoredBlob> {
+        Err(self.error())
+    }
+    fn download_blob(&self, _: &str, _: &StoredBlob, _: &Path) -> Result<()> {
+        Err(self.error())
+    }
+    fn remove_blob(&self, _: &str, _: &StoredBlob) -> Result<()> {
+        Err(self.error())
+    }
 }
 
 pub const PENDING_PREFIX: &str = "pending:";
 
-/// Finished backup zips waiting for the destination to become reachable again.
-/// Lives in the app data folder as `<root>\<game key>\<file>.zip`.
+/// Finished backups waiting for the destination to become reachable again. Lives in the
+/// app data folder as `<root>\<game key>\<file>` (a zip, or a snapshot manifest), with
+/// the blobs that queued snapshots need and the destination may not have yet in
+/// `<root>\<game key>\blobs\`, shared between them.
 pub struct PendingQueue {
     root: PathBuf,
 }
@@ -266,6 +391,59 @@ impl PendingQueue {
         Ok(self.root.join(game_key).join(file_name))
     }
 
+    /// Where queued snapshots of the game keep their blobs.
+    pub fn blobs_dir(&self, game_key: &str) -> Result<PathBuf> {
+        check_game_key(game_key)?;
+        Ok(self.root.join(game_key).join(BLOBS_DIR))
+    }
+
+    pub fn blob_path(&self, game_key: &str, hash: &str) -> Result<PathBuf> {
+        check_blob_name(hash)?;
+        Ok(self.blobs_dir(game_key)?.join(hash))
+    }
+
+    /// Every blob needed by a snapshot queued for the game. Fails if any queued snapshot
+    /// cannot be read, so that nothing it might need is mistaken for garbage.
+    pub fn needed_blobs(&self, game_key: &str) -> Result<std::collections::BTreeSet<String>> {
+        check_game_key(game_key)?;
+        let mut needed = std::collections::BTreeSet::new();
+        let read = match fs::read_dir(self.root.join(game_key)) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(needed),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in read {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_backup_file_name(&name) && is_snapshot_name(&name) {
+                needed.extend(read_snapshot(&entry.path())?.blob_hashes());
+            }
+        }
+        Ok(needed)
+    }
+
+    /// Delete the game's queued blobs that no queued snapshot needs any more, and the
+    /// game's folder once nothing is left in it. Call with the game locked
+    /// ([`crate::snapshot::lock_game`]). If any queued snapshot cannot be read, nothing
+    /// is deleted: its blobs might be among them.
+    pub fn collect_garbage(&self, game_key: &str) -> Result<()> {
+        let dir = self.root.join(game_key);
+        let blobs = self.blobs_dir(game_key)?;
+        let needed = self.needed_blobs(game_key)?;
+        if let Ok(read) = fs::read_dir(&blobs) {
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                // Unneeded blobs, and the remains of a blob whose writing was cut short.
+                if (is_blob_name(&name) && !needed.contains(&name)) || name.starts_with(".tmp-") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = fs::remove_dir(&blobs);
+        let _ = fs::remove_dir(&dir);
+        Ok(())
+    }
+
     /// Take ownership of a finished zip.
     pub fn enqueue(&self, game_key: &str, file_name: &str, zip_path: &Path) -> Result<()> {
         Ok(move_file(zip_path, &self.path(game_key, file_name)?)?)
@@ -274,7 +452,7 @@ impl PendingQueue {
     /// Queued backups for one game; ids carry [`PENDING_PREFIX`].
     pub fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
         check_game_key(game_key)?;
-        list_zip_dir(&self.root.join(game_key), PENDING_PREFIX)
+        list_backup_dir(&self.root.join(game_key), PENDING_PREFIX)
     }
 
     pub fn game_keys(&self) -> Vec<String> {
@@ -293,8 +471,9 @@ impl PendingQueue {
         self.stats().values().map(|(count, _)| count).sum()
     }
 
-    /// `(number of queued backups, their size in bytes)` per game key. Reads folder
-    /// listings only; no zip is opened, so this stays cheap however much is queued.
+    /// `(number of queued backups, their size in bytes)` per game key, the blobs kept
+    /// for queued snapshots included. Reads folder listings only; no backup is opened,
+    /// so this stays cheap however much is queued.
     pub fn stats(&self) -> std::collections::BTreeMap<String, (usize, u64)> {
         let mut out = std::collections::BTreeMap::new();
         for key in self.game_keys() {
@@ -307,6 +486,7 @@ impl PendingQueue {
                 }
             }
             if count > 0 {
+                bytes += list_blob_dir(&self.root.join(&key).join(BLOBS_DIR)).map(|b| b.values().sum()).unwrap_or(0);
                 out.insert(key, (count, bytes));
             }
         }
@@ -319,7 +499,8 @@ impl PendingQueue {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        // Drop the game's folder once it is empty; ignore "not empty".
+        // Drop the game's folder once it is empty; ignore "not empty". Blobs left for
+        // queued snapshots are tidied by `collect_garbage`, under the game's lock.
         if let Some(dir) = path.parent() {
             let _ = fs::remove_dir(dir);
         }
@@ -334,7 +515,8 @@ mod tests {
     #[test]
     fn backup_file_names_are_strict() {
         assert!(is_backup_file_name("20260102T030405Z_manual_ab12cd34.zip"));
-        for bad in ["", ".zip", "a.txt", "../a.zip", "a/b.zip", "a\\b.zip", ".hidden.zip", "a..b.zip", "a b.zip", "pending:a.zip"] {
+        assert!(is_backup_file_name("20260102T030405Z_manual_ab12cd34.snapshot.json"));
+        for bad in ["", ".zip", ".snapshot.json", "a.json", "../a.snapshot.json", "a.txt", "../a.zip", "a/b.zip", "a\\b.zip", ".hidden.zip", "a..b.zip", "a b.zip", "pending:a.zip"] {
             assert!(!is_backup_file_name(bad), "{bad}");
         }
     }
@@ -352,7 +534,7 @@ mod tests {
     }
 
     fn meta() -> BackupMeta {
-        BackupMeta { created_at: "2026-01-02T03:04:05Z".into(), kind: BackupKind::Manual, hash: "h".into(), file_count: 1, total_bytes: 1 }
+        BackupMeta { created_at: "2026-01-02T03:04:05Z".into(), kind: BackupKind::Manual, hash: "h".into(), file_count: 1, total_bytes: 1, stored_bytes: 0, added_bytes: 0 }
     }
 
     #[test]

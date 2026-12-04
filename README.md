@@ -46,10 +46,13 @@ TypeScript interface.
 
 **Save backup**
 
-- A backup is a timestamped zip of the game's save folders plus a small manifest.
+- Backups are incremental. Each one is a small list of the game's save files with their
+  content hashes; the files themselves are stored once per distinct content and shared
+  by every backup that has them. A new backup uploads only the files that changed, so
+  with 100 save slots and one new save, one save's worth goes up and is stored.
 - Taken automatically when a game closes, or with **Back up now** (while the game is
-  closed). Nothing is uploaded when the saves have not changed. Only the short zipping
-  step holds the game; you can play again while the backup uploads.
+  closed). Nothing is uploaded when the saves have not changed. Only the short step of
+  reading the saves holds the game; you can play again while the backup uploads.
 - The newest *N* backups per game are kept (default 10).
 - **Restore** any backup from the list. A restore is a true rollback: afterwards each
   save folder holds exactly what the backup holds, so files created since then are
@@ -273,14 +276,16 @@ with access limited to the files it creates. This takes about five minutes, once
   and the sign-in token are stored in **Windows Credential Manager** (under "Fireplace"),
   never in a file. **Disconnect** removes the token and asks Google to revoke it.
 - Deleting a backup, or retention removing an old one, moves the file to your Drive's
-  trash, where Google keeps it for 30 days.
+  trash, where Google keeps it for 30 days; so do the stored files no remaining backup
+  needs any more.
 
 ### Using a folder instead
 
 In **Settings → Backup destination** choose **A folder on this PC** and pick any
 folder on a drive of this PC (network `\\server\share` paths are not supported; map
 them to a drive letter). Backups are written there as
-`<folder>\<game>\<timestamp>_<type>_<hash>.zip`. The folder must be outside every
+`<folder>\<game>\<timestamp>_<type>_<hash>.snapshot.json`, with the save files they
+share in `<folder>\<game>\blobs\`. The folder must be outside every
 game's save folders. If it is on a drive that is unplugged, backups wait on this PC
 until it is back.
 
@@ -294,7 +299,8 @@ src-tauri/
     src/scan.rs              Folder scan and executable scoring
     src/suggest.rs           Save-folder suggestions
     src/paths.rs             Windows path helpers and %TOKEN% paths
-    src/archive.rs           Backup zip format, hashing, safe extraction
+    src/snapshot.rs          Incremental backup format: manifests and content blobs
+    src/archive.rs           Older zip format, hashing, safe extraction and swap
     src/backup.rs            Backup / restore / retention / offline queue
     src/provider.rs          The destination trait, the local folder, the queue
     src/drive.rs             Google Drive destination (Drive v3 REST)
@@ -322,14 +328,32 @@ Rust. File and folder pickers are native dialogs opened from Rust.
 ### Backup format
 
 ```
-<timestamp>_<manual|auto|safety>_<hash8>.zip
-  saves/0/...                contents of the first save folder
-  saves/1/...                contents of the second, and so on
-  manifest.json              game, time, kind, file count/size, content hash, source folders
+<game>/
+  <timestamp>_<manual|auto|safety>_<hash8>.snapshot.json
+                             game, time, kind, source folders, content hash, and every
+                             file: folder index, path, size, time, SHA-256
+  blobs/<sha256>             one file's content, zlib-compressed, named by the SHA-256
+                             of the uncompressed bytes; shared by every backup with it
 ```
 
-The manifest is written last. Its hash and sizes are computed from the bytes as they
-are streamed into the zip, so they always describe what the zip really contains.
+A backup sends the blobs the destination does not have first and its manifest last,
+so a stored manifest never names a missing blob. Changed files are read once into the
+blob, and the manifest records the hash of exactly the bytes stored. Deleting a
+backup (or retention) is followed by garbage collection: blobs that no stored backup
+and no backup still waiting on this PC needs are removed. It runs under a per-game lock
+that new backups also take while they decide which stored blobs they can count on, and
+it does nothing if any backup's file list cannot be read. A backup made offline keeps
+the blobs it needs on this PC (once, however many backups are waiting) and uploads only
+those the destination lacks.
+
+Backups made by earlier versions are single zips (`saves/<folder index>/...` plus a
+`manifest.json`). They still list, restore, count towards retention and can be deleted;
+nothing converts them. The content hash is computed the same way in both formats, so
+"no changes since the last backup" works across them.
+
+On restore of an incremental backup every blob it needs is fetched first; if any is
+missing the restore is refused before anything is touched. Each blob is decompressed
+and hashed as it is unpacked and must match the hash it is filed under.
 
 On restore, a folder in the backup is written only if its recorded location resolves,
 on this PC, to one of the game's configured save folders; anything else is skipped and

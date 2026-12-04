@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider::LocalFolderProvider;
+use crate::provider::{BackupMeta, LocalFolderProvider};
 use chrono::{Duration, TimeZone};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,11 +44,16 @@ pub(crate) fn game(save_folders: &[&Path]) -> Game {
     }
 }
 
-/// A destination that can be switched "offline", or made to refuse uploads.
-struct Flaky {
+/// A destination that can be switched "offline", or made to refuse uploads; it counts
+/// what is sent to it.
+pub(crate) struct Flaky {
     inner: LocalFolderProvider,
     offline: AtomicBool,
     uploads_broken: AtomicBool,
+    /// Blobs go up, then the connection drops before any backup file (zip or manifest).
+    manifests_fail: AtomicBool,
+    blob_uploads: std::sync::atomic::AtomicUsize,
+    blob_bytes: std::sync::atomic::AtomicU64,
 }
 
 impl Flaky {
@@ -57,6 +62,9 @@ impl Flaky {
             inner: LocalFolderProvider::new(dest).unwrap(),
             offline: AtomicBool::new(false),
             uploads_broken: AtomicBool::new(false),
+            manifests_fail: AtomicBool::new(false),
+            blob_uploads: Default::default(),
+            blob_bytes: Default::default(),
         }
     }
 
@@ -82,6 +90,9 @@ impl BackupProvider for Flaky {
         if self.uploads_broken.load(Ordering::SeqCst) {
             return Err(Error::Other("disk full".into()));
         }
+        if self.manifests_fail.load(Ordering::SeqCst) {
+            return Err(Error::Network("Connection lost.".into()));
+        }
         self.inner.upload(k, n, z, m)
     }
     fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
@@ -91,6 +102,28 @@ impl BackupProvider for Flaky {
     fn remove(&self, k: &str, id: &str) -> Result<()> {
         self.check()?;
         self.inner.remove(k, id)
+    }
+    fn list_blobs(&self, k: &str) -> Result<Vec<StoredBlob>> {
+        self.check()?;
+        self.inner.list_blobs(k)
+    }
+    fn upload_blob(&self, k: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
+        self.check()?;
+        if self.uploads_broken.load(Ordering::SeqCst) {
+            return Err(Error::Other("disk full".into()));
+        }
+        let stored = self.inner.upload_blob(k, hash, path)?;
+        self.blob_uploads.fetch_add(1, Ordering::SeqCst);
+        self.blob_bytes.fetch_add(stored.size, Ordering::SeqCst);
+        Ok(stored)
+    }
+    fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
+        self.check()?;
+        self.inner.download_blob(k, b, d)
+    }
+    fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
+        self.check()?;
+        self.inner.remove_blob(k, b)
     }
 }
 
@@ -152,7 +185,7 @@ fn backup_modify_restore_round_trip() {
     assert_eq!(first.file_count, 2);
     let stored = f.dest.join("Test Game").join(&first.file_name);
     assert!(stored.is_file());
-    let manifest = archive::read_manifest(&stored).unwrap();
+    let manifest = snapshot::read_snapshot(&stored).unwrap().base;
     assert_eq!(manifest.sources[0].path, "%APPDATA%\\Studio\\Test Game", "paths are stored as tokens");
     assert_eq!(manifest.game_name, "Test Game");
     assert_eq!(manifest.hash, first.hash);
@@ -398,8 +431,10 @@ fn a_corrupt_backup_is_rejected_whole_and_the_saves_are_untouched() {
     let g = game(&[&f.saves]);
     let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
 
-    // Bit rot at the destination.
-    let stored = f.dest.join("Test Game").join(&first.file_name);
+    // Bit rot at the destination, in the stored copy of world.bin.
+    let world = snapshot::read_snapshot(&f.dest.join("Test Game").join(&first.file_name)).unwrap();
+    let world = &world.files.iter().find(|x| x.path == "world.bin").unwrap().sha256;
+    let stored = f.dest.join("Test Game").join(BLOBS_DIR).join(world);
     let mut bytes = fs::read(&stored).unwrap();
     let at = bytes.len() / 2;
     bytes[at] ^= 0xFF;
@@ -423,7 +458,7 @@ fn a_backup_whose_files_do_not_match_its_manifest_hash_is_rejected() {
     let provider = LocalFolderProvider::new(&f.dest).unwrap();
     let ctx = ctx(&f, &provider, None, 10);
     let g = game(&[&f.saves]);
-    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let first = legacy_zip_backup(&f, &provider, &g, t(0));
 
     // Same manifest, same sizes, valid CRCs, different bytes.
     let stored = f.dest.join("Test Game").join(&first.file_name);
@@ -483,6 +518,8 @@ fn a_swap_that_cannot_be_undone_names_the_safety_backup() {
             file_count: 1,
             total_bytes: 1,
             pending: true,
+            format: BackupFormat::Zip,
+            added_bytes: 1,
         }),
         queue_reason: Some(QueueReason::Unreachable),
         skipped_links: Vec::new(),
@@ -525,7 +562,7 @@ fn links_in_save_folders_are_reported_not_silently_dropped() {
     assert_eq!(out.skipped_links, vec![link.to_string_lossy().into_owned()]);
     assert!(out.message.contains("Backed up 2 files") && out.message.contains("1 link"), "{}", out.message);
     let backup = out.backup.unwrap();
-    let manifest = archive::read_manifest(&f.dest.join("Test Game").join(&backup.file_name)).unwrap();
+    let manifest = snapshot::read_snapshot(&f.dest.join("Test Game").join(&backup.file_name)).unwrap().base;
     assert_eq!(manifest.skipped_links, vec!["0/linked".to_string()]);
 
     // Restoring over a folder that holds a link is refused up front, with nothing changed.
@@ -651,6 +688,21 @@ impl BackupProvider for Picky {
     fn remove(&self, k: &str, id: &str) -> Result<()> {
         self.inner.remove(k, id)
     }
+    fn list_blobs(&self, k: &str) -> Result<Vec<StoredBlob>> {
+        if self.offline.load(Ordering::SeqCst) {
+            return Err(Error::Network("No internet connection.".into()));
+        }
+        self.inner.list_blobs(k)
+    }
+    fn upload_blob(&self, k: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
+        self.inner.upload_blob(k, hash, path)
+    }
+    fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
+        self.inner.download_blob(k, b, d)
+    }
+    fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
+        self.inner.remove_blob(k, b)
+    }
 }
 
 #[test]
@@ -767,7 +819,7 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     let g = game(&[&f.saves]);
 
     // Phase one touches no network: the zip lands in the local queue.
-    let remote = provider.list("Test Game");
+    let remote = remote_view(&provider, "Test Game");
     provider.offline.store(true, Ordering::SeqCst);
     let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Auto, t(0), remote).unwrap() else { panic!("expected a queued backup") };
     assert!(queued.pending.id.starts_with(PENDING_PREFIX));
@@ -775,7 +827,8 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     assert!(work_is_clean(&f.work));
     assert!(seen.lock().unwrap().iter().all(|p| p.stage == Stage::Zipping));
     let zipped = seen.lock().unwrap().last().copied().unwrap();
-    assert_eq!((zipped.done, zipped.total), (15, 15), "bytes of save data read");
+    // Read once to hash, and once more to pack: nothing was stored before.
+    assert_eq!((zipped.done, zipped.total), (30, 30), "bytes of save data read");
 
     // Phase two, destination down: still queued, with the reason.
     let out = send_queued(&ctx, "Test Game", queued).unwrap();
@@ -783,14 +836,14 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     assert_eq!(queue.count(), 1);
 
     // Unchanged saves are recognised against the queued copy.
-    let remote = provider.list("Test Game");
+    let remote = remote_view(&provider, "Test Game");
     assert!(matches!(prepare_backup(&ctx, &g, BackupKind::Auto, t(1), remote).unwrap(), Prepared::Skipped(o) if o.state == BackupState::Skipped));
 
     // Destination back: phase two uploads and empties the queue.
     provider.offline.store(false, Ordering::SeqCst);
     write(&f.saves.join("slot1.sav"), b"level 2");
     seen.lock().unwrap().clear();
-    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(2), provider.list("Test Game")).unwrap() else { panic!() };
+    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(2), remote_view(&provider, "Test Game")).unwrap() else { panic!() };
     let out = send_queued(&ctx, "Test Game", queued).unwrap();
     assert_eq!(out.state, BackupState::Ok, "{}", out.message);
     assert!(out.message.starts_with("Backed up 2 files to Google Drive"), "{}", out.message);
@@ -803,7 +856,7 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     // A problem that is not about the destination is an error (the backup stays queued).
     provider.uploads_broken.store(true, Ordering::SeqCst);
     write(&f.saves.join("slot1.sav"), b"level 3");
-    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(3), provider.list("Test Game")).unwrap() else { panic!() };
+    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(3), remote_view(&provider, "Test Game")).unwrap() else { panic!() };
     assert!(send_queued(&ctx, "Test Game", queued).is_err());
     assert_eq!(queue.list("Test Game").unwrap().len(), 2);
 }
@@ -876,4 +929,437 @@ fn a_game_with_an_unfinished_restore_is_neither_backed_up_nor_restored() {
     assert_eq!(archive::abandon_interrupted(&f.saves).len(), 1);
     restore_backup(&ctx, &g, &first.id, t(3)).unwrap();
     assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+}
+
+// ---- incremental backups --------------------------------------------------------
+
+/// A zip backup exactly as versions before incremental backups made them, stored at
+/// the destination.
+pub(crate) fn legacy_zip_for(known: &KnownDirs, work: &Path, provider: &dyn BackupProvider, g: &Game, at: DateTime<Utc>) -> StoredBackup {
+    let sources: Vec<(u32, PathBuf)> = g.save_folders.iter().enumerate().map(|(i, p)| (i as u32, PathBuf::from(p))).collect();
+    let entries = archive::collect_files(&sources).unwrap();
+    let tokens = known.token_env(game_dir(g).as_deref());
+    let draft = BackupManifest {
+        format_version: 1,
+        app: APP_TAG.into(),
+        game_id: g.id.clone(),
+        game_name: g.name.clone(),
+        backup_key: g.backup_key.clone(),
+        created_at: iso(at),
+        kind: BackupKind::Manual,
+        sources: sources
+            .iter()
+            .map(|(i, d)| ManifestSource { index: *i, path: tokens.tokenize(&d.to_string_lossy()), file_count: 0, total_bytes: 0 })
+            .collect(),
+        file_count: 0,
+        total_bytes: 0,
+        hash: String::new(),
+        skipped_links: vec![],
+    };
+    fs::create_dir_all(work).unwrap();
+    let zip = work.join(format!("legacy-{}.zip", random_hex(4)));
+    let m = archive::write_backup_zip(&zip, &draft, &entries).unwrap();
+    let name = format!("{}_manual_{}.zip", at.format("%Y%m%dT%H%M%SZ"), &m.hash[..8]);
+    let meta = BackupMeta { created_at: m.created_at.clone(), kind: m.kind, hash: m.hash.clone(), file_count: m.file_count, total_bytes: m.total_bytes, stored_bytes: 0, added_bytes: 0 };
+    let stored = provider.upload(&g.backup_key, &name, &zip, &meta).unwrap();
+    fs::remove_file(&zip).unwrap();
+    stored
+}
+
+fn legacy_zip_backup(f: &Fixture, provider: &dyn BackupProvider, g: &Game, at: DateTime<Utc>) -> StoredBackup {
+    legacy_zip_for(&f.known, &f.work, provider, g, at)
+}
+
+/// Blobs stored at a local destination for the test game.
+fn dest_blobs(f: &Fixture) -> BTreeMap<String, u64> {
+    snapshot::list_blob_dir(&f.dest.join("Test Game").join(BLOBS_DIR)).unwrap()
+}
+
+fn manifest_of(f: &Fixture, b: &BackupSummary) -> SnapshotManifest {
+    snapshot::read_snapshot(&f.dest.join("Test Game").join(&b.file_name)).unwrap()
+}
+
+/// Ten "save games" of incompressible data, like a game with many slots.
+fn many_slots(f: &Fixture) {
+    for i in 0..10u8 {
+        let mut data = noise(20_000);
+        data[0] = i;
+        write(&f.saves.join(format!("slots/slot{i:02}.lsv")), &data);
+    }
+}
+
+#[test]
+fn a_new_backup_stores_only_the_files_that_changed() {
+    let f = fixture();
+    many_slots(&f);
+    let provider = Flaky::new(&f.dest);
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    assert_eq!(first.format, BackupFormat::Snapshot);
+    assert_eq!(first.file_count, 12);
+    assert_eq!(provider.blob_uploads.load(Ordering::SeqCst), 12);
+    assert_eq!(dest_blobs(&f).len(), 12);
+    let all: u64 = dest_blobs(&f).values().sum();
+    assert_eq!((first.size_bytes, first.added_bytes), (all, all), "the first backup adds everything it needs");
+    assert!(all > 200_000, "incompressible slots are stored whole");
+
+    // One slot changes: one new blob goes up, and the backup is small.
+    let mut changed = noise(20_000);
+    changed[0] = 0xEE;
+    write(&f.saves.join("slots/slot03.lsv"), &changed);
+    provider.blob_uploads.store(0, Ordering::SeqCst);
+    provider.blob_bytes.store(0, Ordering::SeqCst);
+    let second = create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap().backup.unwrap();
+    assert_eq!(provider.blob_uploads.load(Ordering::SeqCst), 1, "only the changed slot was uploaded");
+    let sent = provider.blob_bytes.load(Ordering::SeqCst);
+    assert!(sent > 19_000 && sent < 21_000, "about one slot's worth: {sent}");
+    assert_eq!(second.added_bytes, sent);
+    assert!(second.size_bytes > all - 21_000, "restoring it still needs everything: {}", second.size_bytes);
+    assert_eq!(dest_blobs(&f).len(), 13);
+
+    // Both backups restore exactly their own state.
+    restore_backup(&ctx, &g, &first.id, t(2)).unwrap();
+    assert_ne!(fs::read(f.saves.join("slots/slot03.lsv")).unwrap(), changed);
+    let list = provider.list("Test Game").unwrap();
+    restore_backup(&ctx, &g, &second.id, t(3)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slots/slot03.lsv")).unwrap(), changed);
+    assert_eq!(rels(&f.saves).len(), 12);
+    assert!(list.len() >= 2 && work_is_clean(&f.work) && no_staging_left(&f.saves));
+}
+
+#[test]
+fn identical_files_share_one_blob() {
+    let f = fixture();
+    write(&f.saves.join("copy-a.sav"), b"same bytes");
+    write(&f.saves.join("deep/copy-b.sav"), b"same bytes");
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let b = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    assert_eq!(b.file_count, 4);
+    assert_eq!(dest_blobs(&f).len(), 3);
+    fs::remove_dir_all(&f.saves).unwrap();
+    write(&f.saves.join("x"), b"x");
+    restore_backup(&ctx, &g, &b.id, t(1)).unwrap();
+    assert_eq!(fs::read(f.saves.join("deep/copy-b.sav")).unwrap(), b"same bytes");
+    assert_eq!(rels(&f.saves), vec!["copy-a.sav", "deep/copy-b.sav", "profile/settings.ini", "slot1.sav"]);
+}
+
+#[test]
+fn retention_removes_backups_then_only_the_blobs_nothing_else_needs() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 2);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let first_blobs = manifest_of(&f, &first).blob_hashes();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 3");
+    let third = create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap().backup.unwrap();
+
+    let list = provider.list("Test Game").unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(!list.iter().any(|b| b.id == first.id), "the oldest went");
+    let blobs = dest_blobs(&f);
+    // settings.ini is shared by every backup and stays; "level 1" was only in the first.
+    assert_eq!(blobs.len(), 3, "{blobs:?}");
+    let level1 = first_blobs.iter().find(|h| !manifest_of(&f, &third).blob_hashes().contains(*h)).unwrap();
+    assert!(!blobs.contains_key(level1), "the blob only the pruned backup needed was collected");
+    for b in &list {
+        for h in snapshot::read_snapshot(&f.dest.join("Test Game").join(&b.file_name)).unwrap().blob_hashes() {
+            assert!(blobs.contains_key(&h), "a blob a remaining backup needs was deleted");
+        }
+    }
+    // And every remaining backup still restores.
+    for (i, b) in list.iter().enumerate() {
+        restore_backup(&ctx, &g, &b.id, t(10 + i as i64)).unwrap();
+    }
+}
+
+#[test]
+fn deleting_a_backup_keeps_blobs_other_backups_share() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let second = create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap().backup.unwrap();
+    assert_eq!(dest_blobs(&f).len(), 3);
+
+    delete_backup(&ctx, &g, &second.id).unwrap();
+    assert_eq!(dest_blobs(&f).len(), 2, "level 2 is gone; the shared settings file is not");
+    write(&f.saves.join("slot1.sav"), b"something");
+    restore_backup(&ctx, &g, &first.id, t(2)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+
+    for b in provider.list("Test Game").unwrap() {
+        delete_backup(&ctx, &g, &b.id).unwrap();
+    }
+    assert!(dest_blobs(&f).is_empty(), "with no backups left, no blobs are left");
+}
+
+#[test]
+fn a_backup_with_a_missing_blob_is_refused_and_nothing_changes() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let gone = manifest_of(&f, &first).files.iter().find(|x| x.path == "slot1.sav").unwrap().sha256.clone();
+    fs::remove_file(f.dest.join("Test Game").join(BLOBS_DIR).join(&gone)).unwrap();
+
+    write(&f.saves.join("slot1.sav"), b"level 7");
+    let before = rels(&f.saves);
+    let err = restore_backup(&ctx, &g, &first.id, t(1));
+    assert!(matches!(&err, Err(Error::Archive(m)) if m.contains("1 of the files it needs is missing") && m.contains("Nothing was changed")), "{err:?}");
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 7");
+    assert_eq!(rels(&f.saves), before);
+    assert!(no_staging_left(&f.saves) && work_is_clean(&f.work));
+    assert_eq!(provider.list("Test Game").unwrap().len(), 1, "refused before a safety backup was taken");
+}
+
+#[test]
+fn a_blob_that_does_not_match_its_hash_is_refused_and_nothing_changes() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    // A well-formed blob, but of other content: decompresses fine, hashes wrong.
+    let target = manifest_of(&f, &first).files.iter().find(|x| x.path == "slot1.sav").unwrap().sha256.clone();
+    let other = f.home.join("other.bin");
+    write(&other, b"level X");
+    let scratch = f.home.join("blobscratch");
+    let w = snapshot::write_blob(&other, &scratch, &mut |_| {}).unwrap().unwrap();
+    fs::copy(scratch.join(&w.hash), f.dest.join("Test Game").join(BLOBS_DIR).join(&target)).unwrap();
+
+    write(&f.saves.join("slot1.sav"), b"level 7");
+    let err = restore_backup(&ctx, &g, &first.id, t(1));
+    assert!(matches!(&err, Err(Error::Archive(m)) if m.contains("does not match its record")), "{err:?}");
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 7");
+    assert_eq!(fs::read(f.saves.join("profile/settings.ini")).unwrap(), b"volume=5");
+    assert!(no_staging_left(&f.saves) && work_is_clean(&f.work));
+}
+
+#[test]
+fn a_tampered_snapshot_manifest_is_refused() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let path = f.dest.join("Test Game").join(&first.file_name);
+    let text = fs::read_to_string(&path).unwrap().replace("slot1.sav", "slot2.sav");
+    fs::write(&path, text).unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 7");
+    // Its listing no longer reads either, so it cannot even be picked.
+    assert!(restore_backup(&ctx, &g, &first.id, t(1)).is_err());
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 7");
+}
+
+#[test]
+fn a_crash_between_blobs_and_manifest_leaves_a_queued_backup_that_finishes_later() {
+    let f = fixture();
+    many_slots(&f);
+    let provider = Flaky::new(&f.dest);
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &provider, Some(&queue), 5);
+    let g = game(&[&f.saves]);
+
+    // The blobs go up, then the connection drops before the manifest does.
+    provider.manifests_fail.store(true, Ordering::SeqCst);
+    let out = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
+    assert_eq!(out.state, BackupState::Queued, "{}", out.message);
+    assert_eq!(dest_blobs(&f).len(), 12, "the blobs arrived");
+    assert!(provider.list("Test Game").unwrap().is_empty(), "no manifest at the destination, so no backup there yet");
+    assert_eq!(queue.count(), 1);
+
+    // Garbage collection meanwhile (say, another backup deleted) keeps them: the queued backup needs them.
+    assert_eq!(collect_garbage(&provider, Some(&queue), "Test Game").unwrap(), 0);
+    assert_eq!(dest_blobs(&f).len(), 12);
+
+    provider.manifests_fail.store(false, Ordering::SeqCst);
+    provider.blob_uploads.store(0, Ordering::SeqCst);
+    let report = flush_queue(&provider, &queue, 5);
+    assert_eq!((report.uploaded, report.remaining), (1, 0), "{:?}", report.error);
+    assert_eq!(provider.blob_uploads.load(Ordering::SeqCst), 0, "nothing was sent twice");
+    assert!(!f.home.join("queue").join("Test Game").exists(), "the queue's blobs went with it");
+    let b = &list_backups(&ctx, &g).0[0];
+    assert!(!b.pending);
+    write(&f.saves.join("slot1.sav"), b"changed");
+    restore_backup(&ctx, &g, &b.id, t(1)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+}
+
+#[test]
+fn orphaned_blobs_without_any_backup_are_collected() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let ctx = ctx(&f, &provider, None, 5);
+    let g = game(&[&f.saves]);
+    provider.manifests_fail.store(true, Ordering::SeqCst);
+    assert!(create_backup(&ctx, &g, BackupKind::Manual, t(0)).is_err(), "without a queue the failure surfaces");
+    assert_eq!(dest_blobs(&f).len(), 2);
+    assert_eq!(collect_garbage(&provider, None, "Test Game").unwrap(), 2, "nothing needs them");
+    assert!(dest_blobs(&f).is_empty());
+    assert!(work_is_clean(&f.work));
+}
+
+#[test]
+fn old_zip_backups_still_list_restore_count_for_no_changes_and_retire() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 2);
+    let g = game(&[&f.saves]);
+    let zip = legacy_zip_backup(&f, &provider, &g, t(0));
+
+    // Unchanged saves: the zip already holds this state.
+    let again = create_backup(&ctx, &g, BackupKind::Auto, t(1)).unwrap();
+    assert_eq!(again.state, BackupState::Skipped, "{}", again.message);
+
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let snap = create_backup(&ctx, &g, BackupKind::Auto, t(2)).unwrap().backup.unwrap();
+    let (list, _) = list_backups(&ctx, &g);
+    assert_eq!(list.iter().map(|b| b.format).collect::<Vec<_>>(), vec![BackupFormat::Snapshot, BackupFormat::Zip]);
+    assert_eq!(list[1].added_bytes, list[1].size_bytes, "a zip's space is its own size");
+    let used = storage_used(&ctx, &g, &list).unwrap();
+    assert_eq!(used, list[1].size_bytes + dest_blobs(&f).values().sum::<u64>());
+
+    // The zip restores as it always did.
+    let out = restore_backup(&ctx, &g, &zip.id, t(3)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+    assert_eq!(out.safety_state, BackupState::Skipped, "level 2 was already in the snapshot");
+    restore_backup(&ctx, &g, &snap.id, t(4)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
+
+    // Retention retires it like any other backup.
+    write(&f.saves.join("slot1.sav"), b"level 3");
+    create_backup(&ctx, &g, BackupKind::Auto, t(5)).unwrap();
+    let list = provider.list("Test Game").unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(StoredBackup::is_snapshot), "the zip was the oldest");
+    // And one can be deleted by hand.
+    let zip2 = legacy_zip_backup(&f, &provider, &g, t(6));
+    delete_backup(&ctx, &g, &zip2.id).unwrap();
+    assert!(!provider.list("Test Game").unwrap().iter().any(|b| b.id == zip2.id));
+}
+
+#[test]
+fn offline_snapshots_keep_their_blobs_in_the_queue_once_and_send_only_what_is_missing() {
+    let f = fixture();
+    many_slots(&f);
+    let provider = Flaky::new(&f.dest);
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &provider, Some(&queue), 5);
+    let g = game(&[&f.saves]);
+    let queued_blobs = || snapshot::list_blob_dir(&queue.blobs_dir("Test Game").unwrap()).unwrap();
+
+    // Online first: everything goes up, nothing stays behind.
+    create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
+    assert!(queued_blobs().is_empty());
+
+    // Offline: the destination's blobs are unknown, so the queue keeps a full copy...
+    provider.offline.store(true, Ordering::SeqCst);
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let a = create_backup(&ctx, &g, BackupKind::Auto, t(1)).unwrap();
+    assert_eq!(a.state, BackupState::Queued);
+    assert_eq!(queued_blobs().len(), 12);
+    // ...but only once: a second offline backup adds just its changed file.
+    write(&f.saves.join("slot1.sav"), b"level 3");
+    create_backup(&ctx, &g, BackupKind::Auto, t(2)).unwrap();
+    assert_eq!(queued_blobs().len(), 13);
+    let (_, bytes) = queue.stats()["Test Game"];
+    assert!(bytes >= queued_blobs().values().sum::<u64>(), "queue size counts the blobs");
+
+    // A queued backup restores without the destination.
+    restore_backup(&ctx, &g, &a.backup.unwrap().id, t(3)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
+
+    // Back online: only the blobs the destination lacks are sent.
+    provider.offline.store(false, Ordering::SeqCst);
+    provider.blob_uploads.store(0, Ordering::SeqCst);
+    let report = flush_queue(&provider, &queue, 5);
+    assert_eq!(report.remaining, 0, "{:?}", report.error);
+    assert_eq!(provider.blob_uploads.load(Ordering::SeqCst), 2, "level 2 and level 3, nothing else");
+    assert!(!f.home.join("queue").join("Test Game").exists());
+    for b in list_backups(&ctx, &g).0 {
+        assert!(!b.pending);
+        restore_backup(&ctx, &g, &b.id, t(10)).unwrap();
+    }
+}
+
+#[test]
+fn a_queued_backup_that_counts_on_stored_blobs_keeps_them_from_collection() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &provider, Some(&queue), 5);
+    let mut g = game(&[&f.saves]);
+    // A game key of its own: garbage collected for other tests' games must not count.
+    g.backup_key = "Queued Counts Game".into();
+    let key = g.backup_key.clone();
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+
+    // Built while online: it counts on the stored blobs and queues only its new one.
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(1), remote_view(&provider, &key)).unwrap() else { panic!() };
+    assert_eq!(snapshot::list_blob_dir(&queue.blobs_dir(&key).unwrap()).unwrap().len(), 1);
+
+    // Before it is sent, the only stored backup that needs settings.ini is deleted.
+    delete_backup(&ctx, &g, &first.id).unwrap();
+    assert_eq!(snapshot::list_blob_dir(&f.dest.join(&key).join(BLOBS_DIR)).unwrap().len(), 1, "level 1 went; settings.ini stays for the queued backup");
+
+    let out = send_queued(&ctx, &key, queued).unwrap();
+    assert_eq!(out.state, BackupState::Ok, "{}", out.message);
+    write(&f.saves.join("profile/settings.ini"), b"volume=0");
+    restore_backup(&ctx, &g, &out.backup.unwrap().id, t(2)).unwrap();
+    assert_eq!(fs::read(f.saves.join("profile/settings.ini")).unwrap(), b"volume=5");
+}
+
+#[test]
+fn a_listing_taken_before_garbage_was_collected_is_not_counted_on() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &provider, Some(&queue), 5);
+    let mut g = game(&[&f.saves]);
+    // A game key of its own: garbage collection counts per game.
+    g.backup_key = "Stale Listing Game".into();
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let stale = remote_view(&provider, &g.backup_key).unwrap();
+    // Collected after the listing: the listed settings.ini blob is gone by the time the backup is built.
+    delete_backup(&ctx, &g, &first.id).unwrap();
+    assert!(snapshot::list_blob_dir(&f.dest.join(&g.backup_key).join(BLOBS_DIR)).unwrap().is_empty());
+
+    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(1), Ok(stale)).unwrap() else { panic!() };
+    assert_eq!(snapshot::list_blob_dir(&queue.blobs_dir(&g.backup_key).unwrap()).unwrap().len(), 2, "both files kept locally");
+    let out = send_queued(&ctx, &g.backup_key, queued).unwrap();
+    assert_eq!(out.state, BackupState::Ok, "{}", out.message);
+    write(&f.saves.join("profile/settings.ini"), b"volume=0");
+    restore_backup(&ctx, &g, &out.backup.unwrap().id, t(2)).unwrap();
+    assert_eq!(fs::read(f.saves.join("profile/settings.ini")).unwrap(), b"volume=5");
+}
+
+#[test]
+fn deleting_a_queued_backup_drops_the_blobs_only_it_needed() {
+    let f = fixture();
+    let nowhere = crate::provider::Unconfigured::new("Google Drive", "not connected");
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &nowhere, Some(&queue), 5);
+    let g = game(&[&f.saves]);
+    let a = create_backup(&ctx, &g, BackupKind::Auto, t(0)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let b = create_backup(&ctx, &g, BackupKind::Auto, t(1)).unwrap().backup.unwrap();
+    let queued_blobs = || snapshot::list_blob_dir(&queue.blobs_dir("Test Game").unwrap()).unwrap();
+    assert_eq!(queued_blobs().len(), 3);
+    delete_backup(&ctx, &g, &b.id).unwrap();
+    assert_eq!(queued_blobs().len(), 2);
+    delete_backup(&ctx, &g, &a.id).unwrap();
+    assert!(!f.home.join("queue").join("Test Game").exists(), "nothing left behind");
 }

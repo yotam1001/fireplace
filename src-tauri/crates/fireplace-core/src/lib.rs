@@ -16,6 +16,7 @@ pub mod oauth;
 pub mod paths;
 pub mod provider;
 pub mod scan;
+pub mod snapshot;
 pub mod suggest;
 
 /// An in-memory Google for tests. Compiled for this crate's own tests, and for other

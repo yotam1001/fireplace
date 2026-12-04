@@ -1,11 +1,12 @@
 //! Google Drive as a backup destination, using the Drive v3 REST API with the
-//! `drive.file` scope. Backups live in `<root folder>/<game>/` in the user's My Drive;
-//! the facts needed for listing are stored in each file's `appProperties`.
+//! `drive.file` scope. Backups live in `<root folder>/<game>/` in the user's My Drive,
+//! and the content blobs of incremental backups in `<root folder>/<game>/blobs/`; the
+//! facts needed for listing are stored in each backup file's `appProperties`.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +17,8 @@ use crate::error::{Error, Result};
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
 use crate::model::BackupKind;
 use crate::oauth::DriveAuth;
-use crate::provider::{check_backup_file_name, check_game_key, is_backup_file_name, BackupMeta, BackupProvider, StoredBackup};
+use crate::provider::{check_backup_file_name, check_blob_name, check_game_key, is_backup_file_name, BackupMeta, BackupProvider, StoredBackup, StoredBlob};
+use crate::snapshot::{is_blob_name, is_snapshot_name, BLOBS_DIR};
 
 pub const API_BASE: &str = "https://www.googleapis.com/drive/v3";
 pub const UPLOAD_URL: &str = "https://www.googleapis.com/upload/drive/v3/files";
@@ -185,6 +187,16 @@ fn parse_meta(file: &Value) -> BackupMeta {
         hash: text("hash").to_string(),
         file_count: number("fileCount"),
         total_bytes: number("totalBytes"),
+        stored_bytes: number("storedBytes"),
+        added_bytes: number("addedBytes"),
+    }
+}
+
+fn mime_for(name: &str) -> &'static str {
+    if is_snapshot_name(name) {
+        "application/json"
+    } else {
+        "application/zip"
     }
 }
 
@@ -192,8 +204,15 @@ fn stored_from(file: &Value, meta: BackupMeta) -> Option<StoredBackup> {
     let id = file["id"].as_str().filter(|id| is_drive_id(id))?;
     let name = file["name"].as_str().filter(|n| is_backup_file_name(n))?;
     // Drive reports `size` as a decimal string.
-    let size = file["size"].as_str().and_then(|s| s.parse().ok()).or_else(|| file["size"].as_u64()).unwrap_or(0);
+    let size = file_size(file);
+    // An incremental backup's own file is only its list of files; what it stands for is
+    // the blobs it needs.
+    let size = if is_snapshot_name(name) { meta.stored_bytes } else { size };
     Some(StoredBackup { id: id.to_string(), file_name: name.to_string(), size_bytes: size, meta })
+}
+
+fn file_size(file: &Value) -> u64 {
+    file["size"].as_str().and_then(|s| s.parse().ok()).or_else(|| file["size"].as_u64()).unwrap_or(0)
 }
 
 /// `Range: bytes=0-N` on a 308 means bytes 0..=N are stored; no header means none are.
@@ -382,20 +401,77 @@ impl DriveProvider {
         self.find_or_create(game_key, game_key, &root, create)
     }
 
-    fn start_upload_session(&self, folder: &str, file_name: &str, total: u64, meta: &BackupMeta) -> Result<String> {
+    /// Blob folder id for the game, found or (when `create`) created; checked like the
+    /// game folder itself.
+    fn blob_folder(&self, game_key: &str, create: bool) -> Result<Option<String>> {
+        let Some(game) = self.game_folder(game_key, create)? else { return Ok(None) };
+        let cache_key = format!("{game_key}/{BLOBS_DIR}");
+        let _one_at_a_time = self.resolving.lock().unwrap();
+        if let Some(id) = self.remembered(&cache_key) {
+            if self.folder_is_live(&id)? {
+                return Ok(Some(id));
+            }
+            self.folders.lock().unwrap().remove(&cache_key);
+        }
+        self.find_or_create(&cache_key, BLOBS_DIR, &game, create)
+    }
+
+    /// Every file directly in `folder` (not trashed), all pages, with the given fields.
+    fn list_children(&self, folder: &str, fields: &str, mut each: impl FnMut(&Value)) -> Result<()> {
+        let q = format!("'{}' in parents and trashed = false", escape_query_value(folder));
+        let fields = format!("nextPageToken,files({fields})");
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut pairs = vec![("q", q.as_str()), ("fields", fields.as_str()), ("spaces", "drive"), ("pageSize", "1000")];
+            if let Some(token) = &page_token {
+                pairs.push(("pageToken", token.as_str()));
+            }
+            let url = format!("{API_BASE}/files?{}", query(&pairs));
+            let json = self.send_ok(Retry::Transient, &|| HttpRequest::new("GET", url.clone()))?.json()?;
+            for file in json["files"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                each(file);
+            }
+            match json["nextPageToken"].as_str() {
+                Some(token) if !token.is_empty() => page_token = Some(token.to_string()),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// Upload one file into `folder`, resumably, and return Drive's final answer.
+    fn upload_file(&self, folder: &str, name: &str, path: &Path, properties: Value, progress: &dyn Fn(u64, u64)) -> Result<(Value, u64, u16)> {
+        let total = std::fs::metadata(path)?.len();
+        if total == 0 {
+            return Err(Error::validation("Refusing to upload an empty backup."));
+        }
+        let mime = mime_for(name);
+        let session = self.start_upload_session(folder, name, total, mime, properties)?;
+        let done = self.upload_chunks(&session, path, total, mime, progress)?;
+        progress(total, total);
+        Ok((done.json()?, total, done.status))
+    }
+
+    fn upload_blob_to(&self, folder: &str, hash: &str, path: &Path, progress: &dyn Fn(u64, u64)) -> Result<StoredBlob> {
+        check_blob_name(hash)?;
+        let (json, total, status) = self.upload_file(folder, hash, path, json!({ "app": "fireplace", "blob": "1" }), progress)?;
+        let id = json["id"].as_str().filter(|id| is_drive_id(id)).ok_or_else(|| Error::Remote {
+            status,
+            message: "Google Drive did not confirm the uploaded file.".into(),
+        })?;
+        let size = match file_size(&json) {
+            0 => total,
+            n => n,
+        };
+        Ok(StoredBlob { hash: hash.to_string(), id: id.to_string(), size })
+    }
+
+    fn start_upload_session(&self, folder: &str, file_name: &str, total: u64, mime: &str, properties: Value) -> Result<String> {
         let url = format!("{UPLOAD_URL}?{}", query(&[("uploadType", "resumable"), ("fields", "id,name,size")]));
         let body = json!({
             "name": file_name,
             "parents": [folder],
-            "mimeType": "application/zip",
-            "appProperties": {
-                "app": "fireplace",
-                "createdAt": meta.created_at,
-                "kind": meta.kind.as_str(),
-                "hash": meta.hash,
-                "fileCount": meta.file_count.to_string(),
-                "totalBytes": meta.total_bytes.to_string(),
-            },
+            "mimeType": mime,
+            "appProperties": properties,
         })
         .to_string()
         .into_bytes();
@@ -403,7 +479,7 @@ impl DriveProvider {
         let response = self.send_ok(Retry::Transient, &|| {
             HttpRequest::new("POST", url.clone())
                 .header("Content-Type", "application/json; charset=UTF-8")
-                .header("X-Upload-Content-Type", "application/zip")
+                .header("X-Upload-Content-Type", mime)
                 .header("X-Upload-Content-Length", total.to_string())
                 .body(body.clone())
         })?;
@@ -440,7 +516,7 @@ impl DriveProvider {
 
     /// Send the file in chunks. After a dropped connection or a 5xx the session is asked
     /// where it got to and the upload continues from there.
-    fn upload_chunks(&self, session: &str, zip_path: &Path, total: u64, progress: &dyn Fn(u64, u64)) -> Result<HttpResponse> {
+    fn upload_chunks(&self, session: &str, zip_path: &Path, total: u64, mime: &str, progress: &dyn Fn(u64, u64)) -> Result<HttpResponse> {
         let mut file = File::open(zip_path)?;
         let mut offset = 0u64;
         let mut failures = 0u32;
@@ -453,7 +529,7 @@ impl DriveProvider {
             let range = format!("bytes {}-{}/{}", offset, offset + len as u64 - 1, total);
             let sent = self.send(Retry::Never, &|| {
                 HttpRequest::new("PUT", session.to_string())
-                    .header("Content-Type", "application/zip")
+                    .header("Content-Type", mime)
                     .header("Content-Range", range.clone())
                     .body(chunk.clone())
             });
@@ -513,32 +589,59 @@ impl BackupProvider for DriveProvider {
 
     fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
         let Some(folder) = self.game_folder(game_key, false)? else { return Ok(Vec::new()) };
-        let q = format!("'{}' in parents and trashed = false", escape_query_value(&folder));
         let mut out = Vec::new();
-        let mut page_token: Option<String> = None;
-        loop {
-            let mut pairs = vec![
-                ("q", q.as_str()),
-                ("fields", "nextPageToken,files(id,name,size,createdTime,appProperties)"),
-                ("spaces", "drive"),
-                ("pageSize", "1000"),
-            ];
-            if let Some(token) = &page_token {
-                pairs.push(("pageToken", token.as_str()));
+        self.list_children(&folder, "id,name,size,createdTime,appProperties", |file| {
+            if let Some(stored) = stored_from(file, parse_meta(file)) {
+                out.push(stored);
             }
-            let url = format!("{API_BASE}/files?{}", query(&pairs));
-            let json = self.send_ok(Retry::Transient, &|| HttpRequest::new("GET", url.clone()))?.json()?;
-            for file in json["files"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                if let Some(stored) = stored_from(file, parse_meta(file)) {
-                    out.push(stored);
-                }
-            }
-            match json["nextPageToken"].as_str() {
-                Some(token) if !token.is_empty() => page_token = Some(token.to_string()),
-                _ => break,
-            }
-        }
+        })?;
         Ok(out)
+    }
+
+    fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
+        let Some(folder) = self.blob_folder(game_key, false)? else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        self.list_children(&folder, "id,name,size", |file| {
+            let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) else { return };
+            if is_drive_id(id) && is_blob_name(name) {
+                out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file) });
+            }
+        })?;
+        Ok(out)
+    }
+
+    fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
+        self.upload_blobs(game_key, &[(hash.to_string(), path.to_path_buf())], &|_, _| {}).map(|mut v| v.remove(0))
+    }
+
+    /// The blob folder is found (or made) once for the whole batch.
+    fn upload_blobs(&self, game_key: &str, blobs: &[(String, PathBuf)], progress: &dyn Fn(u64, u64)) -> Result<Vec<StoredBlob>> {
+        for (hash, _) in blobs {
+            check_blob_name(hash)?;
+        }
+        let sizes: Vec<u64> = blobs.iter().map(|(_, p)| std::fs::metadata(p).map(|m| m.len())).collect::<std::io::Result<_>>()?;
+        let total: u64 = sizes.iter().sum();
+        progress(0, total);
+        if blobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let folder = self.blob_folder(game_key, true)?.expect("create = true always yields a folder");
+        let mut done = 0u64;
+        let mut out = Vec::with_capacity(blobs.len());
+        for ((hash, path), size) in blobs.iter().zip(sizes) {
+            out.push(self.upload_blob_to(&folder, hash, path, &|sent, _| progress(done + sent, total))?);
+            done += size;
+        }
+        progress(total, total);
+        Ok(out)
+    }
+
+    fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()> {
+        self.download(game_key, &blob.id, dest)
+    }
+
+    fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()> {
+        self.remove(game_key, &blob.id)
     }
 
     fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup> {
@@ -548,22 +651,31 @@ impl BackupProvider for DriveProvider {
     /// Progress is reported after every chunk Drive has confirmed.
     fn upload_reporting(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta, progress: &dyn Fn(u64, u64)) -> Result<StoredBackup> {
         check_backup_file_name(file_name)?;
-        let total = std::fs::metadata(zip_path)?.len();
-        if total == 0 {
+        if std::fs::metadata(zip_path)?.len() == 0 {
             return Err(Error::validation("Refusing to upload an empty backup."));
         }
         let folder = self.game_folder(game_key, true)?.expect("create = true always yields a folder");
-        let session = self.start_upload_session(&folder, file_name, total, meta)?;
-        let done = self.upload_chunks(&session, zip_path, total, progress)?;
-        progress(total, total);
-        let mut json = done.json()?;
+        let mut properties = json!({
+            "app": "fireplace",
+            "createdAt": meta.created_at,
+            "kind": meta.kind.as_str(),
+            "hash": meta.hash,
+            "fileCount": meta.file_count.to_string(),
+            "totalBytes": meta.total_bytes.to_string(),
+        });
+        if is_snapshot_name(file_name) {
+            properties["format"] = json!("snapshot");
+            properties["storedBytes"] = json!(meta.stored_bytes.to_string());
+            properties["addedBytes"] = json!(meta.added_bytes.to_string());
+        }
+        let (mut json, total, status) = self.upload_file(&folder, file_name, zip_path, properties, progress)?;
         // The id is what proves the file exists. The name is the one we asked for; if
         // Drive leaves it out of the answer, that is not a failed upload.
         if json["name"].as_str().is_none() && json["id"].as_str().is_some() {
             json["name"] = Value::String(file_name.to_string());
         }
         let mut stored = stored_from(&json, meta.clone()).ok_or_else(|| Error::Remote {
-            status: done.status,
+            status,
             message: "Google Drive did not confirm the uploaded file.".into(),
         })?;
         if stored.size_bytes == 0 {

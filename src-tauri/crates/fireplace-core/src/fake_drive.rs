@@ -466,7 +466,7 @@ impl FakeDrive {
         let mut props = meta["appProperties"].clone();
         props["_session"] = json!(upload_id);
         let created_time = format!("2026-01-01T00:00:{:02}Z", s.next_id % 60);
-        s.files.push(FakeFile { id: id.clone(), name: name.clone(), parent, mime: "application/zip".into(), trashed: false, content: content.clone(), app_properties: props, created_time });
+        s.files.push(FakeFile { id: id.clone(), name: name.clone(), parent, mime: meta["mimeType"].as_str().unwrap_or("application/octet-stream").into(), trashed: false, content: content.clone(), app_properties: props, created_time });
         done(&id, &name, content.len())
     }
 

@@ -461,7 +461,7 @@ export function LocalFolderPicker({ state }: { state: AppState }) {
     }
   }
   return (
-    <Field label="Backup folder" group error={problem} hint="Backups are written here as zip files, one subfolder per game.">
+    <Field label="Backup folder" group error={problem} hint="Backups are written here, one subfolder per game. Files that did not change are stored once, not in every backup.">
       <div className="input-row">
         <input type="text" aria-label="Backup folder" value={state.settings.localFolder} readOnly placeholder="No folder chosen" className="mono" />
         <button className="btn" onClick={choose} disabled={saving || picking}>

@@ -24,7 +24,7 @@ use fireplace_core::oauth::{
     self, DriveAuth, LoopbackServer, Pkce, SecretStore, CLIENT_SECRET_HINT, SECRET_CLIENT_SECRET, SECRET_REFRESH_TOKEN,
 };
 use fireplace_core::paths::{self, KnownDirs};
-use fireplace_core::provider::{BackupMeta, BackupProvider, LocalFolderProvider, PendingQueue, StoredBackup, Unconfigured};
+use fireplace_core::provider::{BackupMeta, BackupProvider, LocalFolderProvider, PendingQueue, StoredBackup, StoredBlob, Unconfigured};
 use fireplace_core::suggest::{default_search_roots, suggest_save_folders, SuggestInput};
 use fireplace_core::{scan, Error, Result};
 use serde::Serialize;
@@ -94,6 +94,9 @@ pub struct BackupList {
     pub backups: Vec<BackupSummary>,
     /// Set when the destination could not be listed; `backups` then holds only queued ones.
     pub error: Option<String>,
+    /// Space the game's backups take at the destination, files shared between backups
+    /// counted once. `None` when it could not be found out.
+    pub storage_bytes: Option<u64>,
 }
 
 struct DriveHandle {
@@ -316,6 +319,21 @@ impl BackupProvider for Observed<'_> {
     fn download_reporting(&self, game_key: &str, id: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
         self.see(self.inner.download_reporting(game_key, id, dest, progress))
     }
+    fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
+        self.see(self.inner.list_blobs(game_key))
+    }
+    fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
+        self.see(self.inner.upload_blob(game_key, hash, path))
+    }
+    fn upload_blobs(&self, game_key: &str, blobs: &[(String, PathBuf)], progress: &dyn Fn(u64, u64)) -> Result<Vec<StoredBlob>> {
+        self.see(self.inner.upload_blobs(game_key, blobs, progress))
+    }
+    fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()> {
+        self.see(self.inner.download_blob(game_key, blob, dest))
+    }
+    fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()> {
+        self.see(self.inner.remove_blob(game_key, blob))
+    }
 }
 
 fn clean_scratch(dir: &Path) {
@@ -323,7 +341,14 @@ fn clean_scratch(dir: &Path) {
     let Ok(read) = fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if (name.starts_with("build-") || name.starts_with("restore-")) && name.ends_with(".zip") {
+        if !(name.starts_with("build-") || name.starts_with("restore-")) {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            // Scratch folders of incremental backups being built or restored.
+            let _ = fs::remove_dir_all(entry.path());
+        } else if name.ends_with(".zip") {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -1351,7 +1376,7 @@ impl AppCtx {
         let _working = Working::new(self);
         let mut refused = false;
         let result = self.with_ctx(Some((id, "backup")), |ctx| -> Result<BackupOutcome> {
-            let list = |game: &Game| if game.save_folders.is_empty() { Ok(Vec::new()) } else { ctx.provider.list(&game.backup_key) };
+            let list = |game: &Game| if game.save_folders.is_empty() { Ok(Default::default()) } else { backup::remote_view(ctx.provider, &game.backup_key) };
             let (prepared, key) = {
                 let (_busy, remote) = match kind {
                     BackupKind::Auto => {
@@ -1413,11 +1438,15 @@ impl AppCtx {
 
     pub fn list_backups(&self, id: &str) -> Result<BackupList> {
         let game = self.game(id)?;
-        let (backups, error) = self.with_ctx(None, |ctx| backup::list_backups(ctx, &game));
+        let (backups, error, storage_bytes) = self.with_ctx(None, |ctx| {
+            let (backups, error) = backup::list_backups(ctx, &game);
+            let storage = if error.is_none() { backup::storage_used(ctx, &game, &backups) } else { None };
+            (backups, error, storage)
+        });
         // "Nothing is set up yet" is a state the interface already shows calmly, not a
         // failure to list: there is simply no destination to list.
         let error = error.filter(|e| !e.is_not_set_up()).map(|e| e.to_string());
-        Ok(BackupList { backups, error })
+        Ok(BackupList { backups, error, storage_bytes })
     }
 
     pub fn restore_backup(self: &Arc<Self>, id: &str, backup_id: &str, confirmed: bool) -> Result<RestoreOutcome> {

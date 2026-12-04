@@ -116,7 +116,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
       const list = await api.listBackups(game.id)
       if (request.current === mine) setBackups(list)
     } catch (e) {
-      if (request.current === mine) setBackups({ backups: [], error: errorText(e) })
+      if (request.current === mine) setBackups({ backups: [], error: errorText(e), storageBytes: null })
     } finally {
       if (request.current === mine) setLoadingBackups(false)
     }
@@ -593,7 +593,13 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                       <span>
                         {b.fileCount} {b.fileCount === 1 ? 'file' : 'files'}
                       </span>
-                      <span>{formatBytes(b.sizeBytes)}</span>
+                      {b.format === 'snapshot' && b.addedBytes < b.sizeBytes ? (
+                        <span title={`Restoring it brings back ${formatBytes(b.sizeBytes)}. Files that did not change are shared with the other backups and stored only once.`}>
+                          {formatBytes(b.addedBytes)} new
+                        </span>
+                      ) : (
+                        <span>{formatBytes(b.sizeBytes)}</span>
+                      )}
                     </div>
                   </div>
                   {/* Restore stays in sight on every row; deleting a backup is rare and destructive, so it waits in the row's menu. */}
@@ -617,6 +623,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           {hasFolders && (
             <p className="panel-note">
               {state.settings.autoBackupOnExit ? 'A backup is taken each time the game closes, if the saves changed.' : 'Automatic backup when a game closes is turned off in Settings.'} The newest {state.settings.retention} are kept.
+              {backups?.storageBytes != null && backups.storageBytes > 0 && ` Together they take ${formatBytes(backups.storageBytes)} in ${destinationName}: files that did not change are stored once, not in every backup.`}
             </p>
           )}
         </section>

@@ -1,4 +1,6 @@
-//! The backup file format: a zip holding `manifest.json` plus `saves/<source index>/<relative path>`.
+//! The original backup file format, a zip holding `manifest.json` plus
+//! `saves/<source index>/<relative path>`, and the restore machinery shared with the
+//! incremental format in [`crate::snapshot`].
 //!
 //! Restoring never writes into a save folder directly. The archive is first checked
 //! (names, links, size limits), then extracted into a staging folder beside the save
@@ -183,7 +185,7 @@ pub fn find_links(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn hash_file(path: &Path) -> Result<(u64, String)> {
+pub(crate) fn hash_file(path: &Path) -> Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut reader = BufReader::new(File::open(path)?);
     let mut buf = vec![0u8; 64 * 1024];
@@ -205,7 +207,7 @@ pub fn hash_text(text: &str) -> String {
 }
 
 /// One line of the content hash. It does not depend on absolute paths or timestamps.
-fn hash_line(source_index: u32, rel: &str, size: u64, file_hash: &str) -> String {
+pub(crate) fn hash_line(source_index: u32, rel: &str, size: u64, file_hash: &str) -> String {
     format!("{}\0{}\0{}\0{}\n", source_index, rel.to_lowercase(), size, file_hash)
 }
 
@@ -985,8 +987,104 @@ pub fn stage_backup(zip_path: &Path, targets: &BTreeMap<u32, PathBuf>, limits: &
 /// [`stage_backup`], calling `progress(bytes unpacked, bytes the archive declares)` as it goes.
 pub fn stage_backup_reporting(zip_path: &Path, targets: &BTreeMap<u32, PathBuf>, limits: &Limits, progress: &dyn Fn(u64, u64)) -> Result<Staged> {
     validate_backup(zip_path, targets, limits)?;
+    let (mut staged, real) = begin_staging(targets)?;
 
-    // Resolve the real folders and make sure none of them hides a link.
+    let mut archive = ZipArchive::new(BufReader::new(File::open(zip_path)?))?;
+    let mut declared = 0u64;
+    for i in 0..archive.len() {
+        let file = archive.by_index(i)?;
+        if !file.is_dir() && file.name()? != MANIFEST_NAME {
+            declared = declared.saturating_add(file.size());
+        }
+    }
+    progress(0, declared);
+    let mut lines: Vec<(u32, String, String)> = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        if file.is_dir() {
+            continue;
+        }
+        let name = file.name()?.into_owned();
+        let Some(entry) = parse_entry(&name)? else { continue };
+        let modified = file.last_modified().and_then(system_time);
+        // The zip reader checks the entry's CRC when it reaches the end.
+        let (size, file_hash) = stage_entry(&mut staged, &real, &entry, &name, &mut file, modified, limits, &mut buf, &|done| progress(done, declared))?;
+        lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, size, &file_hash)));
+    }
+    staged.hash = content_of(lines);
+    Ok(staged)
+}
+
+/// One file of an incremental backup, to be unpacked from its content blob.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlobFile {
+    pub source_index: u32,
+    /// Path relative to the source folder, forward slashes.
+    pub rel: String,
+    /// The zlib-compressed content on disk.
+    pub blob: PathBuf,
+    /// SHA-256 of the uncompressed content, which the blob must reproduce exactly.
+    pub hash: String,
+    /// Size the backup records for the file.
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// [`stage_backup_reporting`] for an incremental backup: the same checks, the same
+/// staging folders and the same swap, with each file's bytes coming from its blob. Every
+/// blob is decompressed and hashed on the way, and must match the hash it is filed under.
+pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf>, limits: &Limits, progress: &dyn Fn(u64, u64)) -> Result<Staged> {
+    if files.len() > limits.max_entries {
+        return Err(Error::Archive("The backup holds an unreasonable number of files. It was not restored.".into()));
+    }
+    let mut declared = 0u64;
+    let mut parsed = Vec::with_capacity(files.len());
+    for f in files {
+        let name = format!("saves/{}/{}", f.source_index, f.rel);
+        resolve_entry_target(&name, targets)?;
+        let entry = parse_entry(&name)?.ok_or_else(|| unsafe_entry(&name))?;
+        declared = declared.saturating_add(f.size);
+        if declared > limits.max_total_bytes {
+            return Err(too_big());
+        }
+        if !f.blob.is_file() {
+            return Err(Error::Archive(format!("Part of this backup is missing ({:?}), so it was not restored. Nothing was changed.", f.rel)));
+        }
+        parsed.push((name, entry));
+    }
+    let (mut staged, real) = begin_staging(targets)?;
+    progress(0, declared);
+    let mut lines: Vec<(u32, String, String)> = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    for (f, (name, entry)) in files.iter().zip(&parsed) {
+        let mut reader = flate2::read::ZlibDecoder::new(BufReader::new(File::open(&f.blob)?));
+        let (size, file_hash) = stage_entry(&mut staged, &real, entry, name, &mut reader, f.modified, limits, &mut buf, &|done| progress(done, declared))?;
+        if file_hash != f.hash || size != f.size {
+            return Err(Error::Archive(format!(
+                "The backup is damaged and was not restored: the stored copy of {:?} does not match its record. Nothing was changed.",
+                f.rel
+            )));
+        }
+        lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, size, &file_hash)));
+    }
+    staged.hash = content_of(lines);
+    Ok(staged)
+}
+
+fn content_of(mut lines: Vec<(u32, String, String)>) -> String {
+    lines.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut content = Sha256::new();
+    for (_, _, line) in &lines {
+        content.update(line.as_bytes());
+    }
+    hex(&content.finalize())
+}
+
+/// Resolve the real folders behind `targets`, make sure none of them hides a link, and
+/// create an empty staging folder beside each. Returns the staging (with nothing in it
+/// yet) and, per source index, which of its folders receives that source.
+fn begin_staging(targets: &BTreeMap<u32, PathBuf>) -> Result<(Staged, BTreeMap<u32, usize>)> {
     let mut real: BTreeMap<u32, usize> = BTreeMap::new();
     let mut planned: Vec<(PathBuf, PathBuf)> = Vec::new(); // (real root, where staging goes)
     for (index, root) in targets {
@@ -1018,81 +1116,69 @@ pub fn stage_backup_reporting(zip_path: &Path, targets: &BTreeMap<u32, PathBuf>,
         staged.roots.push(StagedRoot { root, stage });
         fs::create_dir(staged.roots.last().expect("just pushed").new_dir())?;
     }
+    Ok((staged, real))
+}
 
-    let mut archive = ZipArchive::new(BufReader::new(File::open(zip_path)?))?;
-    let mut declared = 0u64;
-    for i in 0..archive.len() {
-        let file = archive.by_index(i)?;
-        if !file.is_dir() && file.name()? != MANIFEST_NAME {
-            declared = declared.saturating_add(file.size());
-        }
-    }
-    progress(0, declared);
-    let mut lines: Vec<(u32, String, String)> = Vec::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        if file.is_dir() {
-            continue;
-        }
-        let name = file.name()?.into_owned();
-        let Some(entry) = parse_entry(&name)? else { continue };
-        let modified = file.last_modified().and_then(system_time);
-        // Sources that are not being restored are still read, so the whole archive is verified.
-        let mut out = match real.get(&entry.source_index) {
-            Some(slot) => {
-                let dest = staged.roots[*slot].new_dir().join(&entry.rel_path);
-                if let Some(dir) = dest.parent() {
-                    fs::create_dir_all(dir)?;
+/// Unpack one file into its staging folder (or, for a source that is not being
+/// restored, just read it so the whole backup is verified), counting real bytes against
+/// the limits. Returns its size and content hash.
+#[allow(clippy::too_many_arguments)]
+fn stage_entry(
+    staged: &mut Staged,
+    real: &BTreeMap<u32, usize>,
+    entry: &ParsedEntry,
+    name: &str,
+    source: &mut dyn Read,
+    modified: Option<SystemTime>,
+    limits: &Limits,
+    buf: &mut [u8],
+    progress: &dyn Fn(u64),
+) -> Result<(u64, String)> {
+    let mut out = match real.get(&entry.source_index) {
+        Some(slot) => {
+            let dest = staged.roots[*slot].new_dir().join(&entry.rel_path);
+            if let Some(dir) = dest.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            match OpenOptions::new().write(true).create_new(true).open(&dest) {
+                Ok(f) => Some(f),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(Error::Archive(format!("Backup contains the same file twice: {name:?}")))
                 }
-                match OpenOptions::new().write(true).create_new(true).open(&dest) {
-                    Ok(f) => Some(f),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        return Err(Error::Archive(format!("Backup contains the same file twice: {name:?}")))
-                    }
-                    Err(e) => return Err(e.into()),
-                }
+                Err(e) => return Err(e.into()),
             }
-            None => None,
-        };
-        let budget = limits.max_total_bytes - staged.total_bytes;
-        // One byte past the budget, so "exactly at the limit" and "over it" can be told apart.
-        let mut reader = (&mut file).take(budget.saturating_add(1));
-        let mut hasher = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            // The zip reader checks the entry's CRC when it reaches the end.
-            let n = reader.read(&mut buf).map_err(|e| Error::Archive(format!("The backup is damaged and was not restored ({name:?}: {e}).")))?;
-            if n == 0 {
-                break;
-            }
-            size += n as u64;
-            if size > budget {
-                return Err(too_big());
-            }
-            hasher.update(&buf[..n]);
-            if let Some(f) = out.as_mut() {
-                f.write_all(&buf[..n])?;
-            }
-            progress(staged.total_bytes + size, declared);
         }
-        staged.total_bytes += size;
-        if let Some(f) = out.take() {
-            if let Some(t) = modified {
-                let _ = f.set_modified(t);
-            }
-            f.sync_all()?;
-            staged.files_written += 1;
+        None => None,
+    };
+    let budget = limits.max_total_bytes - staged.total_bytes;
+    // One byte past the budget, so "exactly at the limit" and "over it" can be told apart.
+    let mut reader = source.take(budget.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let n = reader.read(buf).map_err(|e| Error::Archive(format!("The backup is damaged and was not restored ({name:?}: {e}).")))?;
+        if n == 0 {
+            break;
         }
-        lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, size, &hex(&hasher.finalize()))));
+        size += n as u64;
+        if size > budget {
+            return Err(too_big());
+        }
+        hasher.update(&buf[..n]);
+        if let Some(f) = out.as_mut() {
+            f.write_all(&buf[..n])?;
+        }
+        progress(staged.total_bytes + size);
     }
-    lines.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut content = Sha256::new();
-    for (_, _, line) in &lines {
-        content.update(line.as_bytes());
+    staged.total_bytes += size;
+    if let Some(f) = out.take() {
+        if let Some(t) = modified {
+            let _ = f.set_modified(t);
+        }
+        f.sync_all()?;
+        staged.files_written += 1;
     }
-    staged.hash = hex(&content.finalize());
-    Ok(staged)
+    Ok((size, hex(&hasher.finalize())))
 }
 
 impl Staged {
@@ -1223,7 +1309,15 @@ pub mod testing {
     /// Stage `zip_path` for `targets`, perform the first `completed_moves` moves of the
     /// swap, and stop dead: no rollback, no clean-up, the journal left unfinished.
     pub fn leave_interrupted(zip_path: &Path, targets: &BTreeMap<u32, PathBuf>, completed_moves: usize) -> Result<()> {
-        let mut staged = stage_backup(zip_path, targets, &Limits::default())?;
+        interrupt(stage_backup(zip_path, targets, &Limits::default())?, completed_moves)
+    }
+
+    /// [`leave_interrupted`] for an incremental backup's files.
+    pub fn leave_interrupted_blobs(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf>, completed_moves: usize) -> Result<()> {
+        interrupt(stage_blobs_reporting(files, targets, &Limits::default(), &|_, _| {})?, completed_moves)
+    }
+
+    fn interrupt(mut staged: Staged, completed_moves: usize) -> Result<()> {
         let moves = Cell::new(0usize);
         // Every move after the cut-off fails, including the ones that would undo.
         let outcome = staged.commit_with(&|from, to| {

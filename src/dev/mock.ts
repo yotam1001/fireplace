@@ -236,7 +236,10 @@ export function installMockBackend(): void {
         const kind = i === 2 ? 'safety' : r() > 0.75 ? 'manual' : 'auto'
         list.push({
           id: `${g.id}-b${i}`,
-          fileName: `${g.backupKey}_${i}.zip`,
+          fileName: `${g.backupKey}_${i}.snapshot.json`,
+          format: 'snapshot',
+          // Older backups hold everything; newer ones only the slots that changed.
+          addedBytes: i === count - 1 ? size : Math.round(size * (0.02 + r() * 0.1)),
           sizeBytes: size,
           totalBytes: Math.round(size * 1.8),
           createdAt: ago(start + i * (20 + r() * 90)),
@@ -269,7 +272,9 @@ export function installMockBackend(): void {
     }
     const summary: BackupSummary = {
       id: `${g.id}-b${Date.now()}`,
-      fileName: `${g.backupKey}_${Date.now()}.zip`,
+      fileName: `${g.backupKey}_${Date.now()}.snapshot.json`,
+      format: 'snapshot',
+      addedBytes: 96_000,
       sizeBytes: 1_480_000,
       totalBytes: 2_900_000,
       createdAt: new Date().toISOString(),
@@ -621,7 +626,9 @@ export function installMockBackend(): void {
     list_backups: async (a) => {
       const g = find(String(a.id))
       await wait(650)
-      return { backups: structuredClone(historyFor(g)), error: null }
+      const history = historyFor(g)
+      const storageBytes = history.filter((b) => !b.pending).reduce((sum, b) => sum + b.addedBytes, 0)
+      return { backups: structuredClone(history), error: null, storageBytes }
     },
     restore_backup: async (a): Promise<RestoreOutcome> => {
       const g = find(String(a.id))
@@ -632,7 +639,7 @@ export function installMockBackend(): void {
       await stage(g.id, 'restore', 'verifying', 1_480_000, 700)
       busy = busy.filter((x) => x !== g.id)
       const target = historyFor(g).find((b) => b.id === a.backupId)
-      const safety: BackupSummary = { id: `${g.id}-s${Date.now()}`, fileName: 'safety.zip', sizeBytes: 1_200_000, totalBytes: 2_000_000, createdAt: new Date().toISOString(), kind: 'safety', hash: '00c0ffee', fileCount: 14, pending: false }
+      const safety: BackupSummary = { id: `${g.id}-s${Date.now()}`, fileName: 'safety.snapshot.json', format: 'snapshot', addedBytes: 40_000, sizeBytes: 1_200_000, totalBytes: 2_000_000, createdAt: new Date().toISOString(), kind: 'safety', hash: '00c0ffee', fileCount: 14, pending: false }
       historyFor(g).unshift(safety)
       g.lastBackup = { state: 'ok', at: safety.createdAt, message: 'Backed up 14 files.', queueReason: null }
       changed()
