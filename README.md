@@ -157,6 +157,9 @@ The web view has no updater permission; the app's own commands drive the updater
      (the workflow that tag starts sees the release exists and does nothing).
      `npm run release -- -DryRun` builds everything without publishing.
 
+v0.1.1 was published with the local script. The workflow's build-and-publish path has not run
+yet (it needs `RELEASES_TOKEN`); watch the first tagged release made through it.
+
 Publishing a release makes it the one every installed copy updates to; there is no staged
 rollout. To withdraw a bad release, delete it (or mark an older one as *Latest*) in
 `fireplace-releases`.
