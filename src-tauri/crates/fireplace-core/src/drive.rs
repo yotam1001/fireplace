@@ -148,7 +148,8 @@ fn api_disabled_message(raw: &str) -> String {
              Enable it at https://console.cloud.google.com/apis/api/drive.googleapis.com/overview?project={n}, \
              wait a few minutes, and try again."
         ),
-        None => "The Google Drive API is not enabled for your Google Cloud project. Enable it in the Cloud console and try again.".to_string(),
+        None if raw.is_empty() => "The Google Drive API is not enabled for your Google Cloud project. Enable it in the Cloud console and try again.".to_string(),
+        None => format!("The Google Drive API is not enabled for your Google Cloud project. Enable it in the Cloud console and try again. Google said: {raw}"),
     }
 }
 
