@@ -12,6 +12,8 @@ import { SavesPage } from './components/SavesPage'
 import { SettingsPage } from './components/SettingsPage'
 import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
+import { UpdateNotice } from './components/Updates'
+import { showUpdateNotice, useUpdateStatus } from './lib/updates'
 import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
 import { saveHealth, shareUnchanged, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { recordUnlock } from './lib/achievementStore'
@@ -294,7 +296,7 @@ function Shell() {
         />
         {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attentionCount} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
         <main className="main" ref={mainRef} tabIndex={-1}>
-          <Notices state={state} onOpen={openGame} />
+          <Notices state={state} onOpen={openGame} welcome={welcome} />
           {view.kind === 'welcome' && (
             <Onboarding
               state={state}
@@ -350,12 +352,17 @@ function Adding(props: { exePath: string | null; folder: string | null; welcome:
 }
 
 /** Things the app did by itself that the user should be told once (a restore it recovered, a session it closed out). */
-function Notices({ state, onOpen }: { state: AppState; onOpen: (id: string) => void }) {
+function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: string) => void; welcome: boolean }) {
   const notify = useToast()
+  const [prefs] = usePrefs()
+  // A new version of Fireplace, downloaded and verified. Not during first run, and never more than this one calm line.
+  const updateStatus = useUpdateStatus()
+  const update = !welcome && showUpdateNotice(updateStatus, prefs.updateDismissed)
   const notices = state.notices ?? []
-  if (notices.length === 0) return null
+  if (notices.length === 0 && !update) return null
   return (
     <div className="app-notices">
+      {update && <UpdateNotice />}
       {notices.map((n) => {
         const game = n.gameId ? state.games.find((g) => g.id === n.gameId) : undefined
         return (

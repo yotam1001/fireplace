@@ -3217,6 +3217,62 @@ kbd {
   max-width: 68ch;
 }
 
+/* Updates: the app-wide notice and the Settings section share these. */
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  margin-top: var(--s2);
+}
+.update-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.update-refused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  margin-top: var(--s2);
+}
+.update-refused p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  max-width: 68ch;
+}
+.update-notes {
+  margin-top: var(--s2);
+  padding: 10px 12px;
+  border-radius: var(--r2);
+  background: rgb(255 240 225 / 0.04);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: pre-line;
+  max-width: 72ch;
+  max-height: 14em;
+  overflow: auto;
+}
+.update-ready p {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  max-width: 72ch;
+}
+.update-ready strong {
+  color: var(--text);
+}
+.update-error {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  line-height: 1.4;
+  max-width: 72ch;
+}
+
 /* ---- first run ----------------------------------------------------------------------- */
 
 /* Screens without a sidebar: first run and a start-up failure. */

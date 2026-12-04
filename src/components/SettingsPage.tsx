@@ -5,6 +5,7 @@ import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
 import type { AppState } from '../types'
 import { ConfirmDialog } from './dialogs'
 import { Chip, Field, Icon, Notice, Spinner, usePickerOpen, useToast, withPicker } from './ui'
+import { UpdatesSection } from './Updates'
 
 // ---- one way to save a text setting -----------------------------------------------------
 // Every text field in Settings behaves the same: Enter or leaving the field saves it, Escape
@@ -674,6 +675,8 @@ export function SettingsPage({ state }: { state: AppState }) {
           <input type="checkbox" role="switch" className="switch" checked={settings.achievements !== false} onChange={(e) => void setAchievements(e.target.checked)} disabled={achToggling} />
         </label>
       </section>
+
+      <UpdatesSection state={state} />
 
       {state.pendingUploads > 0 && (
         <section className="panel" aria-labelledby="set-queue">

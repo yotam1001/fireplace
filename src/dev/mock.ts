@@ -11,13 +11,16 @@
 //   notice=1                                        start with a one-time notice showing
 //   pending=<n>                                     backups waiting to upload (default: 2)
 //   chrome=native                                   pretend Windows still draws its own title bar
+//   update=ready | downloading | error | none       an update downloaded and ready (shows the notice), one being
+//                                                   downloaded, a failed check, or up to date (default)
+//   version=<x.y.z>                                 the version the mock reports as running (default 0.1.1)
 //   view=game:<part of name> | saves | settings | welcome,  modal=add|scan|edit|remove|cover|restore,
 //   q=<search>, scroll=<element id>                 (read by App.tsx) open the app in a given place
 
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { hashName, seededRandom } from '../lib/art'
-import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings } from '../types'
+import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings, UpdateStatus } from '../types'
 import { mockAchievements, mockSessions } from './mockExtras'
 import { standInAchievementIcon, standInCover, standInGameIcon, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
 
@@ -151,7 +154,8 @@ export function installMockBackend(): void {
     gdriveRootFolder: 'GameSaves',
     gdriveAccountEmail: drive.accountEmail,
     autoArtwork: true,
-    achievements: params.get('achievements') !== 'off'
+    achievements: params.get('achievements') !== 'off',
+    autoUpdateCheck: params.get('updates') !== 'off'
   }
   let running: string[] = empty ? [] : ['g1']
   const runningSince: Record<string, string> = empty ? {} : { g1: ago(0.31) }
@@ -204,7 +208,14 @@ export function installMockBackend(): void {
       await wait(ms / steps)
     }
   }
-  const changed = () => void emit('state-changed', snapshot())
+  const changed = () => {
+    void emit('state-changed', snapshot())
+    // As in the app: whether "Restart to update" can go ahead follows what is running.
+    if (update.download === 'ready') {
+      updateChanged()
+      installIfIdle()
+    }
+  }
   const find = (id: string): MockGame => {
     const g = games.find((x) => x.id === id)
     if (!g) throw 'That game is no longer in the library.'
@@ -307,6 +318,51 @@ export function installMockBackend(): void {
   if (first && running.includes(first.id)) {
     window.setTimeout(() => unlockNext(first), Number(params.get('unlockAfter') ?? 5000))
     window.setTimeout(() => unlockNext(first), Number(params.get('unlockAfter') ?? 5000) + 900)
+  }
+
+  // Updates, as the Rust side reports them. "Ready" means downloaded and its signature checked.
+  const NEXT = { version: '0.1.2', notes: 'Fireplace 0.1.2\n\n- Faster start with large libraries.\n- The update notice now waits until your game has closed.', date: ago(20) }
+  const updateMode = params.get('update') ?? 'none'
+  const update: UpdateStatus = {
+    currentVersion: params.get('version') ?? '0.1.1',
+    checking: false,
+    lastChecked: ago(1.2),
+    error: updateMode === 'error' ? 'Could not reach the update server. Fireplace will try again later.' : null,
+    available: updateMode === 'ready' || updateMode === 'downloading' ? { ...NEXT } : null,
+    download: updateMode === 'ready' ? 'ready' : updateMode === 'downloading' ? 'downloading' : 'none',
+    downloaded: 0,
+    total: 0,
+    installWhenIdle: false,
+    blockedBy: null,
+    testEndpoint: false
+  }
+  const updateStatus = (): UpdateStatus => {
+    const runningGame = games.find((g) => running.includes(g.id))
+    const blockedBy = runningGame ? `${runningGame.name} is still running.` : busy.length + uploading.length > 0 ? 'A backup is still being made or uploaded.' : null
+    return structuredClone({ ...update, blockedBy })
+  }
+  const updateChanged = () => void emit('update-changed', updateStatus())
+  /** Simulates the background download of `NEXT`, with progress, ending ready to install. */
+  const downloadUpdate = async () => {
+    Object.assign(update, { available: { ...NEXT }, download: 'downloading', downloaded: 0, total: 9_400_000 })
+    for (let i = 1; i <= 20; i++) {
+      await wait(300)
+      update.downloaded = Math.round((update.total * i) / 20)
+      updateChanged()
+    }
+    update.download = 'ready'
+    updateChanged()
+  }
+  if (updateMode === 'downloading') void downloadUpdate()
+  // Installing "when idle": as soon as nothing is running, the mock "restarts" into the new version.
+  const installIfIdle = () => {
+    if (update.installWhenIdle && !updateStatus().blockedBy) restartIntoUpdate()
+  }
+  const restartIntoUpdate = () => {
+    const next = new URLSearchParams(window.location.search)
+    next.set('update', 'none')
+    next.set('version', NEXT.version)
+    window.setTimeout(() => (window.location.search = next.toString()), 600)
   }
 
   const catalogue = (): string[] => [...SEEDS.map((s) => s.name), 'Lanternwake II: Ashfall', 'Saltmarsh Cartographer: Low Tide', 'Vesper Circuit Turbo', 'Gate of Nine', 'Harbor Lights', 'Quiet Roads', 'Owl Hours: Night Shift']
@@ -662,6 +718,41 @@ export function installMockBackend(): void {
       return structuredClone(drive)
     },
     cancel_connect_drive: async () => connectCancel?.(),
+    get_update_status: async () => updateStatus(),
+    check_for_updates: async () => {
+      update.checking = true
+      updateChanged()
+      await wait(1200)
+      update.checking = false
+      update.lastChecked = new Date().toISOString()
+      // Asking by hand finds 0.1.2 (unless it is already the running version), as the first check after a release would.
+      if (update.currentVersion !== NEXT.version && update.download === 'none') {
+        update.error = null
+        void downloadUpdate()
+      } else {
+        update.error = null
+        updateChanged()
+      }
+      return updateStatus()
+    },
+    install_update: async (a) => {
+      await wait(250)
+      if (update.download !== 'ready') throw 'The update has not finished downloading yet.'
+      const blocked = updateStatus().blockedBy
+      if (blocked && !a.whenIdle) throw `${blocked} Fireplace can update once it has finished.`
+      if (blocked) {
+        update.installWhenIdle = true
+        updateChanged()
+        return updateStatus()
+      }
+      restartIntoUpdate()
+      return updateStatus()
+    },
+    cancel_update_when_idle: async () => {
+      update.installWhenIdle = false
+      updateChanged()
+      return updateStatus()
+    },
     disconnect_drive: async () => {
       await wait(1800)
       Object.assign(drive, { connected: false, needsReconnect: false, problem: null, accountEmail: '' })

@@ -135,6 +135,39 @@ export interface Settings {
   autoArtwork: boolean
   /** Read local achievement files and ask Steam for achievement names. Default true. */
   achievements: boolean
+  /** Look for a new version of Fireplace at start and every six hours. Default true. */
+  autoUpdateCheck: boolean
+}
+
+/** A newer Fireplace found on the release page. */
+export interface AvailableUpdate {
+  version: string
+  /** The release notes as written in the release (plain text). */
+  notes: string
+  /** ISO time the release was published, when known. */
+  date: string | null
+}
+
+/** Payload of `update-changed` and the answer of the update commands. */
+export interface UpdateStatus {
+  currentVersion: string
+  checking: boolean
+  /** ISO time of the last finished check (successful or not). */
+  lastChecked: string | null
+  /** Why the last check or download failed, in a few words. Shown only in Settings. */
+  error: string | null
+  available: AvailableUpdate | null
+  /** `ready`: downloaded and its signature verified. */
+  download: 'none' | 'downloading' | 'ready'
+  downloaded: number
+  /** 0 when the size is not known. */
+  total: number
+  /** The user chose "Update when I'm done": it installs by itself once nothing is in the way. */
+  installWhenIdle: boolean
+  /** What installing now would cut short (a running game, a backup in flight…), or null. */
+  blockedBy: string | null
+  /** A local test endpoint is in use instead of GitHub. */
+  testEndpoint: boolean
 }
 
 export type SettingsPatch = Partial<Omit<Settings, 'gdriveAccountEmail'>>

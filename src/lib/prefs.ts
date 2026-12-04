@@ -11,12 +11,14 @@ export interface Prefs {
   filter: FilterKey
   welcomed: boolean
   railCollapsed: boolean
+  /** The update notice was dismissed for this version; Settings still offers it. */
+  updateDismissed: string | null
 }
 
 export const COVER_MIN = 124
 export const COVER_MAX = 280
 
-const DEFAULTS: Prefs = { layout: 'grid', coverSize: 168, sort: 'recent', sortReverse: false, filter: 'all', welcomed: false, railCollapsed: false }
+const DEFAULTS: Prefs = { layout: 'grid', coverSize: 168, sort: 'recent', sortReverse: false, filter: 'all', welcomed: false, railCollapsed: false, updateDismissed: null }
 const KEY = 'fireplace.prefs.v1'
 
 function read(): Prefs {
@@ -30,6 +32,7 @@ function read(): Prefs {
     if (!['recent', 'name', 'playtime', 'added', 'achievements'].includes(merged.sort)) merged.sort = DEFAULTS.sort
     if (!['all', 'favorites', 'running', 'unplayed', 'attention'].includes(merged.filter)) merged.filter = DEFAULTS.filter
     merged.sortReverse = Boolean(merged.sortReverse)
+    if (typeof merged.updateDismissed !== 'string') merged.updateDismissed = null
     return merged
   } catch {
     return DEFAULTS

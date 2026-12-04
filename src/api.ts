@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
   AchievementList, AchievementUnlocked, AppState, ArtKind, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch,
-  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch
+  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus
 } from './types'
 
 /** Every call into the Rust backend. The UI holds no logic of its own beyond presentation. */
@@ -74,7 +74,18 @@ export const api = {
   setDriveSecret: (secret: string) => invoke<DriveStatus>('set_drive_secret', { secret }),
   connectDrive: () => invoke<DriveStatus>('connect_drive'),
   cancelConnectDrive: () => invoke<void>('cancel_connect_drive'),
-  disconnectDrive: () => invoke<DriveStatus>('disconnect_drive')
+  disconnectDrive: () => invoke<DriveStatus>('disconnect_drive'),
+
+  getUpdateStatus: () => invoke<UpdateStatus>('get_update_status'),
+  onUpdateChanged: (handler: (status: UpdateStatus) => void) => listen<UpdateStatus>('update-changed', (e) => handler(e.payload)),
+  /** Look for a newer version now, and download it if there is one. Never installs. Failures are in `error`, not a rejection. */
+  checkForUpdates: () => invoke<UpdateStatus>('check_for_updates'),
+  /**
+   * Install the downloaded update; Fireplace closes and the new version starts. Rejects with the reason while a game
+   * runs or a backup, restore or upload is in flight, unless `whenIdle`: then it installs by itself once that is done.
+   */
+  installUpdate: (whenIdle: boolean) => invoke<UpdateStatus>('install_update', { whenIdle }),
+  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle')
 }
 
 /** Rust commands reject with a plain string. */
