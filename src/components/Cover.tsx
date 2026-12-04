@@ -375,14 +375,26 @@ export function Backdrop({ game, soft = false, style }: { game: Game; soft?: boo
  * The game's name as its heading. The name is always there as text; Steam's logo wordmark takes
  * its place once the image has actually loaded, so the heading is never empty.
  */
-export function GameTitle({ game, id, className = '' }: { game: Game; id?: string; className?: string }) {
+/** The game's name, or its logo once that has loaded. With `onOpen`, the title is also the link to the game's page. */
+export function GameTitle({ game, id, className = '', onOpen }: { game: Game; id?: string; className?: string; onOpen?: () => void }) {
   const logo = useSteamArt(game, 'logo')
   const [loaded, setLoaded] = useState<string | null>(null)
   const shown = logo.src !== null && loaded === logo.src
-  return (
-    <h1 id={id} className={`${className}${shown ? ' has-logo' : ''}`}>
+  const body = (
+    <>
       <span className="title-text">{game.name}</span>
       {logo.src && <img className={`title-logo${logo.late ? ' art-reveal' : ''}`} src={logo.src} alt="" draggable={false} onLoad={() => setLoaded(logo.src)} />}
+    </>
+  )
+  return (
+    <h1 id={id} className={`${className}${shown ? ' has-logo' : ''}`}>
+      {onOpen ? (
+        <button className="title-link" onClick={onOpen} title="Open the game’s page">
+          {body}
+        </button>
+      ) : (
+        body
+      )}
     </h1>
   )
 }

@@ -239,24 +239,32 @@ input,
 
 /* ---- controls ---------------------------------------------------------------------- */
 
+/* The button system. Five kinds, nothing else:
+   .btn-play     Play. Ember fill, one per view, only where a game can be started.
+   .btn-primary  The single main action of a view that has no Play (Saves page, a dialog's confirm).
+   .btn          Secondary: a flat, borderless fill. Words only, unless the icon carries meaning.
+   .btn-quiet    Tertiary: no fill until hovered (view menus, "show more").
+   .link         Navigation and small in-text actions: amber words, no box.
+   .icon-btn     Icon only, for universally understood actions; always with aria-label and title.
+   .btn-danger   Only inside confirmation dialogs; destructive actions elsewhere live in menus.
+   Heights: 32 (default), 28 (.btn-small, inside rows), 40 (.btn-large). One radius: --r2. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--s2);
-  min-height: 34px;
+  min-height: 32px;
   padding: 0 14px;
-  border: 1px solid var(--line-2);
+  border: 1px solid transparent;
   border-radius: var(--r2);
-  background: var(--ink-3);
+  background: rgb(255 240 225 / 0.075);
   color: var(--text);
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
-  transition: background-color 120ms, border-color 120ms, transform 120ms var(--ease-out), opacity 120ms;
+  transition: background-color 120ms, border-color 120ms, color 120ms, transform 120ms var(--ease-out), opacity 120ms;
 }
 .btn:hover:not(:disabled) {
-  background: var(--ink-4);
-  border-color: var(--line-3);
+  background: rgb(255 240 225 / 0.13);
 }
 .btn:active:not(:disabled) {
   transform: scale(0.97);
@@ -300,25 +308,40 @@ input,
 }
 .btn-quiet {
   background: transparent;
-  border-color: transparent;
   color: var(--text-2);
 }
 .btn-quiet:hover:not(:disabled) {
+  background: rgb(255 240 225 / 0.07);
   color: var(--text);
 }
-.btn-glass {
-  background: rgb(20 16 14 / 0.5);
-  border-color: rgb(255 240 225 / 0.2);
-  backdrop-filter: blur(14px) saturate(1.3);
-}
-.btn-glass:hover:not(:disabled) {
-  background: rgb(60 50 44 / 0.6);
-}
 .btn-large {
-  min-height: 44px;
-  padding: 0 20px;
+  min-height: 40px;
+  padding: 0 18px;
   font-size: 15px;
-  border-radius: 10px;
+}
+
+/* A text action: navigation ("Backups and restore"), or a small step inside a sentence ("Check again"). */
+.link {
+  display: inline;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--amber);
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: color 120ms, text-decoration-color 120ms;
+}
+.link:hover:not(:disabled) {
+  color: var(--glow);
+  text-decoration-color: currentColor;
+}
+.link:disabled {
+  color: var(--text-3);
+  cursor: default;
 }
 .btn-small {
   min-height: 28px;
@@ -358,6 +381,21 @@ input,
   width: 26px;
   height: 26px;
   border-radius: 6px;
+}
+/* Beside Play: the same height as nothing else on the page, so it reads as Play's companion, not its rival. */
+.icon-btn-large {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r3);
+  color: var(--text);
+}
+.fav-toggle[aria-pressed='true'],
+.fav-toggle[aria-pressed='true']:hover:not(:disabled) {
+  color: var(--amber);
+}
+.icon-btn[aria-expanded='true'] {
+  background: var(--ink-4);
+  color: var(--text);
 }
 
 /* Play: the one ember-filled control in the app. */
@@ -689,9 +727,20 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* All is well: say so in a line of text with a dot, not a badge. */
 .chip-ok {
-  background: rgb(143 206 138 / 0.14);
-  color: var(--ok);
+  gap: 7px;
+  padding-inline: 0;
+  background: none;
+  color: var(--text-2);
+  font-weight: 550;
+}
+.chip-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ok);
 }
 .chip-warn {
   background: rgb(242 191 94 / 0.14);
@@ -821,6 +870,15 @@ kbd {
   height: 1px;
   margin: 5px 8px;
   background: var(--line-2);
+}
+.menu-head {
+  padding: 8px 10px 4px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.menu-rule + .menu-head {
+  padding-top: 4px;
 }
 .menu-floating {
   position: fixed;
@@ -1273,12 +1331,15 @@ kbd {
 .sidebar-foot {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 8px;
+  gap: 4px;
+  padding: 6px 8px;
   border-top: 1px solid var(--line);
 }
 .sidebar-foot .menu-wrap {
   display: flex;
+}
+.sidebar-foot .add-btn {
+  flex: 1;
 }
 .dest {
   display: flex;
@@ -1678,7 +1739,7 @@ kbd {
   overflow: visible;
   padding: 0;
 }
-.has-logo > .title-text {
+.has-logo .title-text {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1686,11 +1747,11 @@ kbd {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.has-logo > .title-logo {
+.has-logo .title-logo {
   display: block;
   animation: fade 200ms ease-out both;
 }
-.has-logo > .title-logo.art-reveal {
+.has-logo .title-logo.art-reveal {
   animation: develop 900ms var(--ease-out) both;
 }
 .feature-meta {
@@ -1702,10 +1763,35 @@ kbd {
   font-weight: 500;
   text-shadow: 0 1px 8px rgb(0 0 0 / 0.7);
 }
-.feature-meta .chip {
-  backdrop-filter: blur(10px);
-  background-color: rgb(20 16 14 / 0.55);
+.feature-meta .chip:not(.chip-ok) {
+  background-color: rgb(20 16 14 / 0.75);
   text-shadow: none;
+}
+.feature-meta .chip-ok {
+  color: inherit;
+  font-weight: inherit;
+  font-size: inherit;
+}
+/* A title that opens the game's page: it brightens under the pointer, nothing more. */
+.title-link {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-shadow: inherit;
+  transition: color 160ms, filter 160ms;
+}
+.title-link:hover {
+  color: var(--glow);
+}
+.title-link:hover .title-logo {
+  filter: drop-shadow(0 4px 22px rgb(0 0 0 / 0.6)) brightness(1.12);
 }
 .feature-actions {
   display: flex;
@@ -1894,34 +1980,33 @@ kbd {
   padding: 2px;
   margin: -2px;
 }
+/* Filters are words in a row; the chosen one sits on a soft tile. */
 .filter {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--line-2);
-  border-radius: 15px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r2);
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: var(--fs-sm);
   font-weight: 600;
   white-space: nowrap;
-  transition: background-color 120ms, color 120ms, border-color 120ms;
+  transition: background-color 120ms, color 120ms;
 }
 .filter:hover {
-  background: var(--ink-3);
   color: var(--text);
 }
 .filter.is-on {
-  background: var(--text);
-  border-color: var(--text);
-  color: #1b1512;
+  background: var(--ink-4);
+  color: var(--text);
 }
 .filter-count {
+  color: var(--warn);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.75;
 }
 .toolbar-end {
   display: flex;
@@ -1929,24 +2014,17 @@ kbd {
   flex: none;
   gap: var(--s2);
 }
-.size {
-  display: flex;
-  align-items: center;
-  padding: 0 4px;
-}
 .segmented {
   display: flex;
-  padding: 2px;
-  border: 1px solid var(--line-2);
-  border-radius: 9px;
+  gap: 2px;
 }
 .segmented button {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 26px;
+  width: 32px;
+  height: 30px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r2);
   background: transparent;
   color: var(--text-3);
 }
@@ -1954,7 +2032,7 @@ kbd {
   color: var(--text);
 }
 .segmented button[aria-pressed='true'] {
-  background: var(--ink-5);
+  background: var(--ink-4);
   color: var(--text);
 }
 
@@ -2335,15 +2413,16 @@ kbd {
   height: 32px;
   padding: 0 12px 0 6px;
   border: 0;
-  border-radius: 16px;
-  background: rgb(20 16 14 / 0.5);
-  color: var(--text);
+  border-radius: var(--r2);
+  background: transparent;
+  color: var(--text-2);
   font-weight: 600;
-  backdrop-filter: blur(12px);
-  transition: background-color 120ms;
+  text-shadow: 0 1px 8px rgb(0 0 0 / 0.8);
+  transition: background-color 120ms, color 120ms;
 }
 .crumb:hover {
-  background: rgb(60 50 44 / 0.7);
+  background: rgb(14 13 13 / 0.55);
+  color: var(--text);
 }
 .game-hero-body {
   position: relative;
@@ -2402,13 +2481,24 @@ kbd {
   align-items: center;
   gap: var(--s3) var(--s4);
 }
-.btn-glass.is-fav {
-  color: var(--amber);
-}
 .game-links {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s2);
+  align-items: center;
+  gap: var(--s1);
+}
+.game-links .btn {
+  margin-right: var(--s2);
+}
+/* Over artwork, the icon buttons stand on a dark disc only when touched, never as glass at rest. */
+.game-hero .icon-btn-large,
+.feature .icon-btn-large {
+  filter: drop-shadow(0 1px 6px rgb(0 0 0 / 0.7));
+}
+.game-hero .icon-btn-large:hover:not(:disabled),
+.game-hero .icon-btn-large[aria-expanded='true'] {
+  background: rgb(14 13 13 / 0.6);
+  filter: none;
 }
 
 .statband {
@@ -2431,6 +2521,19 @@ kbd {
   padding: 11px 18px;
   min-width: 0;
   box-shadow: -1px 0 0 var(--line);
+}
+.sort-icon {
+  display: none;
+}
+.statband .chip-ok {
+  gap: 9px;
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.statband .chip-ok .chip-dot {
+  width: 8px;
+  height: 8px;
 }
 .statband dt {
   color: var(--text-3);
@@ -2627,6 +2730,54 @@ kbd {
 }
 .path-list-plain > li {
   background: var(--ink-3);
+}
+.path-list > li.folder-row {
+  align-items: center;
+  padding: 4px;
+}
+/* The path itself opens the folder in Explorer. */
+.folder-open {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+.folder-open > .icon {
+  margin-top: 1px;
+  color: var(--text-3);
+  transition: color 120ms;
+}
+.folder-open:hover > .icon {
+  color: var(--amber);
+}
+.folder-open:hover > .path {
+  text-decoration: underline;
+  text-decoration-color: var(--line-3);
+  text-underline-offset: 3px;
+}
+
+/* Row actions that only matter for the row in hand: shown on hover, and to the keyboard on focus.
+   They stay in the tab order the whole time. */
+@media (hover: hover) {
+  li:not(:hover):not(:focus-within) > .row-reveal,
+  li:not(:hover):not(:focus-within) .row-more,
+  .lrow:not(:hover):not(:focus-within) .lrow-play:not(.lrow-stop),
+  .save-row:not(:hover):not(:focus-within) .save-row-action.is-quiet {
+    opacity: 0;
+  }
+}
+.row-reveal,
+.row-more,
+.lrow-play,
+.save-row-action {
+  transition: opacity 120ms;
 }
 .suggestions {
   display: flex;
@@ -2843,8 +2994,13 @@ kbd {
   flex: none;
   min-width: 104px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: var(--s3);
+}
+.dest-card-change {
+  align-self: flex-start;
+  margin-top: 6px;
 }
 
 /* ---- settings ------------------------------------------------------------------------ */
@@ -3640,6 +3796,10 @@ kbd {
   .feature-cover {
     display: none;
   }
+  /* Without room for the sort's name, its icon says what the menu is. */
+  .sort-icon {
+    display: inline-grid;
+  }
   .game-hero-body {
     gap: var(--s4);
   }
@@ -3887,14 +4047,6 @@ kbd {
 }
 .tab:focus-visible {
   outline-offset: -2px;
-}
-.tab-count {
-  padding: 1px 7px;
-  border-radius: 9px;
-  background: var(--ink-4);
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
 }
 .tab-dot {
   width: 7px;
@@ -4317,33 +4469,6 @@ kbd {
 }
 
 /* library surfaces */
-.card-ach {
-  position: absolute;
-  right: 8px;
-  top: calc(100cqi * 1.5 - 32px);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px 0 6px;
-  border-radius: 12px;
-  background: rgb(20 12 8 / 0.8);
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  backdrop-filter: blur(8px);
-  pointer-events: none;
-  transition: opacity 140ms;
-}
-.card-ach.is-complete {
-  color: var(--amber);
-}
-/* It gives way to the Play button, which appears in the same corner. */
-.card:hover .card-ach,
-.card:focus-within .card-ach {
-  opacity: 0;
-}
 .lrow-ach {
   display: flex;
   flex-direction: column;
@@ -4368,11 +4493,6 @@ kbd {
   height: 100%;
   border-radius: 2px;
   background: var(--amber);
-}
-.feature-ach {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 /* ---- activity -------------------------------------------------------------------------- */

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, errorText } from '../api'
 import { formatSession } from '../format'
 import type { AppState, Game, SaveSuggestion } from '../types'
+import type { GameTab } from './GameDetail'
 import { ArtworkDialog, ConfirmDialog, EditGameDialog, ProtectSavesDialog } from './dialogs'
 import { FloatingMenu, useToast, type MenuItem } from './ui'
 
@@ -11,8 +12,8 @@ import { FloatingMenu, useToast, type MenuItem } from './ui'
  * and the dialogs those actions need are rendered here once.
  */
 export interface GameActions {
-  /** `fromCover`: opened by pressing a cover in the grid, so that cover may grow into the page. */
-  open: (id: string, fromCover?: boolean) => void
+  /** `fromCover`: opened by pressing a cover in the grid, so that cover may grow into the page. `tab`: start on that tab. */
+  open: (id: string, fromCover?: boolean, tab?: GameTab) => void
   play: (id: string) => void
   /** Asks first. */
   stop: (game: Game) => void
@@ -49,7 +50,7 @@ export interface ProtectItem {
 
 type Dialog = { kind: 'edit' | 'artwork' | 'remove' | 'stop'; id: string } | { kind: 'protect'; items: ProtectItem[]; added: number }
 
-export function GameActionsProvider({ state, onOpen, initialDialog, children }: { state: AppState; onOpen: (id: string, fromCover?: boolean) => void; initialDialog?: Dialog; children: ReactNode }) {
+export function GameActionsProvider({ state, onOpen, initialDialog, children }: { state: AppState; onOpen: (id: string, fromCover?: boolean, tab?: GameTab) => void; initialDialog?: Dialog; children: ReactNode }) {
   const notify = useToast()
   const [launching, setLaunching] = useState<string[]>([])
   const [dialog, setDialog] = useState<Dialog | null>(initialDialog ?? null)
@@ -71,7 +72,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
       }
     }
     return {
-      open: (id, fromCover) => live.current.onOpen(id, fromCover),
+      open: (id, fromCover, tab) => live.current.onOpen(id, fromCover, tab),
       play: (id) => {
         if (live.current.launching.includes(id)) return
         setLaunching((l) => [...l, id])
@@ -135,7 +136,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
       { key: 'fav', label: game.favorite ? 'Remove from favourites' : 'Add to favourites', icon: 'star', onSelect: () => actions.toggleFavorite(game) },
       { key: 'art', label: 'Artwork…', icon: 'image', onSelect: () => actions.artwork(game) },
       { key: 'edit', label: 'Edit…', icon: 'pencil', onSelect: () => actions.edit(game) },
-      { key: 'folder', label: 'Open folder', icon: 'folder', onSelect: () => actions.openFolder(game) },
+      { key: 'folder', label: 'Open game folder', icon: 'folder', onSelect: () => actions.openFolder(game) },
       { key: '---2', label: '', onSelect: noop },
       {
         key: 'remove',

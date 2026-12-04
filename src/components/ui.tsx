@@ -69,13 +69,14 @@ export function Ember() {
   return <span className="ember" aria-hidden="true" />
 }
 
-const TONE_ICON: Partial<Record<Tone, IconName>> = { ok: 'check', warn: 'alert', error: 'alert' }
+const TONE_ICON: Partial<Record<Tone, IconName>> = { warn: 'alert', error: 'alert' }
 
 export function Chip({ tone = 'quiet', children, title, icon }: { tone?: Tone; children: ReactNode; title?: string; icon?: IconName | false }) {
   const glyph = icon === false ? undefined : (icon ?? TONE_ICON[tone])
   return (
     <span className={`chip chip-${tone}`} title={title}>
-      {tone === 'info' && icon !== false ? <Spinner size={11} /> : glyph ? <Icon name={glyph} size={12} /> : null}
+      {/* A healthy state is a quiet dot and words, not a badge; only what needs attention gets a pill and a glyph. */}
+      {tone === 'info' && icon !== false ? <Spinner size={11} /> : tone === 'ok' ? <span className="chip-dot" aria-hidden="true" /> : glyph ? <Icon name={glyph} size={13} /> : null}
       <span className="chip-text">{children}</span>
     </span>
   )
@@ -356,6 +357,8 @@ export function Menu(props: {
   place?: 'below-start' | 'below-end' | 'above-start' | 'above-end'
   disabled?: boolean
   radio?: boolean
+  /** Some items are choices: keep a check column on every item so the labels line up. */
+  checks?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
@@ -421,25 +424,37 @@ export function Menu(props: {
       </button>
       {open && (
         <div ref={list} className={`menu menu-${props.place ?? 'below-start'}`} role="menu">
-          {props.items.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role={props.radio ? 'menuitemradio' : 'menuitem'}
-              aria-checked={props.radio ? Boolean(item.checked) : undefined}
-              className={`menu-item${item.danger ? ' is-danger' : ''}`}
-              disabled={item.disabled}
-              title={item.disabled ? item.hint : undefined}
-              onClick={() => {
-                close(true)
-                item.onSelect()
-              }}
-            >
-              {props.radio ? <span className="menu-check">{item.checked && <Icon name="check" size={14} />}</span> : item.icon ? <Icon name={item.icon} /> : null}
-              <span className="menu-label">{item.label}</span>
-              {item.hint && !props.radio && <span className="menu-hint">{item.hint}</span>}
-            </button>
-          ))}
+          {props.items.map((item) => {
+            // A key starting "---" is a rule; "###" is a group heading. Items with `checked` set are choices.
+            if (item.key.startsWith('---')) return <div key={item.key} className="menu-rule" role="separator" />
+            if (item.key.startsWith('###')) {
+              return (
+                <div key={item.key} className="menu-head" role="presentation">
+                  {item.label}
+                </div>
+              )
+            }
+            const choice = props.radio || item.checked !== undefined
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role={choice ? 'menuitemradio' : 'menuitem'}
+                aria-checked={choice ? Boolean(item.checked) : undefined}
+                className={`menu-item${item.danger ? ' is-danger' : ''}`}
+                disabled={item.disabled}
+                title={item.disabled ? item.hint : undefined}
+                onClick={() => {
+                  close(true)
+                  item.onSelect()
+                }}
+              >
+                {(choice || props.checks) && <span className="menu-check">{item.checked && <Icon name="check" size={14} />}</span>}
+                <span className="menu-label">{item.label}</span>
+                {item.hint && !props.radio && <span className="menu-hint">{item.hint}</span>}
+              </button>
+            )
+          })}
         </div>
       )}
     </div>
@@ -529,7 +544,6 @@ export function FloatingMenu(props: { x: number; y: number; label: string; items
               item.onSelect()
             }}
           >
-            {item.icon ? <Icon name={item.icon} /> : <span className="menu-check" />}
             <span className="menu-label">{item.label}</span>
             {item.hint && !item.disabled && <span className="menu-hint">{item.hint}</span>}
           </button>

@@ -250,7 +250,7 @@ export function DriveConnect({ state }: { state: AppState }) {
                 disabled={locked}
               />
               {drive.hasClientSecret && (
-                <button className="btn" onClick={clearSecret} disabled={locked || clearing}>
+                <button className="btn btn-quiet" onClick={clearSecret} disabled={locked || clearing}>
                   {clearing && <Spinner />}
                   Forget secret
                 </button>
@@ -279,18 +279,18 @@ export function DriveConnect({ state }: { state: AppState }) {
                 </span>
                 {drive.needsReconnect && (
                   <button className="btn btn-primary" onClick={connect} disabled={!canConnect}>
-                    {starting ? <Spinner /> : <Icon name="cloud" />}
+                    {starting && <Spinner />}
                     Reconnect
                   </button>
                 )}
-                <button className="btn" onClick={() => setDisconnecting(true)} disabled={locked}>
+                <button className="btn btn-quiet" onClick={() => setDisconnecting(true)} disabled={locked}>
                   Disconnect
                 </button>
               </div>
             ) : (
               <div className="signin">
                 <button className="btn btn-primary" onClick={connect} disabled={!canConnect}>
-                  {starting ? <Spinner /> : <Icon name="cloud" />}
+                  {starting && <Spinner />}
                   {starting ? 'Checking…' : 'Connect Google Drive'}
                 </button>
                 <span className="field-hint">
@@ -649,7 +649,7 @@ export function SettingsPage({ state }: { state: AppState }) {
           {autoArtwork && withoutArt > 0 && (
             <div className="row">
               <button className="btn" onClick={matchAll} disabled={matching}>
-                {matching ? <Spinner /> : <Icon name="image" />}
+                {matching && <Spinner />}
                 Look up the {withoutArt} {withoutArt === 1 ? 'game' : 'games'} without artwork
               </button>
             </div>
@@ -686,7 +686,7 @@ export function SettingsPage({ state }: { state: AppState }) {
               </p>
             </div>
             <button className="btn" onClick={retryUploads} disabled={retrying || !destinationUsable(state)} title={!destinationUsable(state) ? 'The destination has to be ready first' : undefined}>
-              {retrying ? <Spinner /> : <Icon name="refresh" />} {retrying ? 'Uploading…' : 'Retry now'}
+              {retrying && <Spinner />} {retrying ? 'Uploading…' : 'Retry now'}
             </button>
           </header>
         </section>

@@ -15,7 +15,7 @@ import { TitleBar } from './components/TitleBar'
 import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
 import { saveHealth, shareUnchanged, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { recordUnlock } from './lib/achievementStore'
-import { usePrefs } from './lib/prefs'
+import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
 import { recordProgress, retainProgress } from './lib/progress'
 import type { AppState, Game } from './types'
 
@@ -129,9 +129,9 @@ function Shell() {
     show(previous ?? { kind: 'library' })
   }, [show])
   const openGame = useCallback(
-    (id: string, fromCover?: boolean) => {
+    (id: string, fromCover?: boolean, tab?: GameTab) => {
       // An ordinary open starts on the Overview, whatever tab was last asked for.
-      setTabRequest(undefined)
+      setTabRequest(tab ? { tab, n: Date.now() } : undefined)
       go({ kind: 'game', id }, fromCover)
     },
     [go]
@@ -204,6 +204,12 @@ function Shell() {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
         e.preventDefault()
         back()
+        return
+      }
+      // Ctrl+B shows or hides the game list, as the title-bar button does.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        if (!window.matchMedia('(max-width: 900px)').matches) writePrefs({ railCollapsed: !getPrefs().railCollapsed })
         return
       }
       const t = e.target as HTMLElement | null

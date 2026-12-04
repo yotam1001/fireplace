@@ -96,7 +96,8 @@ export function TitleBar({ search, rail }: Props) {
             disabled={rail.locked}
             aria-label={rail.collapsed ? 'Show the game list' : 'Hide the game list'}
             aria-pressed={!rail.collapsed}
-            title={rail.locked ? 'Widen the window to show the game list' : rail.collapsed ? 'Show the game list' : 'Hide the game list'}
+            aria-keyshortcuts="Control+B"
+            title={rail.locked ? 'Widen the window to show the game list' : rail.collapsed ? 'Show the game list (Ctrl+B)' : 'Hide the game list (Ctrl+B)'}
           >
             <Icon name="panel" />
           </button>

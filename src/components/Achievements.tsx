@@ -179,7 +179,7 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
           <p>Achievement names, icons and the list itself come from the game’s Steam page. Match the game in the Artwork dialog and its achievements appear here. {list.error && list.error !== 'no Steam match' ? list.error : ''}</p>
           <div className="row row-center">
             <button className="btn" onClick={() => actions.artwork(game)}>
-              <Icon name="search" /> Find this game on Steam
+              Find this game on Steam
             </button>
           </div>
         </div>
@@ -190,15 +190,15 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
   if (items.length === 0) {
     return (
       <section className="panel ach-panel" aria-labelledby="ach-head">
-        {head(
-          plainTitle,
-          <button className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Check again" title="Check again">
-            {refreshing ? <Spinner /> : <Icon name="refresh" />}
-          </button>
-        )}
+        {head(plainTitle)}
         <div className="quiet-empty">
           <strong>No achievements to show</strong>
-          <p>{list.error ?? 'Steam lists no achievements for this game.'}</p>
+          <p>
+            {list.error ?? 'Steam lists no achievements for this game.'}{' '}
+            <button className="link" onClick={refresh} disabled={refreshing}>
+              {refreshing ? 'Checking…' : 'Check again'}
+            </button>
+          </p>
         </div>
       </section>
     )
@@ -226,15 +226,22 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
                 </span>
               )}
             </p>
+            {/* Re-reading is a rare, small step, so it is a word at the end of the line that says where the list came from. */}
             <p className="ach-source muted small">
               {list.source ? `Read from ${list.source}` : 'No achievement file found on this PC'}
-              {game.achievements?.updatedAt ? `, checked ${formatRelative(game.achievements.updatedAt).toLowerCase()}` : ''}
+              {game.achievements?.updatedAt ? `, checked ${formatRelative(game.achievements.updatedAt).toLowerCase()}` : ''}.{' '}
+              {refreshing || loading ? (
+                <span className="ach-checking">
+                  <Spinner size={11} /> Checking…
+                </span>
+              ) : (
+                <button className="link" onClick={refresh} aria-label="Read the achievement files again">
+                  Check again
+                </button>
+              )}
             </p>
           </div>
-        </>,
-        <button className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Read the achievement files again" title="Read again">
-          {refreshing || loading ? <Spinner /> : <Icon name="refresh" />}
-        </button>
+        </>
       )}
 
       {list.source === null && (
@@ -271,18 +278,18 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
       )}
 
       <div className="ach-controls">
+        {/* The counts are in the heading above, so the filter is three words. */}
         <div className="filters" role="group" aria-label="Show">
           {(['all', 'unlocked', 'locked'] as const).map((f) => (
             <button key={f} className={`filter${filter === f ? ' is-on' : ''}`} aria-pressed={filter === f} onClick={() => setFilter(f)}>
               {f === 'all' ? 'All' : f === 'unlocked' ? 'Unlocked' : 'Locked'}
-              <span className="filter-count">{f === 'all' ? counts.total : f === 'unlocked' ? counts.unlocked : counts.total - counts.unlocked}</span>
             </button>
           ))}
         </div>
         <div className="toolbar-end">
           {hiddenLocked > 0 && filter !== 'unlocked' && (
             <button className="btn btn-quiet" onClick={() => setRevealed((r) => !r)} aria-pressed={revealed}>
-              <Icon name="eye" /> {revealed ? 'Hide' : 'Reveal'} {hiddenLocked} hidden
+              {revealed ? 'Hide' : 'Reveal'} {hiddenLocked} hidden
             </button>
           )}
           <Menu
@@ -292,7 +299,10 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
             ariaLabel={`Sort: ${ACHIEVEMENT_SORT_LABEL[sort]}`}
             label={
               <>
-                <Icon name="sort" /> <span className="sort-label">{ACHIEVEMENT_SORT_LABEL[sort]}</span> <Icon name="chevron" size={13} />
+                <span className="sort-icon">
+                    <Icon name="sort" />
+                  </span>
+                  <span className="sort-label">{ACHIEVEMENT_SORT_LABEL[sort]}</span> <Icon name="chevron" size={13} />
               </>
             }
             items={(['recent', 'rarest', 'name'] as const).map((s) => ({ key: s, label: ACHIEVEMENT_SORT_LABEL[s], checked: sort === s, onSelect: () => setSort(s) }))}
@@ -313,7 +323,7 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
         </ul>
       )}
       {rest > 0 && (
-        <button className="btn show-all" onClick={() => setShown((n) => n + PAGE)}>
+        <button className="btn btn-quiet show-all" onClick={() => setShown((n) => n + PAGE)}>
           Show {Math.min(PAGE, rest)} more <span className="muted">({rest} left)</span>
         </button>
       )}
@@ -323,7 +333,7 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
 
 // ---- the Overview card -----------------------------------------------------------------
 
-export function AchievementsCard({ game, state, onMore }: { game: Game; state: AppState; onMore: () => void }) {
+export function AchievementsCard({ game, state }: { game: Game; state: AppState }) {
   const enabled = state.settings.achievements !== false
   const summary = game.achievements
   // The full list is only fetched here when there is something unlocked to show from it.
@@ -336,9 +346,6 @@ export function AchievementsCard({ game, state, onMore }: { game: Game; state: A
         <div className="panel-titles">
           <h2 id="ach-card-head">Achievements</h2>
         </div>
-        <button className="btn btn-small" onClick={onMore}>
-          {summary ? 'See all' : 'Details'}
-        </button>
       </header>
       {!enabled ? (
         <p className="muted">Turned off in Settings.</p>

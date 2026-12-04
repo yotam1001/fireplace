@@ -46,10 +46,10 @@ export function Onboarding({ state, onAddExe, onScan, onFinish }: Props) {
             <p className="muted">Point Fireplace at the folder your games live in and it proposes one game per subfolder.</p>
             <div className="row">
               <button className={`btn btn-large${count > 0 ? '' : ' btn-primary'}`} onClick={onScan} disabled={picking}>
-                <Icon name="folder" /> Scan a folder of games
+                Scan a folder of games
               </button>
               <button className="btn btn-large" onClick={onAddExe} disabled={picking}>
-                <Icon name="plus" /> Choose a game’s .exe
+                Choose a game’s .exe
               </button>
             </div>
           </div>

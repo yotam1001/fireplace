@@ -117,8 +117,9 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
           <h1>Saves</h1>
           <p className="lede">{summary}</p>
         </div>
-        <button className="btn btn-primary" onClick={backupAll} disabled={sweep !== null || eligible.length === 0} title={eligible.length === 0 ? 'No game is ready to back up' : !destReady ? 'Backups are kept on this PC until the destination is ready' : undefined}>
-          {sweep ? <Spinner /> : <Icon name="upload" />}
+        {/* The page's one filled button. While the destination is not set up, connecting it is the main step instead. */}
+        <button className={`btn${destReady ? ' btn-primary' : ''}`} onClick={backupAll} disabled={sweep !== null || eligible.length === 0} title={eligible.length === 0 ? 'No game is ready to back up' : !destReady ? 'Backups are kept on this PC until the destination is ready' : undefined}>
+          {sweep && <Spinner />}
           {sweep ? `Backing up ${sweep.done + 1} of ${sweep.total}…` : 'Back up everything now'}
         </button>
       </header>
@@ -178,9 +179,15 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
           </dl>
           {usesDrive && drive.needsReconnect && drive.problem && <p className="dest-problem">{drive.problem}</p>}
         </div>
-        <button className={`btn${destReady ? '' : ' btn-primary'}`} onClick={onOpenSettings}>
-          {destReady ? 'Change' : usesDrive ? (drive.needsReconnect ? 'Reconnect' : 'Connect Drive') : 'Choose a folder'}
-        </button>
+        {destReady ? (
+          <button className="link dest-card-change" onClick={onOpenSettings}>
+            Change in Settings
+          </button>
+        ) : (
+          <button className="btn btn-primary" onClick={onOpenSettings}>
+            {usesDrive ? (drive.needsReconnect ? 'Reconnect' : 'Connect Drive') : 'Choose a folder'}
+          </button>
+        )}
       </section>
 
       {state.queueWarning && (
@@ -195,7 +202,7 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
           title={`${state.pendingUploads} backup${state.pendingUploads === 1 ? ' is' : 's are'} waiting to upload${state.queueBytes > 0 ? ` (${formatBytes(state.queueBytes)})` : ''}`}
           action={
             <button className="btn" onClick={retryUploads} disabled={retrying || !destReady} title={!destReady ? 'The destination has to be ready first' : undefined}>
-              {retrying ? <Spinner /> : <Icon name="refresh" />}
+              {retrying && <Spinner />}
               {retrying ? 'Uploading…' : 'Retry now'}
             </button>
           }
@@ -244,7 +251,8 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
                     <Chip tone={working ? 'info' : health.tone} title={health.detail}>
                       {working ? 'Backing up' : health.kind === 'ok' && game.lastBackup ? formatRelative(game.lastBackup.at) : health.label}
                     </Chip>
-                    <div className="save-row-action">
+                    {/* A game that needs attention keeps its fix in sight; a backed-up game's "Back up now" waits for hover or focus. */}
+                    <div className={`save-row-action${group === 'protected' && !working ? ' is-quiet' : ''}`}>
                       {health.kind === 'queued' && destReady ? (
                         <button className="btn btn-small" onClick={retryUploads} disabled={retrying}>
                           Retry upload
@@ -339,12 +347,12 @@ function UnsetRow({ game, running }: { game: Game; running: boolean }) {
               {saving && <Spinner size={11} />}
               Use this folder
             </button>
-            <button className="btn btn-small btn-quiet" onClick={() => actions.open(game.id)}>
-              Other…
+            <button className="link" onClick={() => actions.open(game.id, false, 'saves')} aria-label={`Choose another save folder for ${game.name}`}>
+              Choose another
             </button>
           </>
         ) : (
-          <button className="btn btn-small" onClick={() => actions.open(game.id)}>
+          <button className="btn btn-small" onClick={() => actions.open(game.id, false, 'saves')}>
             Set up
           </button>
         )}

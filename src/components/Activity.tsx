@@ -299,7 +299,7 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
           </tbody>
         </table>
         {sessions.length > shown && (
-          <button className="btn show-all" onClick={() => setShown((n) => n + 40)}>
+          <button className="btn btn-quiet show-all" onClick={() => setShown((n) => n + 40)}>
             Show older sessions <span className="muted">({sessions.length - shown} left)</span>
           </button>
         )}
@@ -310,7 +310,7 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
 
 // ---- the Overview card -----------------------------------------------------------------
 
-export function ActivityCard({ game, running, onMore }: { game: Game; running: boolean; onMore: () => void }) {
+export function ActivityCard({ game, running }: { game: Game; running: boolean }) {
   const { sessions } = useSessions(game, running)
   const now = useMemo(() => new Date(), [sessions]) // eslint-disable-line react-hooks/exhaustive-deps
   const days = useMemo(() => dailyTotals(sessions ?? [], 14, now), [sessions, now])
@@ -322,9 +322,6 @@ export function ActivityCard({ game, running, onMore }: { game: Game; running: b
         <div className="panel-titles">
           <h2 id="act-card-head">Activity</h2>
         </div>
-        <button className="btn btn-small" onClick={onMore}>
-          See all
-        </button>
       </header>
       {!sessions ? (
         <span className="skeleton" style={{ height: 64 }} />

@@ -102,7 +102,8 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
   return (
     <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`}>
       <nav className="nav" aria-label="Sections">
-        {nav({ kind: 'library' }, 'grid', 'Library', <span className="count">{games.length}</span>)}
+        {/* Only a number that asks for something is shown: the library's size is in the search box already. */}
+        {nav({ kind: 'library' }, 'grid', 'Library')}
         {nav(
           { kind: 'saves' },
           'shield',
@@ -138,23 +139,26 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
         )}
       </nav>
 
+      {/* Adding a game is a quiet row, like the rest of the sidebar. The backup destination is only
+          mentioned here when it needs something; when all is well the Saves page says so. */}
       <div className="sidebar-foot">
         <Menu
-          className="btn btn-block add-btn"
+          className="nav-item add-btn"
           place="above-start"
           ariaLabel="Add a game"
           title={collapsed ? 'Add a game' : undefined}
           disabled={picking}
           label={
             <>
-              <Icon name="plus" /> <span className="nav-label">Add a game</span>
+              <Icon name="plus" size={18} /> <span className="nav-label">Add a game</span>
             </>
           }
           items={[
-            { key: 'exe', label: 'Choose a game’s .exe…', icon: 'plus', onSelect: onAddExe },
-            { key: 'scan', label: 'Scan a folder of games…', icon: 'folder', onSelect: onScan }
+            { key: 'exe', label: 'Choose a game’s .exe…', onSelect: onAddExe },
+            { key: 'scan', label: 'Scan a folder of games…', onSelect: onScan }
           ]}
         />
+        {driveLine.tone !== 'ok' && (
         <button className={`dest dest-${driveLine.tone}`} onClick={() => onNavigate({ kind: usesDrive && (!drive.connected || drive.needsReconnect) ? 'settings' : 'saves' })} title={`${driveLine.title}. ${driveLine.sub}`}>
           <span className="dest-icon">
             <Icon name={driveLine.icon} size={16} />
@@ -164,6 +168,7 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
             <span className="dest-sub">{driveLine.sub}</span>
           </span>
         </button>
+        )}
       </div>
     </aside>
   )

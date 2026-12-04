@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { formatPlaytime, formatRelative, formatSession, relativeInSentence } from '../format'
 import { FILTER_LABEL, SORT_LABEL, filterGames, saveHealth, sortGames, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
-import { COVER_MAX, COVER_MIN, usePrefs } from '../lib/prefs'
+import { usePrefs } from '../lib/prefs'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
 import type { AppState, Game } from '../types'
 import { Backdrop, Cover, GameTitle, Thumb, WideArt, usePoster, useTint } from './Cover'
@@ -26,6 +26,13 @@ interface Props {
 
 const FILTERS: FilterKey[] = ['all', 'favorites', 'running', 'unplayed', 'attention']
 const SORTS: SortKey[] = ['recent', 'name', 'playtime', 'added', 'achievements']
+/** Three steps instead of a slider: nobody needs a cover 4px wider. */
+const COVER_SIZES: [string, number][] = [
+  ['Small', 136],
+  ['Medium', 168],
+  ['Large', 224]
+]
+const coverSizeName = (size: number) => (size < 152 ? 'Small' : size < 196 ? 'Medium' : 'Large')
 
 const EMPTY_FILTER: Record<Exclude<FilterKey, 'all'>, { title: string; body: string }> = {
   favorites: { title: 'No favourites yet', body: 'Star a game on its cover or its page and it is pinned here and at the top of the sidebar.' },
@@ -86,10 +93,10 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
           <p>Add the games you keep outside a launcher. Fireplace starts them, counts the hours and keeps their saves backed up.</p>
           <div className="row row-center">
             <button className="btn btn-primary btn-large" onClick={onScan} disabled={picking}>
-              <Icon name="folder" /> Scan a folder of games
+              Scan a folder of games
             </button>
             <button className="btn btn-large" onClick={onAddExe} disabled={picking}>
-              <Icon name="plus" /> Choose a game’s .exe
+              Choose a game’s .exe
             </button>
           </div>
         </div>
@@ -111,34 +118,43 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
           <span className="section-count">{shown.length}</span>
         </h2>
         <div className="toolbar">
+          {/* Words, not pills. Only "Needs backup" carries a number, because that number is a to-do list.
+              "Running" appears only while something runs (or it is the current choice). */}
           <div className="filters" role="group" aria-label="Show">
-            {FILTERS.map((f) => (
+            {FILTERS.filter((f) => f !== 'running' || counts.running > 0 || prefs.filter === 'running').map((f) => (
               <button key={f} className={`filter${prefs.filter === f ? ' is-on' : ''}`} aria-pressed={prefs.filter === f} onClick={() => setPrefs({ filter: f })}>
-                {f === 'favorites' && <Icon name="star" size={13} fill={prefs.filter === f} />}
                 {FILTER_LABEL[f]}
-                {f !== 'all' && <span className="filter-count">{counts[f]}</span>}
+                {f === 'attention' && counts.attention > 0 && <span className="filter-count">{counts.attention}</span>}
               </button>
             ))}
           </div>
           <div className="toolbar-end">
+            {/* Sorting and cover size are set once and left: one menu holds both. */}
             <Menu
-              radio
               className="btn btn-quiet"
               place="below-end"
-              ariaLabel={`Sort: ${SORT_LABEL[prefs.sort]}${prefs.sortReverse ? ', reversed' : ''}`}
+              ariaLabel={`View options. Sorted by ${SORT_LABEL[prefs.sort].toLowerCase()}${prefs.sortReverse ? ', reversed' : ''}`}
+              title="Sort and cover size"
               label={
                 <>
-                  <Icon name="sort" /> <span className="sort-label">{SORT_LABEL[prefs.sort]}</span> <Icon name="chevron" size={13} />
+                  <span className="sort-icon">
+                    <Icon name="sort" />
+                  </span>
+                  <span className="sort-label">{SORT_LABEL[prefs.sort]}</span> <Icon name="chevron" size={13} />
                 </>
               }
-              items={SORTS.map((s) => ({ key: s, label: SORT_LABEL[s], checked: prefs.sort === s, onSelect: () => setPrefs({ sort: s, sortReverse: false }) }))}
+              items={[
+                { key: '###sort', label: 'Sort by', onSelect: () => undefined },
+                ...SORTS.map((s) => ({ key: s, label: SORT_LABEL[s], checked: prefs.sort === s, onSelect: () => setPrefs({ sort: s, sortReverse: false }) })),
+                ...(prefs.layout === 'grid'
+                  ? [
+                      { key: '---size', label: '', onSelect: () => undefined },
+                      { key: '###size', label: 'Cover size', onSelect: () => undefined },
+                      ...COVER_SIZES.map(([label, size]) => ({ key: `size-${label}`, label, checked: coverSizeName(prefs.coverSize) === label, onSelect: () => setPrefs({ coverSize: size }) }))
+                    ]
+                  : [])
+              ]}
             />
-            {prefs.layout === 'grid' && (
-              <label className="size" title="Cover size">
-                <span className="sr-only">Cover size</span>
-                <input type="range" min={COVER_MIN} max={COVER_MAX} step={4} value={prefs.coverSize} onChange={(e) => setPrefs({ coverSize: Number(e.target.value) })} />
-              </label>
-            )}
             <div className="segmented" role="group" aria-label="Layout">
               <button aria-pressed={prefs.layout === 'grid'} aria-label="Grid" title="Grid" onClick={() => setPrefs({ layout: 'grid' })}>
                 <Icon name="grid" />
@@ -232,12 +248,6 @@ const GameCard = memo(
         <button className="card-star" onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? `Remove ${game.name} from favourites` : `Add ${game.name} to favourites`} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'} tabIndex={-1}>
           <Icon name="star" size={15} fill={game.favorite} />
         </button>
-        {game.achievements && (
-          <span className={`card-ach${game.achievements.unlocked === game.achievements.total ? ' is-complete' : ''}`} title={`${game.achievements.unlocked} of ${game.achievements.total} achievements`}>
-            <Icon name="trophy" size={12} />
-            {game.achievements.unlocked}/{game.achievements.total}
-          </span>
-        )}
         {alert && (
           <span className={`card-alert card-alert-${alert.tone}`} title={`${alert.label}. ${alert.detail}`}>
             <Icon name="alert" size={13} />
@@ -585,13 +595,14 @@ function Feature({ game, state }: { game: Game; state: AppState }) {
           {running && <Ember />}
           {running ? (session ? `Running · ${session}` : 'Running now') : played ? 'Continue playing' : 'Newest in your library'}
         </p>
-        <GameTitle game={game} id="feature-title" className="feature-title" />
+        {/* The title is the way to the game's page, as it is everywhere else a game appears. */}
+        <GameTitle game={game} id="feature-title" className="feature-title" onOpen={() => actions.open(game.id)} />
         <p className="feature-meta">
           {played && !running && <span>Last played {relativeInSentence(game.lastPlayedAt)}</span>}
           <span>{game.playtimeSeconds > 0 ? `${formatPlaytime(game.playtimeSeconds)} played` : 'Not played yet'}</span>
           {game.achievements && (
-            <span className="feature-ach">
-              <Icon name="trophy" size={14} /> {game.achievements.unlocked} of {game.achievements.total} achievements
+            <span>
+              {game.achievements.unlocked} of {game.achievements.total} achievements
             </span>
           )}
           <Chip tone={health.tone} title={health.detail}>
@@ -604,13 +615,10 @@ function Feature({ game, state }: { game: Game; state: AppState }) {
             {running ? 'Running' : launching ? 'Starting…' : 'Play'}
           </button>
           {running && (
-            <button className="btn btn-glass btn-large" onClick={() => actions.stop(game)}>
-              <Icon name="stop" size={14} /> Stop
+            <button className="btn btn-large" onClick={() => actions.stop(game)}>
+              Stop
             </button>
           )}
-          <button className="btn btn-glass btn-large" onClick={() => actions.open(game.id)}>
-            Open game page
-          </button>
         </div>
       </div>
       {poster.image && !banner && <Cover game={game} className="feature-cover" />}

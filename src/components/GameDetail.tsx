@@ -282,30 +282,29 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 {running ? <Ember /> : launching ? <Spinner size={16} /> : <Icon name="play" size={22} />}
                 {running ? (session ? `Running · ${session}` : 'Running') : launching ? 'Starting…' : 'Play'}
               </button>
+              {/* Play is the only loud thing here. Stop appears only while the game runs; everything
+                  else about the game lives in the one menu (and the same items on right-click). */}
               <div className="game-links">
                 {running && (
-                  <button className="btn btn-glass" onClick={() => actions.stop(game)}>
-                    <Icon name="stop" size={13} /> Stop
+                  <button className="btn btn-large" onClick={() => actions.stop(game)}>
+                    Stop
                   </button>
                 )}
-                <button className={`btn btn-glass btn-square${game.favorite ? ' is-fav' : ''}`} onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? 'Remove from favourites' : 'Add to favourites'} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'}>
-                  <Icon name="star" fill={game.favorite} />
-                </button>
-                <button className="btn btn-glass" onClick={() => actions.edit(game)}>
-                  <Icon name="pencil" /> Edit
-                </button>
-                <button className="btn btn-glass" onClick={() => actions.openFolder(game)} aria-label="Open folder" title="Open the game’s folder">
-                  <Icon name="folder" /> <span className="hide-narrow">Open folder</span>
+                <button className="icon-btn icon-btn-large fav-toggle" onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? 'Remove from favourites' : 'Add to favourites'} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'}>
+                  <Icon name="star" size={20} fill={game.favorite} />
                 </button>
                 <Menu
-                  className="btn btn-glass btn-square"
+                  className="icon-btn icon-btn-large"
                   ariaLabel="More actions"
                   title="More actions"
-                  place="below-end"
-                  label={<Icon name="more" />}
+                  place="below-start"
+                  label={<Icon name="more" size={20} />}
                   items={[
-                    { key: 'cover', label: 'Artwork…', icon: 'image', onSelect: () => actions.artwork(game) },
-                    { key: 'remove', label: 'Remove from library…', icon: 'trash', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
+                    { key: 'edit', label: 'Edit…', onSelect: () => actions.edit(game) },
+                    { key: 'cover', label: 'Artwork…', onSelect: () => actions.artwork(game) },
+                    { key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) },
+                    { key: '---1', label: '', onSelect: () => undefined },
+                    { key: 'remove', label: 'Remove from library…', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
                   ]}
                 />
               </div>
@@ -350,12 +349,8 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
         {TABS.map(([key, label]) => (
           <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
             {label}
+            {/* A dot only when the saves need something; the achievement count is already in the band above. */}
             {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} />}
-            {key === 'achievements' && game.achievements && (
-              <span className="tab-count">
-                {game.achievements.unlocked}/{game.achievements.total}
-              </span>
-            )}
           </button>
         ))}
       </div>
@@ -368,9 +363,6 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               <div className="panel-titles">
                 <h2 id="saves-card-head">Saves</h2>
               </div>
-              <Chip tone={health.tone} title={health.detail}>
-                {health.label}
-              </Chip>
             </header>
             {stage ? <Working label={stage} fraction={fraction} /> : <p className="saves-card-line">{health.detail}</p>}
             {hasFolders && (
@@ -389,20 +381,27 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 </div>
               </dl>
             )}
+            {/* One action. Play stays the page's only filled button. */}
             <div className="row">
               {hasFolders ? (
-                <button className="btn btn-primary" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
-                  {op === 'backup' ? <Spinner /> : <Icon name="upload" />}
-                  {op === 'backup' ? 'Backing up…' : 'Back up now'}
+                <>
+                  <button className="btn" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
+                    {op === 'backup' && <Spinner />}
+                    {op === 'backup' ? 'Backing up…' : 'Back up now'}
+                  </button>
+                  <button className="link" onClick={() => setTab('saves')}>
+                    Restore an older backup
+                  </button>
+                </>
+              ) : suggestions.length > 0 ? (
+                <button className="btn" onClick={() => setTab('saves')}>
+                  Review {suggestions.length} likely {suggestions.length === 1 ? 'folder' : 'folders'}
                 </button>
               ) : (
-                <button className="btn btn-primary" onClick={browseFolder} disabled={folderWork || picking}>
-                  <Icon name="plus" /> Add a save folder
+                <button className="btn" onClick={browseFolder} disabled={folderWork || picking}>
+                  Add a save folder
                 </button>
               )}
-              <button className="btn" onClick={() => setTab('saves')}>
-                {hasFolders ? 'Backups and restore' : suggestions.length > 0 ? `${suggestions.length} likely ${suggestions.length === 1 ? 'folder' : 'folders'} found` : 'Set up saves'}
-              </button>
             </div>
             {folderError && (
               <p className="field-error" role="alert">
@@ -411,16 +410,17 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             )}
           </section>
 
-          <AchievementsCard game={game} state={state} onMore={() => setTab('achievements')} />
-          <ActivityCard game={game} running={running} onMore={() => setTab('activity')} />
+          <AchievementsCard game={game} state={state} />
+          <ActivityCard game={game} running={running} />
 
         <section className="panel" aria-labelledby="launch-head">
           <header className="panel-head">
             <div className="panel-titles">
               <h2 id="launch-head">Launch details</h2>
             </div>
-            <button className="btn btn-small" onClick={() => actions.edit(game)}>
-              <Icon name="pencil" size={14} /> Edit
+            {/* The one visible way into the Edit dialog, next to what it edits; it is also in "More actions" and on right-click. */}
+            <button className="link" onClick={() => actions.edit(game)}>
+              Edit
             </button>
           </header>
           <dl className="facts">
@@ -456,17 +456,15 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 <span className="mono path">{where}</span>
               </p>
             </div>
-            <div className="panel-tools">
-              {hasFolders && (
-                <button className="icon-btn" onClick={() => void loadBackups()} aria-label="Refresh the backup list" title="Refresh" disabled={loadingBackups}>
-                  {loadingBackups ? <Spinner /> : <Icon name="refresh" />}
+            {/* The list reloads itself whenever a backup lands or the queue drains; "Try again" covers a failed listing. */}
+            {hasFolders && (
+              <div className="panel-tools">
+                <button className="btn" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
+                  {op === 'backup' && <Spinner />}
+                  {op === 'backup' ? 'Backing up…' : 'Back up now'}
                 </button>
-              )}
-              <button className="btn btn-primary" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
-                {op === 'backup' ? <Spinner /> : <Icon name="upload" />}
-                {op === 'backup' ? 'Backing up…' : 'Back up now'}
-              </button>
-            </div>
+              </div>
+            )}
           </header>
 
           {stage && <Working label={stage} fraction={fraction} />}
@@ -525,7 +523,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               }
               action={
                 <button className="btn" onClick={retryUploads} disabled={op !== null || uploading}>
-                  {op === 'upload' || uploading ? <Spinner /> : <Icon name="refresh" />}
+                  {(op === 'upload' || uploading) && <Spinner />}
                   {op === 'upload' || uploading ? 'Uploading…' : 'Retry upload'}
                 </button>
               }
@@ -555,13 +553,8 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               <strong>Backups are off for this game</strong>
               <p>
                 Tell Fireplace where this game keeps its saves and it backs them up every time the game closes.
-                {suggestions.length > 0 ? ' It found a likely folder; check it under Save folders.' : ''}
+                {suggestions.length > 0 ? ' It found a likely folder; check it under Save folders.' : ' Add one under Save folders.'}
               </p>
-              <div className="row row-center">
-                <button className="btn" onClick={browseFolder} disabled={folderWork || picking}>
-                  <Icon name="plus" /> Add a save folder
-                </button>
-              </div>
             </div>
           ) : !backups ? (
             <ul className="timeline" aria-busy="true" aria-label="Loading backups">
@@ -603,13 +596,19 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                       <span>{formatBytes(b.sizeBytes)}</span>
                     </div>
                   </div>
+                  {/* Restore stays in sight on every row; deleting a backup is rare and destructive, so it waits in the row's menu. */}
                   <div className="bk-actions">
-                    <button className="btn btn-small" onClick={() => setRestoreTarget(b)} disabled={backupsLocked || running} title={running ? 'Close the game first' : working ? 'Wait for the current work to finish' : backupsLocked ? 'Wait for the upload to finish' : undefined}>
-                      <Icon name="history" size={14} /> Restore
+                    <button className="btn btn-small" onClick={() => setRestoreTarget(b)} disabled={backupsLocked || running} title={running ? 'Close the game first' : working ? 'Wait for the current work to finish' : backupsLocked ? 'Wait for the upload to finish' : undefined} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
+                      Restore
                     </button>
-                    <button className="icon-btn" aria-label={`Delete the backup from ${formatDateTime(b.createdAt)}`} title="Delete this backup" onClick={() => setDeleteTarget(b)} disabled={backupsLocked}>
-                      <Icon name="trash" />
-                    </button>
+                    <Menu
+                      className="icon-btn row-more"
+                      ariaLabel={`More for the backup from ${formatDateTime(b.createdAt)}`}
+                      title="More"
+                      place="below-end"
+                      label={<Icon name="more" />}
+                      items={[{ key: 'delete', label: 'Delete backup…', danger: true, disabled: backupsLocked, hint: backupsLocked ? 'Wait for the current work to finish' : undefined, onSelect: () => setDeleteTarget(b) }]}
+                    />
                   </div>
                 </li>
               ))}
@@ -629,19 +628,19 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 <h2 id="folders-head">Save folders</h2>
               </div>
               <button className="btn btn-small" onClick={browseFolder} disabled={folderWork || picking}>
-                <Icon name="plus" size={14} /> Add folder
+                Add folder
               </button>
             </header>
             {hasFolders ? (
               <ul className="path-list">
                 {game.saveFolders.map((folder, i) => (
-                  <li key={folder}>
-                    <Icon name="folder" />
-                    <span className="mono path">{folder}</span>
-                    <button className="icon-btn icon-btn-small" onClick={() => act(() => api.openSaveFolder(game.id, i))} aria-label={`Open ${folder}`} title="Open in Explorer">
-                      <Icon name="folder" size={14} />
+                  // The path opens the folder; the one other action shows on hover or focus.
+                  <li key={folder} className="folder-row">
+                    <button className="folder-open" onClick={() => act(() => api.openSaveFolder(game.id, i))} title="Open in Explorer">
+                      <Icon name="folder" />
+                      <span className="mono path">{folder}</span>
                     </button>
-                    <button className="icon-btn icon-btn-small" aria-label={`Stop backing up ${folder}`} title="Stop backing up this folder (its files are not deleted)" onClick={() => removeFolder(i)} disabled={folderWork || working}>
+                    <button className="icon-btn icon-btn-small row-reveal" aria-label={`Stop backing up ${folder}`} title="Stop backing up this folder (its files are not deleted)" onClick={() => removeFolder(i)} disabled={folderWork || working}>
                       <Icon name="x" size={14} />
                     </button>
                   </li>
@@ -666,7 +665,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                       <span className="suggest-top">
                         <span className="tag">{s.origin}</span>
                         <button className="btn btn-small" onClick={() => addFolder(s.path)} disabled={folderWork} aria-label={`Add ${s.path}`}>
-                          <Icon name="plus" size={13} /> Add
+                          Add
                         </button>
                       </span>
                       <span className="mono path">{s.path}</span>
