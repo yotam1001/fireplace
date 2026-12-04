@@ -1830,6 +1830,11 @@ impl AppCtx {
         };
         let hero = extra(&sources.hero, art::ArtKind::Hero)?;
         let logo = extra(&sources.logo, art::ArtKind::Logo)?;
+        // The small icon is a bonus: whatever goes wrong with it, the artwork is still applied.
+        let icon_fetch = self.steam.first_available(&sources.icon, artwork::MAX_GAME_ICON_BYTES, |bytes| art::reencode(bytes, art::ArtKind::Icon));
+        // "No icon" is only final if Steam was really asked and really answered.
+        let icon_checked = sources.looked_up && icon_fetch.is_ok();
+        let icon = icon_fetch.unwrap_or(None);
         if cover.is_none() && hero.is_none() {
             return Err(Error::validation("Steam has no artwork for that game."));
         }
@@ -1846,7 +1851,7 @@ impl AppCtx {
             None => *self.artwork_epoch.lock().unwrap().entry(game.id.clone()).or_insert(0) += 1,
         }
         let dir = self.art_dir(&game.id);
-        for (kind, image) in [(art::ArtKind::Cover, &cover), (art::ArtKind::Hero, &hero), (art::ArtKind::Logo, &logo)] {
+        for (kind, image) in [(art::ArtKind::Cover, &cover), (art::ArtKind::Hero, &hero), (art::ArtKind::Logo, &logo), (art::ArtKind::Icon, &icon)] {
             let file = dir.join(kind.file_name());
             match image {
                 Some(bytes) => fireplace_core::fsutil::write_atomic(&file, bytes)?,
@@ -1863,6 +1868,8 @@ impl AppCtx {
             cover: cover.is_some(),
             hero: hero.is_some(),
             logo: logo.is_some(),
+            icon: icon.is_some(),
+            icon_checked: icon.is_some() || icon_checked,
             rev: random_hex(4),
         };
         let stored = self.library.lock().unwrap().set_artwork(&game.id, Some(artwork));
@@ -1903,6 +1910,7 @@ impl AppCtx {
             art::ArtKind::Cover => a.cover,
             art::ArtKind::Hero => a.hero,
             art::ArtKind::Logo => a.logo,
+            art::ArtKind::Icon => a.icon,
             art::ArtKind::Thumbnail | art::ArtKind::AchievementIcon => false,
         });
         if !stored {
@@ -1918,8 +1926,10 @@ impl AppCtx {
             return AutoMatch::Skipped;
         }
         let Ok(game) = self.game(id) else { return AutoMatch::Skipped };
-        if game.artwork.is_some() {
-            return AutoMatch::Skipped;
+        if let Some(art) = &game.artwork {
+            // Already matched. The one thing that may still be owed is the small icon,
+            // for a match made before icons were fetched.
+            return if art.icon || art.icon_checked { AutoMatch::Skipped } else { self.backfill_icon(&game, art.app_id) };
         }
         let epoch = self.artwork_epoch(id);
         let found = match self.steam.search(&artwork::search_term(&game.name)) {
@@ -1944,11 +1954,51 @@ impl AppCtx {
         outcome
     }
 
-    /// Games Steam has not yet given a definite answer for, and that the user has not
-    /// given a cover of their own.
+    /// Fetch the small icon for a game that already has its Steam artwork.
+    fn backfill_icon(&self, game: &Game, app_id: u32) -> AutoMatch {
+        let fetched = match self.steam.game_icon_source(app_id) {
+            Err(e) if steam_unavailable(&e) => return AutoMatch::Unavailable,
+            Err(_) => return AutoMatch::Skipped,
+            // Steam has no icon for it: a definite answer.
+            Ok(None) => None,
+            Ok(Some(url)) => match self.steam.get(&url, artwork::MAX_GAME_ICON_BYTES) {
+                Ok(bytes) => art::reencode(&bytes, art::ArtKind::Icon),
+                Err(e) if steam_unavailable(&e) => return AutoMatch::Unavailable,
+                Err(_) => None,
+            },
+        };
+        let _one_writer = self.artwork_files.lock().unwrap();
+        // Only if the match is still the one the icon was fetched for.
+        let Some(mut art) = self.game(&game.id).ok().and_then(|g| g.artwork).filter(|a| a.app_id == app_id && !a.icon) else { return AutoMatch::Skipped };
+        art.icon_checked = true;
+        if let Some(bytes) = &fetched {
+            if fireplace_core::fsutil::write_atomic(&self.art_dir(&game.id).join(art::ArtKind::Icon.file_name()), bytes).is_err() {
+                return AutoMatch::Skipped;
+            }
+            art.icon = true;
+            // A new image: the interface reloads on a new `rev`.
+            art.rev = random_hex(4);
+        }
+        let stored = self.library.lock().unwrap().set_artwork(&game.id, Some(art));
+        if stored.is_err() {
+            return AutoMatch::Skipped;
+        }
+        self.emit();
+        if fetched.is_some() { AutoMatch::Applied } else { AutoMatch::NoMatch }
+    }
+
+    /// Games the background worker still owes something: no definite answer from Steam
+    /// yet (and no cover of the user's own), or a Steam match that lacks its small icon.
     fn unchecked_artwork_ids(&self) -> Vec<String> {
         let games = self.library.lock().unwrap().list();
-        games.into_iter().filter(|g| g.artwork.is_none() && !g.artwork_checked && g.cover_file.is_empty()).map(|g| g.id).collect()
+        games
+            .into_iter()
+            .filter(|g| match &g.artwork {
+                None => !g.artwork_checked && g.cover_file.is_empty(),
+                Some(art) => !art.icon && !art.icon_checked,
+            })
+            .map(|g| g.id)
+            .collect()
     }
 
     /// Queue games for a background lookup. Returns at once; adding a game, launching

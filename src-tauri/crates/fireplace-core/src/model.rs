@@ -81,6 +81,13 @@ pub struct Artwork {
     pub hero: bool,
     #[serde(default)]
     pub logo: bool,
+    /// Steam's small square game icon is stored.
+    #[serde(default)]
+    pub icon: bool,
+    /// Steam has given a definite answer about the icon (it is stored, or there is
+    /// none), so it is not asked about again by itself.
+    #[serde(default)]
+    pub icon_checked: bool,
     /// Changes whenever the stored images change, so the interface knows to reload them.
     #[serde(default)]
     pub rev: String,

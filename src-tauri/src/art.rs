@@ -35,6 +35,8 @@ pub enum ArtKind {
     Thumbnail,
     /// An achievement's square icon.
     AchievementIcon,
+    /// The game's own small square icon.
+    Icon,
 }
 
 impl ArtKind {
@@ -44,6 +46,7 @@ impl ArtKind {
             "cover" => Some(ArtKind::Cover),
             "hero" => Some(ArtKind::Hero),
             "logo" => Some(ArtKind::Logo),
+            "icon" => Some(ArtKind::Icon),
             _ => None,
         }
     }
@@ -54,7 +57,8 @@ impl ArtKind {
             ArtKind::Hero => "hero.jpg",
             ArtKind::Logo => "logo.png",
             ArtKind::Thumbnail => "thumbnail.jpg",
-            ArtKind::AchievementIcon => "icon.jpg",
+            ArtKind::AchievementIcon => "achievement.jpg",
+            ArtKind::Icon => "icon.jpg",
         }
     }
 
@@ -72,6 +76,8 @@ impl ArtKind {
             ArtKind::Logo => (640, 360),
             ArtKind::Thumbnail => (231, 87),
             ArtKind::AchievementIcon => (128, 128),
+            // Steam's are 32x32 and are kept at that size: an image is only ever made smaller.
+            ArtKind::Icon => (256, 256),
         }
     }
 }
@@ -96,7 +102,7 @@ impl ArtKind {
     /// below what several decodes running side by side could use to exhaust memory.
     fn remote_limits(self) -> image::Limits {
         match self {
-            ArtKind::Thumbnail | ArtKind::AchievementIcon => limits(1024, 8),
+            ArtKind::Thumbnail | ArtKind::AchievementIcon | ArtKind::Icon => limits(1024, 8),
             ArtKind::Cover | ArtKind::Logo => limits(4096, 96),
             ArtKind::Hero => limits(8192, 160),
         }

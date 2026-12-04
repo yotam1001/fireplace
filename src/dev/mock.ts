@@ -19,7 +19,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { hashName, seededRandom } from '../lib/art'
 import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings } from '../types'
 import { mockAchievements, mockSessions } from './mockExtras'
-import { standInAchievementIcon, standInCover, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
+import { standInAchievementIcon, standInCover, standInGameIcon, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
 
 type MockGame = Game
 type MockSettings = Settings
@@ -29,7 +29,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(re
 const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
 
-const artworkFor = (name: string, logo = true): Artwork => ({ source: 'steam', appId: 100000 + (hashName(name) % 899999), name, cover: true, hero: true, logo, rev: '1' })
+const artworkFor = (name: string, logo = true): Artwork => ({ source: 'steam', appId: 100000 + (hashName(name) % 899999), name, cover: true, hero: true, logo, icon: true, rev: '1' })
 
 interface Seed {
   name: string
@@ -291,6 +291,17 @@ export function installMockBackend(): void {
   }
 
   for (const g of games.slice(0, 40)) summarize(g)
+  // One matched game's small icon is backfilled a few seconds in, as it is for games matched before
+  // icons existed: the tile shows its letter, then the icon fades in.
+  const late = games.find((g) => g.name === 'Owl Hours')
+  if (late?.artwork) {
+    late.artwork.icon = false
+    window.setTimeout(() => {
+      if (!late.artwork) return
+      late.artwork = { ...late.artwork, icon: true, rev: '2' }
+      changed()
+    }, Number(params.get('iconAfter') ?? 4000))
+  }
   // The game that starts out running earns two in quick succession, to show the queue.
   const first = games[0]
   if (first && running.includes(first.id)) {
@@ -473,6 +484,7 @@ export function installMockBackend(): void {
       const kind = String(a.kind)
       if (kind === 'cover') return g.artwork.cover ? standInCover(g.artwork.name) : null
       if (kind === 'hero') return g.artwork.hero ? standInHero(g.artwork.name) : null
+      if (kind === 'icon') return g.artwork.icon ? standInGameIcon(g.artwork.name) : null
       return g.artwork.logo ? standInLogo(g.artwork.name) : null
     },
     match_all_artwork: async () => {
@@ -663,10 +675,14 @@ export function installMockBackend(): void {
     'plugin:window|is_maximized': () => false
   }
 
+  const calls: Record<string, number> = {}
+  ;(window as unknown as { __mockCalls: Record<string, number> }).__mockCalls = calls
   mockWindows('main')
   mockIPC(
     (cmd, payload) => {
       if (cmd.startsWith('plugin:window|')) return windowCommands[cmd]?.() ?? null
+      // How often each command was called, for checking what the interface asks for.
+      calls[cmd] = (calls[cmd] ?? 0) + 1
       const handler = handlers[cmd]
       if (!handler) throw `The mock backend has no "${cmd}" command.`
       return handler((payload ?? {}) as Record<string, unknown>)

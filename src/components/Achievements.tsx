@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../api'
 import { formatRelative } from '../format'
@@ -8,7 +8,7 @@ import {
   type AchievementFilter, type AchievementSort
 } from '../lib/achievements'
 import type { Achievement, AppState, Game } from '../types'
-import { useLoaded } from './Cover'
+import { Thumb, useLoaded, useSeen } from './Cover'
 import { useGameActions } from './GameActions'
 import { Ember, Icon, Menu, Notice, Spinner } from './ui'
 
@@ -33,31 +33,6 @@ export function ArchMeter({ fraction, size = 76, children, label }: { fraction: 
       {children && <span className="arch-inner">{children}</span>}
     </span>
   )
-}
-
-function useSeen<T extends Element>(): [React.RefObject<T | null>, boolean] {
-  const ref = useRef<T>(null)
-  const [seen, setSeen] = useState(false)
-  useEffect(() => {
-    const el = ref.current
-    if (!el || seen) return
-    if (typeof IntersectionObserver === 'undefined') {
-      setSeen(true)
-      return
-    }
-    const observer = new IntersectionObserver(
-      (hits) => {
-        if (hits.some((h) => h.isIntersecting)) {
-          setSeen(true)
-          observer.disconnect()
-        }
-      },
-      { rootMargin: '240px' }
-    )
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [seen])
-  return [ref, seen]
 }
 
 /**
@@ -437,7 +412,12 @@ export function UnlockToasts({ games, onOpen }: { games: readonly Game[]; onOpen
           <AchievementIcon gameId={current.gameId} achievement={a} eager className="unlock-icon" />
           <span className="unlock-text">
             <span className="unlock-kicker">
-              Achievement unlocked{game ? <span className="unlock-game"> in {game.name}</span> : null}
+              Achievement unlocked
+              {game && (
+                <span className="unlock-game">
+                  in <Thumb game={game} /> {game.name}
+                </span>
+              )}
             </span>
             <strong>{a.name}</strong>
             {a.description && <span className="unlock-desc">{a.description}</span>}

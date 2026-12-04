@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { api } from '../api'
 import { artFor, rgbTriplet, titleScale } from '../lib/art'
 import { artworkApi, type ArtKind } from '../lib/artwork'
@@ -110,7 +110,7 @@ export function pruneCoverCache(games: readonly Game[]): void {
   const live = new Set<string>()
   for (const g of games) {
     live.add(ownKey(g))
-    for (const kind of ['cover', 'hero', 'logo'] as const) {
+    for (const kind of ['cover', 'hero', 'logo', 'icon'] as const) {
       const k = steamKey(g, kind)
       if (k) live.add(k)
     }
@@ -269,24 +269,65 @@ function monogram(name: string): string {
   return m ? m[0].toUpperCase() : '?'
 }
 
+/** True once the element has come near the viewport; used to ask for art only for what is visible. */
+export function useSeen<T extends Element>(): [RefObject<T | null>, boolean] {
+  const ref = useRef<T>(null)
+  const [seen, setSeen] = useState(false)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || seen) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setSeen(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (hits) => {
+        if (hits.some((h) => h.isIntersecting)) {
+          setSeen(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '240px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [seen])
+  return [ref, seen]
+}
+
 /**
- * The small square beside a game's name. A 2:3 cover cropped to a square is unreadable at this
- * size, so this shows the game's own icon on a tile in its generated colours, or a monogram when
- * the executable has no icon. A user-chosen image is shown, cropped from the top.
+ * The small square beside a game's name. In order: Steam's own small icon for the game, when it
+ * is matched; else the executable's icon on a tile in the game's generated colours; else a
+ * monogram on that tile. A user-chosen cover does not change it. Art is only asked for once the
+ * tile is near the viewport, and the executable's icon is not asked for at all when Steam has one.
  */
 export const Thumb = memo(function Thumb({ game, className = '' }: { game: Game; className?: string }) {
-  const own = useLoaded<CoverArt>(ownKey(game), () => api.getCover(game.id))
+  const [ref, seen] = useSeen<HTMLSpanElement>()
+  const steamIcon = steamKey(game, 'icon')
+  const steam = useLoaded<string>(seen ? steamIcon : null, () => artworkApi.getArt(game.id, 'icon'))
+  // An image that will not decode is treated like one that was never there.
+  const [broken, setBroken] = useState<string[]>([])
+  const steamSrc = steamIcon && steam.value && !broken.includes(steam.value) ? steam.value : null
+  // Known to have no usable Steam icon: none is listed, or it was asked for and came back empty or
+  // would not decode. A tile that has not been asked yet (off screen) is not "missing".
+  const steamMissing = steamIcon === null || (seen && (steam.value === null || (steam.value !== undefined && steamSrc === null)))
+  const own = useLoaded<CoverArt>(seen && steamMissing ? ownKey(game) : null, () => api.getCover(game.id))
+  const exeSrc = !steamSrc && own.value?.kind === 'icon' && !broken.includes(own.value.dataUrl) ? own.value.dataUrl : null
+  // Already in the cache when the tile appeared: show it at once. Arrived afterwards: fade it in.
+  const instant = useRef(steamSrc !== null)
+  const waitingForSteam = steamIcon !== null && !steamMissing && !steamSrc
   const { palette } = artFor(game.name)
   const style = { '--cover-deep': palette.deep, '--cover-mid': palette.mid, '--cover-hot': palette.hot, '--cover-light': palette.light } as CSSProperties
+  const fail = (src: string) => setBroken((b) => (b.includes(src) ? b : [...b, src]))
   return (
-    <span className={`thumb ${className}`} style={style} aria-hidden="true">
-      {own.value?.kind === 'image' ? (
-        <img className="thumb-image" src={own.value.dataUrl} alt="" draggable={false} />
-      ) : own.value?.kind === 'icon' ? (
-        <img className="thumb-icon" src={own.value.dataUrl} alt="" draggable={false} />
+    <span ref={ref} className={`thumb${steamSrc ? ' has-steam' : ''} ${className}`} style={style} aria-hidden="true">
+      {exeSrc ? (
+        <img className="thumb-icon" src={exeSrc} alt="" draggable={false} onError={() => fail(exeSrc)} />
       ) : (
-        <span className="thumb-letter">{monogram(game.name)}</span>
+        // While Steam's icon is on its way the tile stays plain, so a letter does not flash first.
+        !steamSrc && !waitingForSteam && <span className="thumb-letter">{monogram(game.name)}</span>
       )}
+      {steamSrc && <img className={`thumb-steam${instant.current ? '' : ' art-in'}`} src={steamSrc} alt="" draggable={false} decoding="async" onError={() => fail(steamSrc)} />}
     </span>
   )
 })

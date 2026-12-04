@@ -24,6 +24,10 @@ pub const MAX_RESULTS: usize = 8;
 pub const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
 pub const MAX_THUMBNAIL_BYTES: u64 = 1024 * 1024;
+/// Steam's small square game icons: `<base><app id>/<community_icon hash>.jpg`.
+/// (They are 32x32; no larger square icon is offered without an account.)
+pub const GAME_ICON_BASE: &str = "https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/";
+pub const MAX_GAME_ICON_BYTES: u64 = 256 * 1024;
 const MAX_QUERY_CHARS: usize = 120;
 
 /// https, and one of Steam's own hosts: the store, its web API, or its image CDNs.
@@ -54,6 +58,19 @@ pub struct ArtSources {
     pub cover: Vec<String>,
     pub hero: Vec<String>,
     pub logo: Vec<String>,
+    /// The small square game icon. Only known through the store's item lookup.
+    pub icon: Vec<String>,
+    /// Whether that lookup answered at all (so "no icon" can be told from "could not ask").
+    pub looked_up: bool,
+}
+
+/// Where a game's small icon is, from the `community_icon` value of the item lookup.
+/// `None` unless that value is a plain hash.
+pub fn game_icon_url(app_id: u32, community_icon: &str) -> Option<String> {
+    let hash = community_icon.trim();
+    let plain = (8..=64).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    let url = format!("{GAME_ICON_BASE}{app_id}/{hash}.jpg");
+    (plain && is_allowed_url(&url)).then_some(url)
 }
 
 pub struct SteamClient {
@@ -244,18 +261,36 @@ impl SteamClient {
     /// that only the store's item lookup reveals; older ones use fixed names. Both are
     /// offered, the lookup's answers first, so a missing file simply falls through to
     /// the next candidate. If the lookup itself fails, the fixed names still stand.
-    pub fn art_sources(&self, app_id: u32) -> ArtSources {
-        let mut sources = ArtSources::default();
-        let fixed = |file: &str| format!("{ASSET_BASE}steam/apps/{app_id}/{file}");
-
+    /// The store's record of one app, with its assets. `Ok(None)`: Steam answered and
+    /// has no such app. Only the app id is sent.
+    fn store_item(&self, app_id: u32) -> Result<Option<Value>> {
         let input = serde_json::json!({
             "ids": [{ "appid": app_id }],
             "context": { "language": "english", "country_code": "US" },
             "data_request": { "include_assets": true },
         });
         let params = form_urlencoded::Serializer::new(String::new()).append_pair("input_json", &input.to_string()).finish();
-        let item = self.get_json(&format!("{ITEMS_URL}?{params}")).ok().map(|json| json["response"]["store_items"][0].clone());
-        let item = item.filter(|i| i["success"].as_u64() == Some(1) && i["appid"].as_u64() == Some(u64::from(app_id)));
+        let json = self.get_json(&format!("{ITEMS_URL}?{params}"))?;
+        let item = json["response"]["store_items"][0].clone();
+        Ok(Some(item).filter(|i| i["success"].as_u64() == Some(1) && i["appid"].as_u64() == Some(u64::from(app_id))))
+    }
+
+    /// Where the app's small square icon is. `Ok(None)`: Steam answered, and the app
+    /// has none. An error means Steam could not be asked just now.
+    pub fn game_icon_source(&self, app_id: u32) -> Result<Option<String>> {
+        Ok(self.store_item(app_id)?.and_then(|item| game_icon_url(app_id, item["assets"]["community_icon"].as_str()?)))
+    }
+
+    pub fn art_sources(&self, app_id: u32) -> ArtSources {
+        let mut sources = ArtSources::default();
+        let fixed = |file: &str| format!("{ASSET_BASE}steam/apps/{app_id}/{file}");
+
+        let looked_up = self.store_item(app_id);
+        sources.looked_up = looked_up.is_ok();
+        let item = looked_up.ok().flatten();
+        if let Some(icon) = item.as_ref().and_then(|i| game_icon_url(app_id, i["assets"]["community_icon"].as_str()?)) {
+            sources.icon.push(icon);
+        }
         let mut listing: Option<(String, Value)> = None;
         if let Some(item) = item {
             sources.name = item["name"].as_str().map(|n| n.chars().filter(|c| !c.is_control()).take(200).collect());
@@ -616,6 +651,7 @@ mod tests {
         );
         assert_eq!(s.hero, vec![format!("{base}/70d7/library_hero.jpg?t=1776125736"), format!("{base}/library_hero.jpg")]);
         assert_eq!(s.logo, vec![format!("{base}/logo.png")]);
+        assert!(s.looked_up && s.icon.is_empty(), "this answer named no icon");
         let asked = &mock.urls()[0];
         assert!(asked.starts_with("https://api.steampowered.com/IStoreBrowseService/GetItems/v1?input_json="));
         assert!(asked.contains("1030300") && is_allowed_url(asked));
@@ -628,6 +664,8 @@ mod tests {
             cover: ["library_600x900_2x.jpg", "library_600x900.jpg", "header.jpg"].iter().map(|f| format!("{ASSET_BASE}steam/apps/{id}/{f}")).collect(),
             hero: vec![format!("{ASSET_BASE}steam/apps/{id}/library_hero.jpg")],
             logo: vec![format!("{ASSET_BASE}steam/apps/{id}/logo.png")],
+            icon: vec![],
+            looked_up: false,
         };
         // No answer at all.
         let (_mock, steam) = client();
@@ -636,7 +674,8 @@ mod tests {
         // Unknown app (Steam answers success: 15).
         let (mock, steam) = client();
         mock.on("GetItems", 200, r#"{"response":{"store_items":[{"success":15,"appid":0,"name":""}]}}"#);
-        assert_eq!(steam.art_sources(70), fixed(70));
+        assert_eq!(steam.art_sources(70), ArtSources { looked_up: true, ..fixed(70) });
+        assert_eq!(steam.game_icon_source(70).unwrap(), None);
 
         // An answer for a different app, or one trying to steer the download elsewhere.
         for assets in [
@@ -648,9 +687,44 @@ mod tests {
             let (mock, steam) = client();
             mock.on("GetItems", 200, items_answer(70, assets.clone()));
             let mut expected = fixed(70);
+            expected.looked_up = true;
             expected.name = Some("Listed Name".into());
             assert_eq!(steam.art_sources(70), expected, "{assets}");
         }
+    }
+
+    #[test]
+    fn the_small_game_icon_comes_from_the_item_lookup_and_only_as_a_plain_hash() {
+        let hash = "d866cae7ea1e471fdbc206287111f1b642373bd9";
+        assert_eq!(
+            game_icon_url(1086940, hash).as_deref(),
+            Some("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/1086940/d866cae7ea1e471fdbc206287111f1b642373bd9.jpg")
+        );
+        for bad in ["", "abc", "../../evil", "d866cae7ea1e471f/../x", "https://evil.example/x", "d866cae7ea1e471fdbc206287111f1b642373bd9.jpg", "zzzzzzzzzzzzzzzz", &"a".repeat(100)] {
+            assert_eq!(game_icon_url(70, bad), None, "{bad}");
+        }
+
+        let (mock, steam) = client();
+        mock.on("GetItems", 200, items_answer(1086940, serde_json::json!({ "asset_url_format": "steam/apps/1086940/${FILENAME}?t=1", "community_icon": hash })));
+        let sources = steam.art_sources(1086940);
+        assert!(sources.looked_up);
+        assert_eq!(sources.icon, vec![format!("{GAME_ICON_BASE}1086940/{hash}.jpg")]);
+        assert_eq!(steam.game_icon_source(1086940).unwrap(), Some(format!("{GAME_ICON_BASE}1086940/{hash}.jpg")));
+        assert!(mock.urls().iter().all(|u| is_allowed_url(u) && u.contains("1086940")));
+
+        // A hostile value in place of the hash names no icon at all.
+        let (mock, steam) = client();
+        mock.on("GetItems", 200, items_answer(70, serde_json::json!({ "community_icon": "../../../../evil" })));
+        assert!(steam.art_sources(70).icon.is_empty());
+        assert_eq!(steam.game_icon_source(70).unwrap(), None);
+        // Steam away: "could not ask" is an error for the backfill, and simply no icon for an apply.
+        let (mock, steam) = client();
+        mock.on("GetItems", 429, "");
+        assert!(matches!(steam.game_icon_source(70), Err(Error::Remote { status: 429, .. })));
+        let sources = steam.art_sources(70);
+        assert!(!sources.looked_up && sources.icon.is_empty() && !sources.cover.is_empty());
+        mock.set_offline(true);
+        assert!(matches!(steam.game_icon_source(70), Err(Error::Network(_))));
     }
 
     #[test]
@@ -707,6 +781,20 @@ mod tests {
             assert!(steam.first_available(&sources.hero, MAX_IMAGE_BYTES, is_jpeg).unwrap().is_some(), "{title} hero");
             assert!(steam.first_available(&sources.logo, MAX_IMAGE_BYTES, is_png).unwrap().is_some(), "{title} logo");
         }
+        // The small square icon: named by `community_icon`, a 32x32 JPEG.
+        for app_id in [1086940u32, 504230, 70] {
+            let sources = steam.art_sources(app_id);
+            assert!(sources.looked_up && sources.icon.len() == 1, "{app_id}: {:?}", sources.icon);
+            assert_eq!(steam.game_icon_source(app_id).unwrap().as_ref(), sources.icon.first());
+            let bytes = steam.get(&sources.icon[0], MAX_GAME_ICON_BYTES).unwrap();
+            assert!(bytes.starts_with(&[0xFF, 0xD8]), "{app_id}: a JPEG");
+            // The frame header of a baseline or progressive JPEG carries height and width.
+            let at = bytes.windows(2).position(|w| w[0] == 0xFF && matches!(w[1], 0xC0 | 0xC2)).expect("a frame header");
+            let (height, width) = (u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]), u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]));
+            assert_eq!((width, height), (32, 32), "{app_id}");
+        }
+        assert_eq!(steam.game_icon_source(999_999_999).unwrap(), None);
+
         // An app id that does not exist has no images, and that is not an error.
         let none = steam.art_sources(999_999_999);
         assert_eq!(none.name, None);

@@ -39,7 +39,7 @@ export interface Game {
   artworkChecked: boolean
 }
 
-export type ArtKind = 'cover' | 'hero' | 'logo'
+export type ArtKind = 'cover' | 'hero' | 'logo' | 'icon'
 
 export interface AchievementSummary {
   total: number
@@ -93,6 +93,8 @@ export interface Artwork {
   cover: boolean
   hero: boolean
   logo: boolean
+  /** Steam's small square game icon is stored (fetch with `api.getArt(id, 'icon')`). */
+  icon: boolean
   /** Changes whenever the stored images change; use it as a cache key. */
   rev: string
 }

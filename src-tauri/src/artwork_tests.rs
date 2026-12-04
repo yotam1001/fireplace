@@ -464,3 +464,173 @@ fn games_with_a_cover_of_their_own_are_not_looked_up() {
     // Asked for by hand it still works.
     assert!(r.ctx.apply_artwork(&own_cover.id, BG3).is_ok());
 }
+
+const ICON_HASH: &str = "d866cae7ea1e471fdbc206287111f1b642373bd9";
+
+fn icon_url_part(app_id: u32) -> String {
+    format!("steamcommunity/public/images/apps/{app_id}/{ICON_HASH}.jpg")
+}
+
+/// The item lookup answering with a `community_icon` (and nothing else of note).
+fn serve_icon_lookup(r: &Rig, app_id: u32) {
+    let answer = serde_json::json!({ "response": { "store_items": [{ "success": 1, "appid": app_id, "name": "Listed", "assets": { "community_icon": ICON_HASH } }] } });
+    r.steam.on(&format!("%22appid%22%3A{app_id}%7D"), 200, answer.to_string());
+}
+
+#[test]
+fn the_small_game_icon_is_fetched_with_the_artwork_and_cleared_with_it() {
+    let r = rig();
+    r.serve_bg3();
+    serve_icon_lookup(&r, BG3);
+    // Served as a PNG here, so that the stored file can be seen to be this app's own encoding.
+    r.steam.on(&icon_url_part(BG3), 200, png(32, 32));
+    r.auto(false);
+    let game = r.add("Baldur's Gate 3");
+    let art = r.ctx.apply_artwork(&game.id, BG3).unwrap().artwork.unwrap();
+    assert!(art.cover && art.icon && art.icon_checked);
+    let icon = r.ctx.get_art(&game.id, "icon").unwrap().expect("the icon");
+    assert!(icon.starts_with("data:image/jpeg;base64,"));
+    let decoded = decode(&icon);
+    assert_eq!((decoded.width(), decoded.height()), (32, 32), "kept at the size Steam serves; never enlarged");
+    let dir = r.ctx.data_dir.join("artwork").join(&game.id);
+    let stored = fs::read(dir.join("icon.jpg")).unwrap();
+    assert!(stored.starts_with(&[0xFF, 0xD8]) && stored != png(32, 32), "decoded and written out again as a JPEG, not the downloaded bytes");
+    let asked: Vec<String> = r.steam.urls().into_iter().filter(|u| u.contains("/steamcommunity/public/images/apps/")).collect();
+    assert_eq!(asked, vec![format!("https://cdn.akamai.steamstatic.com/{}", icon_url_part(BG3))]);
+    assert!(r.steam.urls().iter().all(|u| is_allowed_url(u)));
+    assert_eq!(serde_json::to_value(r.game(&game.id).artwork.unwrap()).unwrap()["icon"], true);
+
+    // Cleared with the rest; removed with the game.
+    r.ctx.clear_artwork(&game.id).unwrap();
+    assert_eq!(r.ctx.get_art(&game.id, "icon").unwrap(), None);
+    assert!(!dir.exists());
+    r.ctx.apply_artwork(&game.id, BG3).unwrap();
+    assert!(dir.join("icon.jpg").is_file());
+    r.ctx.remove_game(&game.id).unwrap();
+    assert!(!dir.exists());
+
+    // The automatic match brings the icon too.
+    r.auto(true);
+    let auto = r.add("Baldur's Gate 3");
+    assert!(r.wait_for_art(&auto.id).icon);
+}
+
+#[test]
+fn a_missing_or_unusable_icon_never_fails_the_artwork() {
+    // No icon named by Steam.
+    let r = rig();
+    r.serve_bg3();
+    r.auto(false);
+    let game = r.add("Baldur's Gate 3");
+    r.steam.on("GetItems", 200, serde_json::json!({ "response": { "store_items": [{ "success": 1, "appid": BG3, "name": "Baldur's Gate 3", "assets": {} }] } }).to_string());
+    let art = r.ctx.apply_artwork(&game.id, BG3).unwrap().artwork.unwrap();
+    assert!(art.cover && !art.icon && art.icon_checked, "Steam answered: there is none");
+    assert_eq!(r.ctx.get_art(&game.id, "icon").unwrap(), None);
+
+    // Named, but the file is missing / too large / not an image / behind a redirect / rate limited.
+    for (what, status, body) in [
+        ("missing", 404u16, Vec::new()),
+        ("too large", 200, vec![7u8; 256 * 1024 + 1]),
+        ("not an image", 200, b"<html>oops</html>".to_vec()),
+        ("rate limited", 429, Vec::new()),
+    ] {
+        let r = rig();
+        r.serve_bg3();
+        serve_icon_lookup(&r, BG3);
+        r.steam.on(&icon_url_part(BG3), status, body);
+        r.auto(false);
+        let game = r.add("Baldur's Gate 3");
+        let art = r.ctx.apply_artwork(&game.id, BG3).unwrap_or_else(|e| panic!("{what}: the apply failed: {e}")).artwork.unwrap();
+        assert!(art.cover && art.hero && art.logo && !art.icon, "{what}");
+        assert!(!r.ctx.data_dir.join("artwork").join(&game.id).join("icon.jpg").exists(), "{what}");
+    }
+    let r = rig();
+    r.serve_bg3();
+    serve_icon_lookup(&r, BG3);
+    r.steam.redirect(&icon_url_part(BG3), "https://evil.example/icon.jpg");
+    r.auto(false);
+    let game = r.add("Baldur's Gate 3");
+    assert!(!r.ctx.apply_artwork(&game.id, BG3).unwrap().artwork.unwrap().icon);
+    assert!(r.steam.urls().iter().all(|u| is_allowed_url(u)), "the redirect was not followed");
+
+    // An unexpectedly big picture is shrunk to icon size (and a small one is never enlarged, as above).
+    let r = rig();
+    r.serve_bg3();
+    serve_icon_lookup(&r, BG3);
+    r.steam.on(&icon_url_part(BG3), 200, jpeg(600, 600));
+    r.auto(false);
+    let game = r.add("Baldur's Gate 3");
+    assert!(r.ctx.apply_artwork(&game.id, BG3).unwrap().artwork.unwrap().icon);
+    let shrunk = decode(&r.ctx.get_art(&game.id, "icon").unwrap().unwrap());
+    assert_eq!((shrunk.width(), shrunk.height()), (256, 256));
+}
+
+#[test]
+fn games_matched_before_icons_existed_get_theirs_in_the_background() {
+    let r = rig();
+    r.auto(false);
+    // (Achievement summaries are a separate background job; keep it out of the request counts.)
+    r.ctx.update_settings(&SettingsPatch { achievements: Some(false), ..Default::default() }).unwrap();
+    // Three games as an earlier version left them: Steam artwork, no icon, never asked.
+    let old = |name: &str, app_id: u32| {
+        let game = r.add(name);
+        let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, icon: false, icon_checked: false, rev: "old".into() };
+        r.ctx.library.lock().unwrap().set_artwork(&game.id, Some(art)).unwrap();
+        game
+    };
+    let (a, b, none) = (old("Game A", 11), old("Game B", 12), old("Game C", 13));
+    let unmatched = r.add("Unmatched Game");
+    serve_icon_lookup(&r, 11);
+    serve_icon_lookup(&r, 12);
+    r.steam.on(&icon_url_part(11), 200, jpeg(32, 32));
+    r.steam.on(&icon_url_part(12), 200, jpeg(32, 32));
+    r.steam.on("%22appid%22%3A13%7D", 200, serde_json::json!({ "response": { "store_items": [{ "success": 1, "appid": 13, "assets": {} }] } }).to_string());
+
+    // With automatic artwork off, nothing is fetched.
+    r.ctx.startup();
+    r.settle();
+    assert!(r.steam.urls().is_empty(), "{:?}", r.steam.urls());
+
+    // Switched on: the icons arrive, `rev` changes so the interface reloads, and the
+    // rest of the artwork is left as it was.
+    r.auto(true);
+    r.settle();
+    for game in [&a, &b] {
+        let art = r.game(&game.id).artwork.unwrap();
+        assert!(art.icon && art.icon_checked && art.cover && art.rev != "old", "{art:?}");
+        assert!(r.ctx.get_art(&game.id, "icon").unwrap().is_some());
+    }
+    let art = r.game(&none.id).artwork.unwrap();
+    assert!(!art.icon && art.icon_checked && art.rev == "old", "Steam has none for it: noted, nothing else changed");
+    assert_eq!(r.steam.count("images/apps/"), 2);
+    assert!(r.steam.urls().iter().all(|u| !u.contains("Game+") && !u.contains("Game%20A")), "only app ids were sent");
+    let _ = unmatched;
+
+    // The next start has nothing left to do for them.
+    let before = r.steam.urls().len();
+    r.ctx.startup();
+    r.settle();
+    assert_eq!(r.steam.urls().len(), before, "everything has had its definite answer");
+
+    // Steam limiting requests stops the whole batch, and the games stay owed.
+    let r = rig();
+    r.auto(false);
+    let owed: Vec<Game> = (0..4)
+        .map(|i| {
+            let game = r.add(&format!("Owed {i}"));
+            let art = Artwork { source: "steam".into(), app_id: 100 + i, name: "x".into(), cover: true, hero: false, logo: false, icon: false, icon_checked: false, rev: "old".into() };
+            r.ctx.library.lock().unwrap().set_artwork(&game.id, Some(art)).unwrap();
+            game
+        })
+        .collect();
+    r.steam.on("GetItems", 429, "");
+    r.auto(true);
+    r.settle();
+    assert_eq!(r.steam.count("GetItems"), 1, "{:?}", r.steam.urls());
+    assert!(owed.iter().all(|g| !r.game(&g.id).artwork.unwrap().icon_checked));
+    // A game whose match has been cleared in the meantime gets nothing written.
+    let game = &owed[0];
+    r.ctx.clear_artwork(&game.id).unwrap();
+    assert_eq!(r.ctx.backfill_icon(game, 100), AutoMatch::Unavailable);
+    assert_eq!(r.game(&game.id).artwork, None);
+}

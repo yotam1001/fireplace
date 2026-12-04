@@ -57,7 +57,7 @@ impl Rig {
         fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
         let game = self.ctx.add_game(&GameInput { name: name.into(), exe_path: exe.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         if let Some(app_id) = app_id {
-            let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, rev: "r1".into() };
+            let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, icon: true, icon_checked: true, rev: "r1".into() };
             self.ctx.library.lock().unwrap().set_artwork(&game.id, Some(art)).unwrap();
         }
         self.ctx.game(&game.id).unwrap()

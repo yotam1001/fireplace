@@ -404,3 +404,59 @@ export function standInAchievementIcon(seedText: string, unlocked: boolean): str
     return c.toDataURL('image/png')
   })
 }
+
+/**
+ * A game's small store icon: opaque, square, on its own dark ground, saved as a small JPEG like
+ * the real ones (which are roughly 32 to 64 pixels across).
+ */
+export function standInGameIcon(name: string): string {
+  return once(`gameicon:${name}`, () => {
+    const t = themeFor(name)
+    const r = seededRandom(hashName(`gameicon:${name}`))
+    const [c, ctx] = canvas(64, 64)
+    ctx.fillStyle = t.ink
+    ctx.fillRect(0, 0, 64, 64)
+    const glow = ctx.createRadialGradient(32, 36, 2, 32, 34, 40)
+    glow.addColorStop(0, `${t.sky[2]}`)
+    glow.addColorStop(0.55, `${t.sky[1]}`)
+    glow.addColorStop(1, t.ink)
+    ctx.fillStyle = glow
+    ctx.fillRect(0, 0, 64, 64)
+    // An emblem only, no lettering: these must not be mistaken for the monogram tile they replace.
+    ctx.fillStyle = t.glow
+    ctx.strokeStyle = t.glow
+    ctx.lineWidth = 4
+    ctx.lineJoin = 'round'
+    ctx.shadowColor = 'rgba(0,0,0,.6)'
+    ctx.shadowBlur = 6
+    const kind = Math.floor(r() * 4)
+    ctx.beginPath()
+    if (kind === 0) {
+      ctx.arc(32, 30, 15, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillRect(8, 48, 48, 4)
+    } else if (kind === 1) {
+      ctx.moveTo(8, 52)
+      ctx.lineTo(24, 22)
+      ctx.lineTo(34, 38)
+      ctx.lineTo(44, 14)
+      ctx.lineTo(56, 52)
+      ctx.closePath()
+      ctx.fill()
+    } else if (kind === 2) {
+      ctx.arc(32, 32, 18, Math.PI * 0.15, Math.PI * 1.85)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(32, 32, 6, 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      ctx.moveTo(18, 52)
+      ctx.lineTo(18, 30)
+      ctx.arc(32, 30, 14, Math.PI, 0)
+      ctx.lineTo(46, 52)
+      ctx.stroke()
+      ctx.fillRect(29, 34, 6, 18)
+    }
+    return c.toDataURL('image/jpeg', 0.88)
+  })
+}

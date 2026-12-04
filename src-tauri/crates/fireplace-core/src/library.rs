@@ -654,7 +654,7 @@ mod tests {
         lib.record_session(&g.id, now, 90).unwrap();
         lib.record_session(&g.id, now, 30).unwrap();
         lib.set_backup_status(&g.id, BackupStatus { at: iso(now), state: BackupState::Ok, message: "done".into(), queue_reason: None }).unwrap();
-        let art = Artwork { source: "steam".into(), app_id: 367520, name: "Hollow Knight".into(), cover: true, hero: true, logo: false, rev: "ab12".into() };
+        let art = Artwork { source: "steam".into(), app_id: 367520, name: "Hollow Knight".into(), cover: true, hero: true, logo: false, icon: true, icon_checked: true, rev: "ab12".into() };
         lib.set_artwork(&g.id, Some(art.clone())).unwrap();
 
         let reloaded = store(dir.path());

@@ -18,8 +18,8 @@ TypeScript interface.
 - Per game: name, launch arguments, working directory, cover art (your own image, or
   the executable's icon), and one or more save folders.
 - Artwork from Steam: when you add a game, Fireplace looks its title up in Steam's
-  public store and, if exactly that game is there, downloads its cover, banner and
-  logo. If the match is not certain it does nothing, and you can search and pick by
+  public store and, if exactly that game is there, downloads its cover, banner,
+  logo and small icon. If the match is not certain it does nothing, and you can search and pick by
   hand from the game's page. Turn **automatic artwork** off in Settings and no lookup
   is made unless you search yourself; turning it on looks up the games that have none.
   The game's title is the only thing sent (no account, no key, nothing about your PC),
