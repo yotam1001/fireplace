@@ -347,3 +347,60 @@ export function standInIcon(name: string): string {
     return c.toDataURL('image/png')
   })
 }
+
+/** An achievement badge: a coloured tile with a simple emblem; grey when locked. */
+export function standInAchievementIcon(seedText: string, unlocked: boolean): string {
+  return once(`ach:${seedText}:${unlocked}`, () => {
+    const seed = hashName(seedText)
+    const r = seededRandom(seed)
+    const [c, ctx] = canvas(64, 64)
+    const hue = seed % 360
+    if (!unlocked) ctx.filter = 'grayscale(1) brightness(0.62) contrast(0.9)'
+    const g = ctx.createLinearGradient(0, 0, 64, 64)
+    g.addColorStop(0, `hsl(${hue} 62% 46%)`)
+    g.addColorStop(1, `hsl(${(hue + 40) % 360} 58% 22%)`)
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, 64, 64)
+    ctx.fillStyle = `hsl(${(hue + 20) % 360} 80% 82%)`
+    ctx.strokeStyle = ctx.fillStyle
+    ctx.lineWidth = 4
+    ctx.lineJoin = 'round'
+    const kind = Math.floor(r() * 5)
+    ctx.beginPath()
+    if (kind === 0) {
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5
+        const rad = i % 2 ? 9 : 20
+        ctx.lineTo(32 + Math.cos(a) * rad, 33 + Math.sin(a) * rad)
+      }
+      ctx.closePath()
+      ctx.fill()
+    } else if (kind === 1) {
+      ctx.moveTo(32, 12)
+      ctx.lineTo(50, 32)
+      ctx.lineTo(32, 52)
+      ctx.lineTo(14, 32)
+      ctx.closePath()
+      ctx.fill()
+    } else if (kind === 2) {
+      ctx.arc(32, 32, 17, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(32, 32, 6, 0, Math.PI * 2)
+      ctx.fill()
+    } else if (kind === 3) {
+      ctx.moveTo(16, 50)
+      ctx.lineTo(16, 30)
+      ctx.arc(32, 30, 16, Math.PI, 0)
+      ctx.lineTo(48, 50)
+      ctx.stroke()
+    } else {
+      ctx.moveTo(32, 13)
+      ctx.lineTo(51, 48)
+      ctx.lineTo(13, 48)
+      ctx.closePath()
+      ctx.fill()
+    }
+    return c.toDataURL('image/png')
+  })
+}

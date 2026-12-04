@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { api, errorText } from '../api'
 import { formatBytes, formatDateTime, formatPlaytime, formatRelative, formatSession } from '../format'
 import { destinationUsable, saveHealth, uploadingIds } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import { useNow } from '../lib/virtual'
 import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion } from '../types'
+import { AchievementsCard, AchievementsPanel } from './Achievements'
+import { ActivityCard, ActivityPanel } from './Activity'
 import { Backdrop, Cover, GameTitle, useTint } from './Cover'
 import { ConfirmDialog } from './dialogs'
 import { useGameActions, useLaunching } from './GameActions'
@@ -19,13 +21,23 @@ interface Props {
   onOpenSettings: () => void
   /** Development deep link: open the restore confirmation for the newest backup. */
   restoreOnOpen?: boolean
+  /** Ask the page to show a tab (an unlock toast was pressed, a deep link). A new `n` asks again. */
+  tabRequest?: { tab: GameTab; n: number }
 }
+
+export type GameTab = 'overview' | 'saves' | 'achievements' | 'activity'
+const TABS: [GameTab, string][] = [
+  ['overview', 'Overview'],
+  ['saves', 'Saves'],
+  ['achievements', 'Achievements'],
+  ['activity', 'Activity']
+]
 
 const KIND_LABEL: Record<BackupSummary['kind'], string> = { manual: 'Manual', auto: 'After playing', safety: 'Before a restore' }
 
 type Op = 'backup' | 'restore' | 'upload'
 
-export function GameDetail({ game, state, morph, onBack, onOpenSettings, restoreOnOpen = false }: Props) {
+export function GameDetail({ game, state, morph, onBack, onOpenSettings, restoreOnOpen = false, tabRequest }: Props) {
   const notify = useToast()
   const actions = useGameActions()
   const launching = useLaunching().includes(game.id)
@@ -55,6 +67,25 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   const [folderWork, setFolderWork] = useState(false)
   const [folderError, setFolderError] = useState<string | null>(null)
   const wantsRestore = useRef(restoreOnOpen)
+  const [tab, setTab] = useState<GameTab>(restoreOnOpen ? 'saves' : (tabRequest?.tab ?? 'overview'))
+  useEffect(() => {
+    if (tabRequest) setTab(tabRequest.tab)
+  }, [tabRequest?.n]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tabs are one tab stop; the arrow keys move between them and show the one they land on.
+  const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const at = TABS.findIndex(([key]) => key === tab)
+    let next = at
+    if (e.key === 'ArrowRight') next = (at + 1) % TABS.length
+    else if (e.key === 'ArrowLeft') next = (at - 1 + TABS.length) % TABS.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = TABS.length - 1
+    else return
+    e.preventDefault()
+    const key = (TABS[next] as [GameTab, string])[0]
+    setTab(key)
+    e.currentTarget.querySelector<HTMLElement>(`#tab-${key}`)?.focus()
+  }
 
   const act = async (work: () => Promise<unknown>) => {
     try {
@@ -292,10 +323,19 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           <dt>Time played</dt>
           <dd>{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : 'None yet'}</dd>
         </div>
-        <div>
-          <dt>Added</dt>
-          <dd>{formatRelative(game.addedAt)}</dd>
-        </div>
+        {game.achievements ? (
+          <div>
+            <dt>Achievements</dt>
+            <dd>
+              {game.achievements.unlocked} of {game.achievements.total}
+            </dd>
+          </div>
+        ) : (
+          <div>
+            <dt>Added</dt>
+            <dd>{formatRelative(game.addedAt)}</dd>
+          </div>
+        )}
         <div className="stat-saves">
           <dt>Saves</dt>
           <dd>
@@ -306,7 +346,107 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
         </div>
       </dl>
 
-      <div className="game-cols">
+      <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey}>
+        {TABS.map(([key, label]) => (
+          <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
+            {label}
+            {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} />}
+            {key === 'achievements' && game.achievements && (
+              <span className="tab-count">
+                {game.achievements.unlocked}/{game.achievements.total}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'overview' && (
+        <div className="overview tabpanel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+          {/* Saves lead: keeping them safe is what this launcher is for. */}
+          <section className="panel card-panel saves-card" aria-labelledby="saves-card-head">
+            <header className="panel-head">
+              <div className="panel-titles">
+                <h2 id="saves-card-head">Saves</h2>
+              </div>
+              <Chip tone={health.tone} title={health.detail}>
+                {health.label}
+              </Chip>
+            </header>
+            {stage ? <Working label={stage} fraction={fraction} /> : <p className="saves-card-line">{health.detail}</p>}
+            {hasFolders && (
+              <dl className="facts facts-row">
+                <div>
+                  <dt>Latest backup</dt>
+                  <dd>{list[0] ? formatRelative(list[0].createdAt) : backups ? 'None yet' : '…'}</dd>
+                </div>
+                <div>
+                  <dt>Kept</dt>
+                  <dd>{backups ? `${list.length} of ${state.settings.retention}` : '…'}</dd>
+                </div>
+                <div>
+                  <dt>Save folders</dt>
+                  <dd>{game.saveFolders.length}</dd>
+                </div>
+              </dl>
+            )}
+            <div className="row">
+              {hasFolders ? (
+                <button className="btn btn-primary" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
+                  {op === 'backup' ? <Spinner /> : <Icon name="upload" />}
+                  {op === 'backup' ? 'Backing up…' : 'Back up now'}
+                </button>
+              ) : (
+                <button className="btn btn-primary" onClick={browseFolder} disabled={folderWork || picking}>
+                  <Icon name="plus" /> Add a save folder
+                </button>
+              )}
+              <button className="btn" onClick={() => setTab('saves')}>
+                {hasFolders ? 'Backups and restore' : suggestions.length > 0 ? `${suggestions.length} likely ${suggestions.length === 1 ? 'folder' : 'folders'} found` : 'Set up saves'}
+              </button>
+            </div>
+            {folderError && (
+              <p className="field-error" role="alert">
+                {folderError}
+              </p>
+            )}
+          </section>
+
+          <AchievementsCard game={game} state={state} onMore={() => setTab('achievements')} />
+          <ActivityCard game={game} running={running} onMore={() => setTab('activity')} />
+
+        <section className="panel" aria-labelledby="launch-head">
+          <header className="panel-head">
+            <div className="panel-titles">
+              <h2 id="launch-head">Launch details</h2>
+            </div>
+            <button className="btn btn-small" onClick={() => actions.edit(game)}>
+              <Icon name="pencil" size={14} /> Edit
+            </button>
+          </header>
+          <dl className="facts">
+            <div>
+              <dt>Executable</dt>
+              <dd className="mono path">{game.exePath}</dd>
+            </div>
+            {game.args && (
+              <div>
+                <dt>Arguments</dt>
+                <dd className="mono path">{game.args}</dd>
+              </div>
+            )}
+            {game.cwd && (
+              <div>
+                <dt>Working directory</dt>
+                <dd className="mono path">{game.cwd}</dd>
+              </div>
+            )}
+          </dl>
+        </section>
+        </div>
+      )}
+
+      {tab === 'saves' && (
+      <div className="game-cols tabpanel" role="tabpanel" id="panel-saves" aria-labelledby="tab-saves">
         <section className="panel saves-panel" id="saves" aria-labelledby="saves-head">
           <header className="panel-head">
             <div className="panel-titles">
@@ -536,37 +676,21 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               </div>
             )}
           </section>
-
-          <section className="panel" aria-labelledby="launch-head">
-            <header className="panel-head">
-              <div className="panel-titles">
-                <h2 id="launch-head">Launch details</h2>
-              </div>
-              <button className="btn btn-small" onClick={() => actions.edit(game)}>
-                <Icon name="pencil" size={14} /> Edit
-              </button>
-            </header>
-            <dl className="facts">
-              <div>
-                <dt>Executable</dt>
-                <dd className="mono path">{game.exePath}</dd>
-              </div>
-              {game.args && (
-                <div>
-                  <dt>Arguments</dt>
-                  <dd className="mono path">{game.args}</dd>
-                </div>
-              )}
-              {game.cwd && (
-                <div>
-                  <dt>Working directory</dt>
-                  <dd className="mono path">{game.cwd}</dd>
-                </div>
-              )}
-            </dl>
-          </section>
         </div>
       </div>
+      )}
+
+      {tab === 'achievements' && (
+        <div className="game-tab tabpanel" role="tabpanel" id="panel-achievements" aria-labelledby="tab-achievements">
+          <AchievementsPanel game={game} state={state} onOpenSettings={onOpenSettings} />
+        </div>
+      )}
+
+      {tab === 'activity' && (
+        <div className="game-tab tabpanel" role="tabpanel" id="panel-activity" aria-labelledby="tab-activity">
+          <ActivityPanel game={game} running={running} />
+        </div>
+      )}
 
       {restoreTarget && (
         <ConfirmDialog title="Restore this backup?" confirmLabel="Roll back to this backup" workingLabel="Restoring…" danger onClose={() => setRestoreTarget(null)} onConfirm={restore}>

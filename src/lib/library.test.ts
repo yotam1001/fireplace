@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
 import { destinationUsable, filterGames, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
+import { completion, filterAchievements, isMasked, latestUnlocks, rarityLabel, sortAchievements } from './achievements'
+import { dailyTotals, formatDuration, summarizeActivity, timeAxis } from './sessions'
+import type { Achievement } from '../types'
 import type { AppState, Game } from '../types'
 
 const game = (over: Partial<Game>): Game => ({
   id: 'a', name: 'Alpha', exePath: 'D:\\Games\\Alpha\\Alpha.exe', args: '', cwd: '', coverFile: '', saveFolders: [], backupKey: 'alpha',
-  addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, ...over
+  addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, achievements: null, ...over
 })
 const state = (over: Partial<AppState> = {}): AppState => ({
   games: [], running: [], uploading: [], runningSince: {}, queueBytes: 0, queueWarning: null, notices: [], busy: [], pendingUploads: 0, destinationReady: true,
-  settings: { destination: 'gdrive', localFolder: '', retention: 10, autoBackupOnExit: true, gdriveClientId: '', gdriveRootFolder: 'GameSaves', gdriveAccountEmail: '', autoArtwork: true },
+  settings: { destination: 'gdrive', localFolder: '', retention: 10, autoBackupOnExit: true, gdriveClientId: '', gdriveRootFolder: 'GameSaves', gdriveAccountEmail: '', autoArtwork: true, achievements: true },
   drive: { hasClientId: true, hasClientSecret: true, connected: true, needsReconnect: false, problem: null, accountEmail: '', connecting: false },
   ...over
 })
@@ -101,5 +104,90 @@ describe('round two helpers', () => {
     expect(formatSession('2026-01-01T11:42:00Z', now)).toBe('18 min')
     expect(formatSession('2026-01-01T10:55:00Z', now)).toBe('1 h 05 min')
     expect(formatSession(undefined, now)).toBeNull()
+  })
+})
+
+const ach = (over: Partial<Achievement>): Achievement => ({ id: 'a', name: 'A', description: '', hidden: false, unlocked: false, unlockedAt: null, globalPercent: null, progress: null, ...over })
+
+describe('achievements', () => {
+  const items = [
+    ach({ id: 'old', name: 'Old', unlocked: true, unlockedAt: '2026-01-01T00:00:00Z', globalPercent: 60 }),
+    ach({ id: 'new', name: 'New', unlocked: true, unlockedAt: '2026-03-01T00:00:00Z', globalPercent: 2.5 }),
+    ach({ id: 'notime', name: 'No time', unlocked: true, globalPercent: 30 }),
+    ach({ id: 'near', name: 'Near', progress: { current: 9, max: 10 }, globalPercent: 5 }),
+    ach({ id: 'common', name: 'Common', globalPercent: 80 }),
+    ach({ id: 'secret', name: 'Secret', hidden: true, globalPercent: 0.04 }),
+    ach({ id: 'unknown', name: 'Unknown' })
+  ]
+  it('puts the latest unlocks first, then the locked ones closest to done, hidden last', () => {
+    expect(sortAchievements(items, 'recent').map((a) => a.id)).toEqual(['new', 'old', 'notime', 'near', 'common', 'unknown', 'secret'])
+  })
+  it('sorts by rarity with unknown figures last, and by name', () => {
+    expect(sortAchievements(items, 'rarest').map((a) => a.id)).toEqual(['secret', 'new', 'near', 'notime', 'old', 'common', 'unknown'])
+    expect(sortAchievements(items, 'name')[0]?.id).toBe('common')
+  })
+  it('filters, picks the latest unlocks and masks hidden locked ones', () => {
+    expect(filterAchievements(items, 'unlocked')).toHaveLength(3)
+    expect(filterAchievements(items, 'locked')).toHaveLength(4)
+    expect(latestUnlocks(items, 2).map((a) => a.id)).toEqual(['new', 'old'])
+    expect(isMasked(items[5] as Achievement, false)).toBe(true)
+    expect(isMasked(items[5] as Achievement, true)).toBe(false)
+    expect(isMasked(ach({ hidden: true, unlocked: true }), false)).toBe(false)
+  })
+  it('describes rarity and completion', () => {
+    expect(rarityLabel(3.44)).toBe('3.4% of players')
+    expect(rarityLabel(41.6)).toBe('42% of players')
+    expect(rarityLabel(0.04)).toBe('Under 0.1% of players')
+    expect(rarityLabel(null)).toBeNull()
+    expect(completion({ total: 32, unlocked: 12, updatedAt: '' })).toBeCloseTo(0.375)
+    expect(completion(null)).toBeNull()
+    expect(completion({ total: 0, unlocked: 0, updatedAt: '' })).toBeNull()
+  })
+  it('sorts the library by share complete, games without data last', () => {
+    const half = game({ id: 'half', name: 'Half', achievements: { total: 10, unlocked: 5, updatedAt: '' } })
+    const full = game({ id: 'full', name: 'Full', achievements: { total: 4, unlocked: 4, updatedAt: '' } })
+    const none = game({ id: 'none', name: 'Aaa' })
+    expect(sortGames([none, half, full], 'achievements').map((g) => g.id)).toEqual(['full', 'half', 'none'])
+  })
+})
+
+describe('sessions', () => {
+  // Local times, so the test does not depend on the machine's time zone.
+  const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).toISOString()
+  const now = new Date(2026, 2, 20, 18, 0)
+  const sessions = [
+    { startedAt: at(2026, 3, 20, 10), seconds: 3600 },
+    { startedAt: at(2026, 3, 19, 23, 30), seconds: 3600 },
+    { startedAt: at(2026, 3, 10, 9), seconds: 1800 },
+    { startedAt: at(2026, 1, 5, 9), seconds: 7200 }
+  ]
+  it('totals each day and splits a session that runs past midnight', () => {
+    const days = dailyTotals(sessions, 14, now)
+    expect(days).toHaveLength(14)
+    expect(days[13]?.seconds).toBe(3600 + 1800)
+    expect(days[12]?.seconds).toBe(1800)
+    expect(days[13]?.sessions).toBe(1)
+    expect(days[12]?.sessions).toBe(1)
+    expect(days[3]?.seconds).toBe(1800)
+    expect(days.reduce((n, d) => n + d.seconds, 0)).toBe(3600 + 3600 + 1800)
+  })
+  it('summarises the week, the average and the longest session', () => {
+    const s = summarizeActivity(sessions, now)
+    expect(s.weekSeconds).toBe(7200)
+    expect(s.previousWeekSeconds).toBe(1800)
+    expect(s.recentCount).toBe(3)
+    expect(s.averageSeconds).toBe(3000)
+    expect(s.longestSeconds).toBe(7200)
+    expect(s.activeDays).toBe(3)
+    expect(summarizeActivity([], now).averageSeconds).toBe(0)
+  })
+  it('formats lengths and picks clean axis ticks', () => {
+    expect(formatDuration(0)).toBe('none')
+    expect(formatDuration(20)).toBe('under a minute')
+    expect(formatDuration(45 * 60)).toBe('45 min')
+    expect(formatDuration(125 * 60)).toBe('2 h 05 min')
+    expect(timeAxis(2.4 * 3600)).toEqual({ top: 3 * 3600, ticks: [0, 3600, 7200, 10800], unit: 'h' })
+    expect(timeAxis(7.5 * 3600).ticks).toEqual([0, 3 * 3600, 6 * 3600, 9 * 3600])
+    expect(timeAxis(25 * 60)).toEqual({ top: 30 * 60, ticks: [0, 600, 1200, 1800], unit: 'min' })
   })
 })

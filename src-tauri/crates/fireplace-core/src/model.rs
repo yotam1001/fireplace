@@ -86,6 +86,49 @@ pub struct Artwork {
     pub rev: String,
 }
 
+/// A game's achievement counts, kept with the game so that showing them costs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementSummary {
+    pub total: u32,
+    pub unlocked: u32,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementProgress {
+    pub current: u64,
+    pub max: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Achievement {
+    /// The achievement's API name, as Steam and the local unlock files use it.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub hidden: bool,
+    pub unlocked: bool,
+    /// ISO time, when unlocked and the time is known.
+    pub unlocked_at: Option<String>,
+    /// Share of all players who have it (0-100), when Steam says.
+    pub global_percent: Option<f64>,
+    pub progress: Option<AchievementProgress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementList {
+    pub app_id: Option<u32>,
+    /// Where unlocks were read from, e.g. "GSE Saves"; `None` when no local file was found.
+    pub source: Option<String>,
+    pub items: Vec<Achievement>,
+    /// Why the list is empty or incomplete. Not a failure of the call.
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
@@ -118,6 +161,8 @@ pub struct Game {
     pub artwork: Option<Artwork>,
     #[serde(default)]
     pub favorite: bool,
+    #[serde(default)]
+    pub achievements: Option<AchievementSummary>,
     /// True once Steam has given a definite answer for this game (matched or not), so
     /// it is not asked again by itself.
     #[serde(default)]
@@ -178,6 +223,10 @@ pub struct Settings {
     /// no artwork request unless the user searches for one.
     #[serde(default = "default_true")]
     pub auto_artwork: bool,
+    /// Read the local achievement files and ask Steam for achievement names. When
+    /// off, neither happens.
+    #[serde(default = "default_true")]
+    pub achievements: bool,
 }
 
 fn default_true() -> bool {
@@ -195,6 +244,7 @@ impl Default for Settings {
             gdrive_root_folder: "GameSaves".into(),
             gdrive_account_email: String::new(),
             auto_artwork: true,
+            achievements: true,
         }
     }
 }
@@ -209,6 +259,7 @@ pub struct SettingsPatch {
     pub gdrive_client_id: Option<String>,
     pub gdrive_root_folder: Option<String>,
     pub auto_artwork: Option<bool>,
+    pub achievements: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

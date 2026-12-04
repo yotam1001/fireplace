@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fireplace_core::backup::{BackupOutcome, FlushReport, RestoreOutcome};
 use fireplace_core::library::{clean_exe_path, default_game_name};
-use fireplace_core::model::{BackupKind, Game, GameInput, GamePatch, SaveSuggestion, ScanCandidate, Settings, SettingsPatch};
+use fireplace_core::model::{AchievementList, BackupKind, Game, GameInput, GamePatch, SaveSuggestion, ScanCandidate, Settings, SettingsPatch};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -179,6 +179,31 @@ pub async fn get_art(app: AppHandle, game_id: String, kind: String) -> CmdResult
 #[tauri::command]
 pub async fn match_all_artwork(app: AppHandle) -> CmdResult<usize> {
     run(&app, |c| Ok(c.match_all_artwork())).await
+}
+
+#[tauri::command]
+pub async fn list_sessions(app: AppHandle, game_id: String) -> CmdResult<Vec<crate::history::PlaySession>> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.list_sessions(&game_id)).await
+}
+
+#[tauri::command]
+pub async fn get_achievements(app: AppHandle, game_id: String) -> CmdResult<AchievementList> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.get_achievements(&game_id)).await
+}
+
+#[tauri::command]
+pub async fn refresh_achievements(app: AppHandle, game_id: String) -> CmdResult<AchievementList> {
+    check_id(&game_id)?;
+    run(&app, move |c| c.refresh_achievements(&game_id)).await
+}
+
+#[tauri::command]
+pub async fn get_achievement_icon(app: AppHandle, game_id: String, achievement_id: String, unlocked: bool) -> CmdResult<Option<String>> {
+    check_id(&game_id)?;
+    check_text(&achievement_id, 128, "achievement id")?;
+    run(&app, move |c| c.get_achievement_icon(&game_id, &achievement_id, unlocked)).await
 }
 
 #[tauri::command]

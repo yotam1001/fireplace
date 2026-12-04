@@ -3,6 +3,7 @@
 mod app;
 mod art;
 mod commands;
+mod history;
 mod instance;
 mod launch;
 mod secrets;
@@ -102,6 +103,10 @@ pub fn run() {
             commands::clear_artwork,
             commands::get_art,
             commands::match_all_artwork,
+            commands::list_sessions,
+            commands::get_achievements,
+            commands::refresh_achievements,
+            commands::get_achievement_icon,
             commands::launch_game,
             commands::stop_game,
             commands::set_favorite,

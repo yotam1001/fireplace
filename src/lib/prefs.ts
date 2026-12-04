@@ -27,7 +27,7 @@ function read(): Prefs {
     const merged = { ...DEFAULTS, ...parsed }
     merged.coverSize = Math.min(COVER_MAX, Math.max(COVER_MIN, Number(merged.coverSize) || DEFAULTS.coverSize))
     if (!['grid', 'list'].includes(merged.layout)) merged.layout = DEFAULTS.layout
-    if (!['recent', 'name', 'playtime', 'added'].includes(merged.sort)) merged.sort = DEFAULTS.sort
+    if (!['recent', 'name', 'playtime', 'added', 'achievements'].includes(merged.sort)) merged.sort = DEFAULTS.sort
     if (!['all', 'favorites', 'running', 'unplayed', 'attention'].includes(merged.filter)) merged.filter = DEFAULTS.filter
     merged.sortReverse = Boolean(merged.sortReverse)
     return merged

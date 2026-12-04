@@ -7,6 +7,7 @@
 //   dest=local                                      back up to a folder instead of Drive
 //   games=0                                         start with an empty library (first run)
 //   games=600                                       a generated library of that many games (performance work)
+//   achievements=off                                start with achievements turned off in Settings
 //   notice=1                                        start with a one-time notice showing
 //   pending=<n>                                     backups waiting to upload (default: 2)
 //   chrome=native                                   pretend Windows still draws its own title bar
@@ -16,8 +17,9 @@
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { hashName, seededRandom } from '../lib/art'
-import type { AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings } from '../types'
-import { standInCover, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
+import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings } from '../types'
+import { mockAchievements, mockSessions } from './mockExtras'
+import { standInAchievementIcon, standInCover, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
 
 type MockGame = Game
 type MockSettings = Settings
@@ -120,7 +122,8 @@ function seedGame(s: Seed, i: number): MockGame {
     artwork: s.art ? artworkFor(s.name, s.art !== 'nologo') : null,
     favorite: Boolean(s.fav),
     pendingUploads: s.backup?.[0] === 'queued' ? 1 : 0,
-    artworkChecked: true
+    artworkChecked: true,
+    achievements: null
   }
 }
 
@@ -147,7 +150,8 @@ export function installMockBackend(): void {
     gdriveClientId: drive.hasClientId ? '482913057716-k3v9s0q2m7.apps.googleusercontent.com' : '',
     gdriveRootFolder: 'GameSaves',
     gdriveAccountEmail: drive.accountEmail,
-    autoArtwork: true
+    autoArtwork: true,
+    achievements: params.get('achievements') !== 'off'
   }
   let running: string[] = empty ? [] : ['g1']
   const runningSince: Record<string, string> = empty ? {} : { g1: ago(0.31) }
@@ -158,6 +162,35 @@ export function installMockBackend(): void {
   let connectCancel: (() => void) | null = null
   let nextId = games.length + 1
   const backups = new Map<string, BackupSummary[]>()
+
+  // Achievements: generated once per game, then changed in place as "unlocks" happen.
+  const achievementLists = new Map<string, AchievementList>()
+  const achievementsOf = (g: MockGame): AchievementList => {
+    let list = achievementLists.get(g.id)
+    if (!list) {
+      list = mockAchievements(g.artwork?.name ?? g.name, Boolean(g.artwork), g.artwork?.appId ?? null)
+      achievementLists.set(g.id, list)
+    }
+    return list
+  }
+  const summarize = (g: MockGame) => {
+    const list = settings.achievements ? achievementsOf(g) : null
+    g.achievements = list && list.items.length > 0 ? { total: list.items.length, unlocked: list.items.filter((a) => a.unlocked).length, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } : null
+  }
+  // Earn the next locked achievement of a running game and announce it, as the real app does.
+  const unlockNext = (g: MockGame) => {
+    if (!settings.achievements || !running.includes(g.id)) return
+    const list = achievementsOf(g)
+    const next = list.source ? list.items.find((a) => !a.unlocked) : undefined
+    if (!next) return
+    next.unlocked = true
+    next.unlockedAt = new Date().toISOString()
+    next.progress = null
+    summarize(g)
+    if (g.achievements) g.achievements.updatedAt = next.unlockedAt
+    void emit('achievement-unlocked', { gameId: g.id, achievement: structuredClone(next) })
+    changed()
+  }
 
   const destinationReady = () => (settings.destination === 'local' ? settings.localFolder !== '' : drive.connected && !drive.needsReconnect)
   const snapshot = (): AppState =>
@@ -257,6 +290,14 @@ export function installMockBackend(): void {
     if (settings.autoBackupOnExit && g.saveFolders.length > 0) await takeBackup(g, 'auto')
   }
 
+  for (const g of games.slice(0, 40)) summarize(g)
+  // The game that starts out running earns two in quick succession, to show the queue.
+  const first = games[0]
+  if (first && running.includes(first.id)) {
+    window.setTimeout(() => unlockNext(first), Number(params.get('unlockAfter') ?? 5000))
+    window.setTimeout(() => unlockNext(first), Number(params.get('unlockAfter') ?? 5000) + 900)
+  }
+
   const catalogue = (): string[] => [...SEEDS.map((s) => s.name), 'Lanternwake II: Ashfall', 'Saltmarsh Cartographer: Low Tide', 'Vesper Circuit Turbo', 'Gate of Nine', 'Harbor Lights', 'Quiet Roads', 'Owl Hours: Night Shift']
 
   const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
@@ -302,7 +343,8 @@ export function installMockBackend(): void {
         artwork: null,
         favorite: false,
         pendingUploads: 0,
-        artworkChecked: false
+        artworkChecked: false,
+        achievements: null
       }
       games.push(g)
       icons.add(g.id)
@@ -412,6 +454,8 @@ export function installMockBackend(): void {
       const appId = Number(a.appId)
       const name = [...catalogue(), g.name, `${g.name}: Definitive Edition`, `${g.name} II`].find((n) => artworkFor(n).appId === appId) ?? g.name
       g.artwork = { ...artworkFor(name), rev: String(Date.now()) }
+      achievementLists.delete(g.id)
+      summarize(g)
       changed()
       return structuredClone(g)
     },
@@ -452,6 +496,7 @@ export function installMockBackend(): void {
       runningSince[g.id] = new Date().toISOString()
       g.lastPlayedAt = runningSince[g.id] as string
       changed()
+      window.setTimeout(() => unlockNext(g), 4000)
       // The "session" ends by itself after a while (or when stopped), then the exit backup runs.
       void wait(45000).then(() => endSession(g))
     },
@@ -467,6 +512,32 @@ export function installMockBackend(): void {
       g.favorite = Boolean(a.favorite)
       changed()
       return structuredClone(g)
+    },
+    list_sessions: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(250)
+      return mockSessions(g.name, running.includes(g.id) ? new Date(Date.now() - 26 * 3_600_000).toISOString() : g.lastPlayedAt, g.playtimeSeconds)
+    },
+    get_achievements: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(450)
+      if (!settings.achievements) return { appId: g.artwork?.appId ?? null, source: null, items: [], error: 'Achievements are turned off.' }
+      return structuredClone(achievementsOf(g))
+    },
+    refresh_achievements: async (a) => {
+      const g = find(String(a.gameId))
+      await wait(1100)
+      if (!settings.achievements) return { appId: g.artwork?.appId ?? null, source: null, items: [], error: 'Achievements are turned off.' }
+      summarize(g)
+      if (g.achievements) g.achievements.updatedAt = new Date().toISOString()
+      changed()
+      return structuredClone(achievementsOf(g))
+    },
+    get_achievement_icon: async (a) => {
+      await wait(90)
+      // One in nine has no icon, to exercise the fallback glyph.
+      const id = String(a.achievementId)
+      return hashName(id) % 9 === 0 ? null : standInAchievementIcon(id, Boolean(a.unlocked))
     },
     dismiss_notice: async (a) => {
       notices = notices.filter((n) => n.id !== a.id)
@@ -546,6 +617,7 @@ export function installMockBackend(): void {
         drive.hasClientId = patch.gdriveClientId !== ''
       }
       Object.assign(settings, patch)
+      if (patch.achievements !== undefined) for (const g of games.slice(0, 40)) summarize(g)
       changed()
       return structuredClone(settings)
     },

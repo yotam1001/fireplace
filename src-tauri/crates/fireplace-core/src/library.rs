@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::fsutil::write_atomic;
-use crate::model::{Artwork, BackupStatus, Game, GameInput, GamePatch, Settings, SettingsPatch};
+use crate::model::{AchievementSummary, Artwork, BackupStatus, Game, GameInput, GamePatch, Settings, SettingsPatch};
 use crate::paths::{self, same_path, unsafe_save_folder_reason, KnownDirs};
 
 pub fn iso(t: DateTime<Utc>) -> String {
@@ -208,6 +208,9 @@ pub fn apply_settings_patch(current: &Settings, patch: &SettingsPatch) -> Result
     if let Some(v) = patch.auto_artwork {
         next.auto_artwork = v;
     }
+    if let Some(v) = patch.achievements {
+        next.achievements = v;
+    }
     if let Some(v) = &patch.gdrive_client_id {
         let s = clean_string(v, "Client ID", 300, true)?;
         if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
@@ -396,6 +399,7 @@ impl LibraryStore {
             last_backup: None,
             artwork: None,
             favorite: false,
+            achievements: None,
             artwork_checked: false,
             pending_uploads: 0,
         };
@@ -490,6 +494,12 @@ impl LibraryStore {
     pub fn set_artwork_checked(&mut self, id: &str) -> Result<Game> {
         let mut g = self.get(id)?;
         g.artwork_checked = true;
+        self.replace(g)
+    }
+
+    pub fn set_achievements(&mut self, id: &str, summary: Option<AchievementSummary>) -> Result<Game> {
+        let mut g = self.get(id)?;
+        g.achievements = summary;
         self.replace(g)
     }
 
@@ -799,6 +809,21 @@ mod tests {
     }
 
     #[test]
+    fn the_achievement_summary_is_kept_with_the_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = store(dir.path());
+        let g = lib.add(&input("C:\\Games\\A\\a.exe"), Utc::now()).unwrap();
+        assert_eq!(g.achievements, None);
+        let summary = AchievementSummary { total: 54, unlocked: 14, updated_at: "2026-12-04T10:00:00Z".into() };
+        lib.set_achievements(&g.id, Some(summary.clone())).unwrap();
+        assert_eq!(store(dir.path()).get(&g.id).unwrap().achievements, Some(summary));
+        let raw = fs::read_to_string(dir.path().join("library.json")).unwrap();
+        assert!(raw.contains("\"updatedAt\"") && raw.contains("\"unlocked\": 14"), "{raw}");
+        lib.set_achievements(&g.id, None).unwrap();
+        assert_eq!(store(dir.path()).get(&g.id).unwrap().achievements, None);
+    }
+
+    #[test]
     fn favorites_persist() {
         let dir = tempfile::tempdir().unwrap();
         let mut lib = store(dir.path());
@@ -890,6 +915,10 @@ mod tests {
         assert_eq!(s.get().retention, 10);
         assert!(s.get().auto_backup_on_exit);
         assert!(s.get().auto_artwork, "artwork lookup is on by default");
+        assert!(s.get().achievements, "achievements are on by default");
+        s.update(&SettingsPatch { achievements: Some(false), ..Default::default() }).unwrap();
+        assert!(!SettingsStore::load(&file).get().achievements);
+        s.update(&SettingsPatch { achievements: Some(true), ..Default::default() }).unwrap();
         s.update(&SettingsPatch { auto_artwork: Some(false), ..Default::default() }).unwrap();
         assert!(!SettingsStore::load(&file).get().auto_artwork);
         s.update(&SettingsPatch { auto_artwork: Some(true), ..Default::default() }).unwrap();

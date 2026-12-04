@@ -33,6 +33,8 @@ pub enum ArtKind {
     Logo,
     /// Small preview in the search list.
     Thumbnail,
+    /// An achievement's square icon.
+    AchievementIcon,
 }
 
 impl ArtKind {
@@ -52,6 +54,7 @@ impl ArtKind {
             ArtKind::Hero => "hero.jpg",
             ArtKind::Logo => "logo.png",
             ArtKind::Thumbnail => "thumbnail.jpg",
+            ArtKind::AchievementIcon => "icon.jpg",
         }
     }
 
@@ -68,6 +71,7 @@ impl ArtKind {
             ArtKind::Hero => (1920, 620),
             ArtKind::Logo => (640, 360),
             ArtKind::Thumbnail => (231, 87),
+            ArtKind::AchievementIcon => (128, 128),
         }
     }
 }
@@ -92,7 +96,7 @@ impl ArtKind {
     /// below what several decodes running side by side could use to exhaust memory.
     fn remote_limits(self) -> image::Limits {
         match self {
-            ArtKind::Thumbnail => limits(1024, 8),
+            ArtKind::Thumbnail | ArtKind::AchievementIcon => limits(1024, 8),
             ArtKind::Cover | ArtKind::Logo => limits(4096, 96),
             ArtKind::Hero => limits(8192, 160),
         }

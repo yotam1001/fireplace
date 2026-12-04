@@ -1,14 +1,15 @@
 import { relativeInSentence } from '../format'
 import type { AppState, Game } from '../types'
 
-export type SortKey = 'recent' | 'name' | 'playtime' | 'added'
+export type SortKey = 'recent' | 'name' | 'playtime' | 'added' | 'achievements'
 export type FilterKey = 'all' | 'favorites' | 'running' | 'unplayed' | 'attention'
 
 export const SORT_LABEL: Record<SortKey, string> = {
   recent: 'Recently played',
   name: 'Name',
   playtime: 'Most played',
-  added: 'Recently added'
+  added: 'Recently added',
+  achievements: 'Achievements'
 }
 
 export const FILTER_LABEL: Record<FilterKey, string> = {
@@ -33,6 +34,12 @@ export function sortGames(games: readonly Game[], key: SortKey, reverse = false)
     case 'added':
       out.sort((a, b) => b.addedAt.localeCompare(a.addedAt) || byName(a, b))
       break
+    case 'achievements': {
+      // Most complete first; games with no achievement data go last.
+      const share = (g: Game) => (g.achievements && g.achievements.total > 0 ? g.achievements.unlocked / g.achievements.total : -1)
+      out.sort((a, b) => share(b) - share(a) || (b.achievements?.unlocked ?? 0) - (a.achievements?.unlocked ?? 0) || byName(a, b))
+      break
+    }
     case 'recent':
       // Never-played games go last, newest additions first among them.
       out.sort((a, b) => {

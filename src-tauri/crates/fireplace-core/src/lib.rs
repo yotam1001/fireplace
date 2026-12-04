@@ -2,6 +2,7 @@
 //! the backup archive format, backup destinations (local folder and Google Drive) and
 //! Google OAuth. Nothing in this crate depends on Tauri or on any UI.
 
+pub mod achievements;
 pub mod archive;
 pub mod artwork;
 pub mod backup;

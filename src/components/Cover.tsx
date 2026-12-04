@@ -76,7 +76,7 @@ export function coverCacheStats(): { entries: number; megabytes: number } {
  * `late`: this art did not exist when the component mounted (a match landed afterwards), so it
  * should be revealed rather than simply shown.
  */
-function useLoaded<T>(key: string | null, fetcher: () => Promise<T | null>): { value: T | null | undefined; late: boolean } {
+export function useLoaded<T>(key: string | null, fetcher: () => Promise<T | null>): { value: T | null | undefined; late: boolean } {
   const read = (): T | null | undefined => (key ? (cache.get(key) as Entry<T> | undefined)?.value : null)
   const [state, setState] = useState<{ key: string | null; value: T | null | undefined }>(() => ({ key, value: read() }))
   const firstKey = useRef(key)
@@ -115,7 +115,10 @@ export function pruneCoverCache(games: readonly Game[]): void {
       if (k) live.add(k)
     }
   }
+  const ids = new Set(games.map((g) => g.id))
   for (const [key, entry] of cache) {
+    // Achievement icons belong to a game, not to a version of its artwork: they go when the game goes.
+    if (key.includes('|ach|') && ids.has(key.slice(0, key.indexOf('|')))) continue
     if (!live.has(key) && !live.has(key.replace(/\|tint$/, ''))) {
       cache.delete(key)
       if (entry.value !== undefined) cachedChars -= entry.size

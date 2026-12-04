@@ -4,7 +4,8 @@ import { api, errorText } from './api'
 import { pruneCoverCache } from './components/Cover'
 import { AddGameDialog, ScanDialog } from './components/dialogs'
 import { GameActionsProvider, useGameActions } from './components/GameActions'
-import { GameDetail } from './components/GameDetail'
+import { UnlockToasts } from './components/Achievements'
+import { GameDetail, type GameTab } from './components/GameDetail'
 import { Library } from './components/Library'
 import { Onboarding } from './components/Onboarding'
 import { SavesPage } from './components/SavesPage'
@@ -13,6 +14,7 @@ import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
 import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
 import { saveHealth, shareUnchanged, sortGames, uploadingIds, visibleGames } from './lib/library'
+import { recordUnlock } from './lib/achievementStore'
 import { usePrefs } from './lib/prefs'
 import { recordProgress, retainProgress } from './lib/progress'
 import type { AppState, Game } from './types'
@@ -34,6 +36,8 @@ function useAppState(): { state: AppState | null; error: string | null } {
     api.onStateChanged(accept).then(keep).catch((e) => alive && setError(errorText(e)))
     // Progress is a convenience: if the event is unavailable the bars simply stay indeterminate.
     api.onProgress(recordProgress).then(keep).catch(() => undefined)
+    // An achievement earned while a game runs: announced as a toast and shown on the open page.
+    api.onAchievementUnlocked(recordUnlock).then(keep).catch(() => undefined)
     api.getState().then(accept).catch((e) => alive && setError(errorText(e)))
     return () => {
       alive = false
@@ -44,10 +48,10 @@ function useAppState(): { state: AppState | null; error: string | null } {
 }
 
 /** Development only: `?view=game:<name>&modal=edit&q=…&scroll=<id>&layout=list` opens the app in a given place. */
-function devLink(): { view?: string; modal?: string; q?: string; scroll?: string; layout?: string } {
+function devLink(): { view?: string; modal?: string; q?: string; scroll?: string; layout?: string; tab?: string } {
   if (!import.meta.env.DEV) return {}
   const p = new URLSearchParams(window.location.search)
-  return { view: p.get('view') ?? undefined, modal: p.get('modal') ?? undefined, q: p.get('q') ?? undefined, scroll: p.get('scroll') ?? undefined, layout: p.get('layout') ?? undefined }
+  return { view: p.get('view') ?? undefined, modal: p.get('modal') ?? undefined, q: p.get('q') ?? undefined, scroll: p.get('scroll') ?? undefined, layout: p.get('layout') ?? undefined, tab: p.get('tab') ?? undefined }
 }
 
 /** True while the window is too narrow for the full game list, so the sidebar becomes a rail. */
@@ -75,6 +79,7 @@ function Shell() {
   const [morphId, setMorphId] = useState<string | null>(null)
   const [startDialog, setStartDialog] = useState<{ kind: 'edit' | 'artwork' | 'remove' | 'stop'; id: string } | undefined>(undefined)
   const [restoreOnOpen, setRestoreOnOpen] = useState(false)
+  const [tabRequest, setTabRequest] = useState<{ tab: GameTab; n: number } | undefined>(undefined)
   const narrow = useNarrowWindow()
   const searchRef = useRef<HTMLInputElement>(null)
   const mainRef = useRef<HTMLElement>(null)
@@ -123,7 +128,21 @@ function Shell() {
     const previous = trail.current.pop()
     show(previous ?? { kind: 'library' })
   }, [show])
-  const openGame = useCallback((id: string, fromCover?: boolean) => go({ kind: 'game', id }, fromCover), [go])
+  const openGame = useCallback(
+    (id: string, fromCover?: boolean) => {
+      // An ordinary open starts on the Overview, whatever tab was last asked for.
+      setTabRequest(undefined)
+      go({ kind: 'game', id }, fromCover)
+    },
+    [go]
+  )
+  const openAchievements = useCallback(
+    (id: string) => {
+      setTabRequest({ tab: 'achievements', n: Date.now() })
+      go({ kind: 'game', id })
+    },
+    [go]
+  )
 
   useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = view.kind === 'library' ? libraryScroll.current : 0
@@ -149,6 +168,7 @@ function Shell() {
         if (link.modal === 'edit' || link.modal === 'remove' || link.modal === 'stop') setStartDialog({ kind: link.modal, id: target.id })
         if (link.modal === 'cover') setStartDialog({ kind: 'artwork', id: target.id })
         if (link.modal === 'restore') setRestoreOnOpen(true)
+        if (link.tab === 'saves' || link.tab === 'achievements' || link.tab === 'activity') setTabRequest({ tab: link.tab, n: 1 })
       } else if (kind === 'saves' || kind === 'settings' || kind === 'welcome' || kind === 'library') setView({ kind })
     } else if (!prefs.welcomed && state.games.length === 0) {
       setView({ kind: 'welcome' })
@@ -281,10 +301,11 @@ function Shell() {
             />
           )}
           {view.kind === 'library' && <Library games={state.games} state={state} query={query} onQuery={setQuery} scroller={mainRef} initialScroll={libraryScroll.current} morphId={morphId} onAddExe={addByExe} onScan={addByScan} />}
-          {view.kind === 'game' && selected && <GameDetail key={selected.id} game={selected} state={state} morph={morphId === selected.id} onBack={back} onOpenSettings={() => go({ kind: 'settings' })} restoreOnOpen={restoreOnOpen} />}
+          {view.kind === 'game' && selected && <GameDetail key={selected.id} game={selected} state={state} morph={morphId === selected.id} onBack={back} onOpenSettings={() => go({ kind: 'settings' })} restoreOnOpen={restoreOnOpen} tabRequest={tabRequest} />}
           {view.kind === 'saves' && <SavesPage games={state.games} state={state} onOpenSettings={() => go({ kind: 'settings' })} />}
           {view.kind === 'settings' && <SettingsPage state={state} />}
         </main>
+        <UnlockToasts games={state.games} onOpen={openAchievements} />
         <Adding exePath={adding} folder={scanning} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
       </div>
     </GameActionsProvider>

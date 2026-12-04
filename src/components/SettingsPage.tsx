@@ -481,6 +481,18 @@ export function SettingsPage({ state }: { state: AppState }) {
   const [toggling, setToggling] = useState(false)
   const [artToggling, setArtToggling] = useState(false)
   const autoArtwork = autoArtworkOf(settings)
+  const [achToggling, setAchToggling] = useState(false)
+  const setAchievements = async (on: boolean) => {
+    if (achToggling) return
+    setAchToggling(true)
+    try {
+      await api.updateSettings({ achievements: on })
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      setAchToggling(false)
+    }
+  }
   const [matching, setMatching] = useState(false)
   const withoutArt = state.games.filter((g) => !g.artwork && !g.coverFile).length
   const matchAll = async () => {
@@ -644,6 +656,24 @@ export function SettingsPage({ state }: { state: AppState }) {
           )}
         </section>
       )}
+
+      <section className="panel" aria-labelledby="set-ach">
+        <header className="panel-head">
+          <div className="panel-titles">
+            <h2 id="set-ach">Achievements</h2>
+          </div>
+        </header>
+        <label className="switch-row">
+          <span>
+            <strong>Show achievements</strong>
+            <small>
+              Turning this on reads the achievement files your games write on this PC, and sends each matched game’s Steam ID to Steam to fetch achievement names and icons. Nothing about you is sent. While it
+              is off, no files are read and Steam is not asked.
+            </small>
+          </span>
+          <input type="checkbox" role="switch" className="switch" checked={settings.achievements !== false} onChange={(e) => void setAchievements(e.target.checked)} disabled={achToggling} />
+        </label>
+      </section>
 
       {state.pendingUploads > 0 && (
         <section className="panel" aria-labelledby="set-queue">

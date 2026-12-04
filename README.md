@@ -35,6 +35,15 @@ TypeScript interface.
   crashes instead, the next start picks a still-running game up again, or records
   the playtime it knows of and backs the saves up.
 
+- Session history: every play session (start and length) is kept, the most recent
+  500 per game, besides the running total.
+- Achievements: for a game matched to Steam, Fireplace shows Steam's achievement list
+  and marks what you have unlocked, read from the files that Steam emulators keep on
+  this PC (Goldberg / GSE Saves in `%APPDATA%`; CODEX, RUNE and OnlineFix under
+  `%PUBLIC%\Documents`). While a game runs, new unlocks are noticed within a few
+  seconds. Those files are only ever read. The only thing sent to Steam is the game's
+  app id. Turn **achievements** off in Settings and nothing is read or requested.
+
 **Save backup**
 
 - A backup is a timestamped zip of the game's save folders plus a small manifest.
@@ -199,6 +208,7 @@ src-tauri/
     src/drive.rs             Google Drive destination (Drive v3 REST)
     src/oauth.rs             OAuth: PKCE, loopback redirect, tokens
     src/artwork.rs           Steam store search, title matching, artwork locations
+    src/achievements.rs      Local unlock files, Steam's achievement list, unlock watching
     src/http.rs              The HTTP seam (real client + what tests replace)
   src/                       The desktop shell
     app.rs                   App state and operations
@@ -206,6 +216,8 @@ src-tauri/
     launch.rs                Start a game and wait for it
     art.rs                   Cover import, artwork re-encoding, executable icon extraction
     secrets.rs               Windows Credential Manager
+    history.rs               Play-session history
+    app_achievements.rs      Achievements in the app: cache, icons, watcher
   capabilities/default.json  What the web view may do
 ```
 

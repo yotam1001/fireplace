@@ -31,6 +31,9 @@ const ICONS = {
   panel: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM9.500 4v16',
   star: 'M12 4.200l2.350 4.900 5.350.700-3.900 3.750.950 5.350L12 16.300l-4.750 2.600.950-5.350-3.900-3.750 5.350-.700z',
   stop: 'M7 7h10v10H7z',
+  trophy: 'M8 4.500h8v4.500a4 4 0 0 1-8 0zM8 6H5.500v1.500A2.500 2.500 0 0 0 8 10M16 6h2.500v1.500A2.500 2.500 0 0 1 16 10M12 13v3.500M9 19.500h6M10 16.500h4v3h-4z',
+  eye: 'M2.500 12s3.500-6.500 9.500-6.500S21.500 12 21.500 12s-3.500 6.500-9.500 6.500S2.500 12 2.500 12zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
+  lock: 'M7.500 11V8.500a4.500 4.500 0 0 1 9 0V11M6 11h12v8.500H6z',
   x: 'M6 6l12 12M18 6L6 18'
 } as const
 
@@ -197,7 +200,7 @@ if (typeof document !== 'undefined') {
     (e) => {
       const t = e.target as HTMLElement | null
       // Dialogs, right-click menus and toasts are passing places, never where focus should return to.
-      if (t && t !== document.body && !t.closest('.modal, .menu-floating, .toasts, .caption')) lastFocused = t
+      if (t && t !== document.body && !t.closest('.modal, .menu-floating, .toasts, .unlocks, .caption')) lastFocused = t
     },
     true
   )
@@ -272,7 +275,7 @@ export function Modal(props: {
   // Focus the first control on open; give focus back to whatever opened the dialog on close.
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null
-    const opener = active && active !== document.body && !active.closest('.modal, .menu-floating, .toasts') ? active : lastFocused
+    const opener = active && active !== document.body && !active.closest('.modal, .menu-floating, .toasts, .unlocks') ? active : lastFocused
     const root = dialog.current
     if (!root) return
     const entry: OpenModal = { dialog: root, close: () => live.current.close(), isBusy: () => live.current.busy }
@@ -303,7 +306,7 @@ export function Modal(props: {
       const root = dialog.current
       const active = document.activeElement
       // A toast being dismissed is allowed to hold focus for a moment.
-      if (root && modalStack[modalStack.length - 1]?.dialog === root && !root.contains(active) && !active?.closest('.toasts')) root.focus()
+      if (root && modalStack[modalStack.length - 1]?.dialog === root && !root.contains(active) && !active?.closest('.toasts, .unlocks')) root.focus()
     }
     reclaim()
     const frame = requestAnimationFrame(() => requestAnimationFrame(reclaim))

@@ -30,6 +30,7 @@ use fireplace_core::{scan, Error, Result};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::history::{PlaySession, SessionHistory};
 use crate::sessions::{Session, SessionLog, SessionProcess};
 use crate::{art, launch};
 
@@ -162,6 +163,11 @@ pub struct AppCtx {
     /// Signalled whenever a game stops being busy, uploading or running.
     activity_changed: Condvar,
     sessions: SessionLog,
+    /// Every finished play session, per game. Read only when a history is asked for.
+    history: SessionHistory,
+    /// The queue feeding the one thread that refreshes achievement summaries.
+    achievement_queue: Mutex<Option<mpsc::Sender<String>>>,
+    achievement_pending: AtomicUsize,
     notices: Mutex<Vec<Notice>>,
     /// Set when the window was closed while work was pending: exit once it is done.
     close_requested: AtomicBool,
@@ -198,6 +204,8 @@ pub struct AppCtx {
     /// How often the app decided "nothing is pending any more, exit now".
     #[cfg(test)]
     would_exit: AtomicUsize,
+    #[cfg(test)]
+    unlocked_seen: Mutex<Vec<achievements::UnlockedEvent>>,
 }
 
 /// Marks a game busy for the duration of a backup's zip phase, a restore or a delete.
@@ -346,6 +354,9 @@ impl AppCtx {
             settings: Mutex::new(SettingsStore::load(data_dir.join("settings.json"))),
             queue: PendingQueue::new(data_dir.join("pending-uploads")),
             sessions: SessionLog::new(data_dir.join("sessions.json")),
+            history: SessionHistory::new(data_dir.join("session-history.json")),
+            achievement_queue: Mutex::new(None),
+            achievement_pending: AtomicUsize::new(0),
             data_dir,
             known,
             activity: Mutex::new(Activity::default()),
@@ -374,6 +385,8 @@ impl AppCtx {
             progress_seen: Mutex::new(Vec::new()),
             #[cfg(test)]
             would_exit: AtomicUsize::new(0),
+            #[cfg(test)]
+            unlocked_seen: Mutex::new(Vec::new()),
         }
     }
 
@@ -784,6 +797,7 @@ impl AppCtx {
             let _one_writer = self.artwork_files.lock().unwrap();
             self.remove_art_files(id);
         }
+        self.history.remove(id);
         self.emit();
         Ok(())
     }
@@ -939,6 +953,10 @@ impl AppCtx {
         let stopper = process.stopper().map(Arc::new);
         self.activity.lock().unwrap().running.insert(id.to_string(), RunningGame { started_at, stopper });
         self.emit();
+        // Achievements earned while it runs are reported by a watcher of its own, which
+        // shares nothing with this thread but a stop flag.
+        let exited = Arc::new(AtomicBool::new(false));
+        self.watch_unlocks(id, exited.clone());
         let ctx = Arc::clone(self);
         let id = id.to_string();
         std::thread::spawn(move || {
@@ -946,6 +964,7 @@ impl AppCtx {
             // Fireplace can find the game even if the process first started was only
             // a launcher stub that has long since exited.
             process.wait_ticking(SESSION_HEARTBEAT, |processes| ctx.sessions.touch(&id, &iso(Utc::now()), session_processes(processes)));
+            exited.store(true, Ordering::SeqCst);
             let seconds = (Utc::now() - started_at).num_seconds().max(0) as u64;
             ctx.finish_session(&id, started_at, seconds);
         });
@@ -955,7 +974,11 @@ impl AppCtx {
     /// has save folders and the setting is on, its saves are backed up.
     fn finish_session(self: &Arc<Self>, id: &str, started_at: DateTime<Utc>, seconds: u64) {
         // The game may have been removed from the library meanwhile; that is fine.
-        let _ = self.library.lock().unwrap().record_session(id, started_at, seconds);
+        let recorded = self.library.lock().unwrap().record_session(id, started_at, seconds).is_ok();
+        if recorded {
+            // The total above is the game's playtime; this is the session itself, for the history.
+            self.history.record(id, &iso(started_at), seconds);
+        }
         let has_saves = self.game(id).map(|g| !g.save_folders.is_empty()).unwrap_or(false);
         let backing_up = has_saves && self.settings().auto_backup_on_exit;
         let claim = {
@@ -995,6 +1018,12 @@ impl AppCtx {
         }
     }
 
+    /// A game's play sessions, newest first (the most recent ones; see `history`).
+    pub fn list_sessions(&self, id: &str) -> Result<Vec<PlaySession>> {
+        self.game(id)?;
+        Ok(self.history.list(id))
+    }
+
     pub fn set_favorite(&self, id: &str, favorite: bool) -> Result<Game> {
         let game = self.library.lock().unwrap().set_favorite(id, favorite)?;
         self.emit();
@@ -1022,6 +1051,10 @@ impl AppCtx {
             let waiting: Vec<String> = self.unchecked_artwork_ids();
             self.auto_match(waiting);
         }
+        // Achievement counts, for every game that has a Steam app id (does nothing when
+        // achievements are switched off).
+        self.start_achievement_worker();
+        self.queue_achievement_refresh(self.games_with_app_id());
         self.emit();
     }
 
@@ -1832,8 +1865,13 @@ impl AppCtx {
             logo: logo.is_some(),
             rev: random_hex(4),
         };
-        match self.library.lock().unwrap().set_artwork(&game.id, Some(artwork)) {
-            Ok(game) => Ok(game),
+        let stored = self.library.lock().unwrap().set_artwork(&game.id, Some(artwork));
+        match stored {
+            Ok(game) => {
+                // The game now has a Steam app id: its achievements can be looked up.
+                self.queue_achievement_refresh(vec![game.id.clone()]);
+                Ok(game)
+            }
             Err(e) => {
                 // The game was removed while its art was downloading.
                 self.remove_art_files(&game.id);
@@ -1848,7 +1886,10 @@ impl AppCtx {
             let _one_writer = self.artwork_files.lock().unwrap();
             *self.artwork_epoch.lock().unwrap().entry(id.to_string()).or_insert(0) += 1;
             self.remove_art_files(id);
-            self.library.lock().unwrap().set_artwork(id, None)?
+            let mut library = self.library.lock().unwrap();
+            // Without the Steam match there is no app id to read achievements by.
+            let _ = library.set_achievements(id, None);
+            library.set_artwork(id, None)?
         };
         self.emit();
         Ok(game)
@@ -1862,7 +1903,7 @@ impl AppCtx {
             art::ArtKind::Cover => a.cover,
             art::ArtKind::Hero => a.hero,
             art::ArtKind::Logo => a.logo,
-            art::ArtKind::Thumbnail => false,
+            art::ArtKind::Thumbnail | art::ArtKind::AchievementIcon => false,
         });
         if !stored {
             return Ok(None);
@@ -2011,6 +2052,9 @@ fn open_folder(folder: &str) -> Result<()> {
     open::that_detached(folder).map_err(|e| Error::Other(format!("Could not open the folder: {e}")))
 }
 
+#[path = "app_achievements.rs"]
+pub mod achievements;
+
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
@@ -2018,3 +2062,7 @@ mod tests;
 #[cfg(test)]
 #[path = "artwork_tests.rs"]
 mod artwork_tests;
+
+#[cfg(test)]
+#[path = "achievements_tests.rs"]
+mod achievements_tests;

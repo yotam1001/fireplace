@@ -25,7 +25,7 @@ interface Props {
 }
 
 const FILTERS: FilterKey[] = ['all', 'favorites', 'running', 'unplayed', 'attention']
-const SORTS: SortKey[] = ['recent', 'name', 'playtime', 'added']
+const SORTS: SortKey[] = ['recent', 'name', 'playtime', 'added', 'achievements']
 
 const EMPTY_FILTER: Record<Exclude<FilterKey, 'all'>, { title: string; body: string }> = {
   favorites: { title: 'No favourites yet', body: 'Star a game on its cover or its page and it is pinned here and at the top of the sidebar.' },
@@ -215,7 +215,7 @@ const GameCard = memo(
           className="card-open"
           data-index={index}
           onClick={() => actions.open(game.id, true)}
-          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.favorite ? ' Favourite.' : ''}`}
+          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${game.achievements.unlocked} of ${game.achievements.total} achievements.` : ''}${game.favorite ? ' Favourite.' : ''}`}
           aria-keyshortcuts="P"
         >
           <Cover game={game} style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
@@ -232,6 +232,12 @@ const GameCard = memo(
         <button className="card-star" onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? `Remove ${game.name} from favourites` : `Add ${game.name} to favourites`} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'} tabIndex={-1}>
           <Icon name="star" size={15} fill={game.favorite} />
         </button>
+        {game.achievements && (
+          <span className={`card-ach${game.achievements.unlocked === game.achievements.total ? ' is-complete' : ''}`} title={`${game.achievements.unlocked} of ${game.achievements.total} achievements`}>
+            <Icon name="trophy" size={12} />
+            {game.achievements.unlocked}/{game.achievements.total}
+          </span>
+        )}
         {alert && (
           <span className={`card-alert card-alert-${alert.tone}`} title={`${alert.label}. ${alert.detail}`}>
             <Icon name="alert" size={13} />
@@ -345,6 +351,18 @@ const ListRow = memo(
           {running ? 'Running now' : formatRelative(game.lastPlayedAt)}
         </span>
         <span className="lrow-time">{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '—'}</span>
+        <span className="lrow-ach" title={game.achievements ? `${game.achievements.unlocked} of ${game.achievements.total} achievements` : undefined}>
+          {game.achievements && (
+            <>
+              <span className="lrow-ach-count">
+                {game.achievements.unlocked}/{game.achievements.total}
+              </span>
+              <span className="lrow-ach-bar" aria-hidden="true">
+                <span style={{ width: `${game.achievements.total > 0 ? (game.achievements.unlocked / game.achievements.total) * 100 : 0}%` }} />
+              </span>
+            </>
+          )}
+        </span>
         <span className="lrow-saves">
           <Chip tone={health.tone} title={health.detail}>
             {health.label}
@@ -436,6 +454,7 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
         <span />
         {head('recent', 'Last played', 'lrow-played')}
         {head('playtime', 'Time played', 'lrow-time')}
+        {head('achievements', 'Achievements', 'lrow-ach')}
         <span className="lrow-saves" role="columnheader">
           Saves
         </span>
@@ -570,6 +589,11 @@ function Feature({ game, state }: { game: Game; state: AppState }) {
         <p className="feature-meta">
           {played && !running && <span>Last played {relativeInSentence(game.lastPlayedAt)}</span>}
           <span>{game.playtimeSeconds > 0 ? `${formatPlaytime(game.playtimeSeconds)} played` : 'Not played yet'}</span>
+          {game.achievements && (
+            <span className="feature-ach">
+              <Icon name="trophy" size={14} /> {game.achievements.unlocked} of {game.achievements.total} achievements
+            </span>
+          )}
           <Chip tone={health.tone} title={health.detail}>
             {health.kind === 'ok' ? `Saves ${health.label.charAt(0).toLowerCase()}${health.label.slice(1)}` : `Saves: ${health.label.toLowerCase()}`}
           </Chip>
