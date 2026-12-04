@@ -42,6 +42,14 @@ function Invoke-Checked([string]$what, [scriptblock]$run) {
   if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)." }
 }
 
+# True if a native command succeeds. Its output is discarded, and a failure is an answer,
+# not an error (Windows PowerShell would otherwise stop the script on its stderr).
+function Test-Native([scriptblock]$run) {
+  $saved = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $run *> $null; return ($LASTEXITCODE -eq 0) } finally { $ErrorActionPreference = $saved }
+}
+
 # 1. Clean tree on master.
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 if ($branch -ne 'master') { throw "Release from master (this is '$branch')." }
@@ -58,8 +66,7 @@ foreach ($file in 'package.json') {
   if ($v -ne $version) { throw "$file says $v but tauri.conf.json says $version. Run 'npm run version:set $version'." }
 }
 if (-not $DryRun) {
-  gh release view $tag -R $ReleasesRepo *> $null
-  if ($LASTEXITCODE -eq 0) { throw "$tag is already released in $ReleasesRepo." }
+  if (Test-Native { gh release view $tag -R $ReleasesRepo }) { throw "$tag is already released in $ReleasesRepo." }
   if (git tag --list $tag) { throw "The tag $tag already exists in this repository." }
 }
 foreach ($f in $KeyFile, $PasswordFile) {
