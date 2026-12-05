@@ -133,6 +133,39 @@ the merge pre-update backups too, never trust the remembered hashes: they are th
 user falls back on when something went wrong, so they read every byte. That is a choice
 for safety over bytes, kept on purpose.
 
+## Batch E (save protection) against merged master
+
+Batch E adds pins and labels, a record of which PC made each backup, backups during long
+sessions, browsing and partial restore, export, and setting up a new PC. None of it may
+move more bytes in the reference session. Exact totals from the harness, before (`5f4863d`)
+and after Batch E:
+
+| Session | Channel | Before E | After E | Change |
+|---|---|---:|---:|---:|
+| Reference | Network | 670,298 B (24 requests) | 670,107 B (24 requests) | −191 B |
+| Reference | Disk | 14,909,064 B | 14,900,609 B | −8,455 B |
+| Reference | IPC | 797,917 B | 797,917 B | 0 |
+| Backup-only | Network | 330,931 B (11 requests) | 330,920 B (11 requests) | −11 B |
+| Backup-only | Disk | 1,619,884 B | 1,611,374 B | −8,510 B |
+| Backup-only | IPC | 35,132 B | 35,132 B | 0 |
+
+How the new data was kept from costing bytes:
+
+- **Which PC made a backup** lives only in the backup's own manifest (`"pc": {id, name}`,
+  a 64-bit random id). It is not repeated in Drive's `appProperties`, so listings are as
+  small as before; it is read from the (cached) manifest only when it is needed: the
+  "newer save from another PC" check, the timeline's "on LAPTOP", and new-PC setup.
+- The interface is told about a PC only when it is another one, so this PC's own backups
+  serialise exactly as before.
+- New settings (`sessionBackups`, `sessionBackupMinutes`) are left out of the state while
+  they hold their defaults.
+- The unused `format` property (the file name already says it is a snapshot) is no
+  longer written to Drive.
+- The manifest cache now keeps another name (a hard link) for a just-stored manifest
+  instead of reading and rewriting it: the disk saving above. Manifests are never
+  written in place once stored (only replaced), so the link always holds what was stored.
+- Pins and labels add bytes only to the backups that have them.
+
 ## Baseline
 
 Measured on the commit the plan landed on (`9500bea`), plus only the harness. MB = 10^6 bytes.
