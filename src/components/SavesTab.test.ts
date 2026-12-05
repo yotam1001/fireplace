@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BackupContents } from '../types'
-import { buildTree, changeText, filesUnder, KIND } from './SavesTab'
+import { available, buildTree, changeText, filesUnder, KIND, newBytes } from './SavesTab'
 
 describe('what changed between backups', () => {
   it('says what was added, changed and removed, and nothing when there is nothing to compare', () => {
@@ -40,5 +40,19 @@ describe('browsing a backup', () => {
     const profile = first?.children[0]
     expect(profile && filesUnder(profile).map((f) => f.path)).toEqual(['profile/deep/keys.ini', 'profile/settings.ini'])
     expect(first && filesUnder(first)).toHaveLength(4)
+  })
+})
+
+describe('sizes and missing files', () => {
+  it('says what is new only when some of it is shared', () => {
+    expect(newBytes({ format: 'snapshot', addedBytes: 0, sizeBytes: 4096 })).toBeNull()
+    expect(newBytes({ format: 'snapshot', addedBytes: 4096, sizeBytes: 4096 })).toBeNull()
+    expect(newBytes({ format: 'snapshot', addedBytes: 1024, sizeBytes: 4096 })).toBe('+1.0 KB new')
+    expect(newBytes({ format: 'zip', addedBytes: 1024, sizeBytes: 4096 })).toBeNull()
+  })
+  it('never offers a missing file for restoring', () => {
+    const [root] = buildTree({ sources: [{ index: 0, stored: 'S', local: 'C:\S' }], files: [{ source: 0, path: 'a', size: 1, modifiedMs: null }, { source: 0, path: 'b', size: 1, modifiedMs: null, missing: true }] })
+    expect(filesUnder(root!).length).toBe(2)
+    expect(available(root!).map((n) => n.path)).toEqual(['a'])
   })
 })

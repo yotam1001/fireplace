@@ -487,8 +487,9 @@ start. If a file there that looks like a backup cannot be read, clean-up deletes
 and names the file once, so it can be removed. A waiting backup that counts on a blob
 another PC's clean-up removed meanwhile is put right from the save files where they
 still hold it; otherwise the saves are backed up again in its place, and it stays on
-this PC marked incomplete (never sent, never deleted by this): the files it does have can
-still be browsed, restored and exported. Nothing is put right while the game has no save
+this PC marked incomplete (never sent, never pruned, never deleted by this). It cannot be
+restored whole, but the files it does have can be restored from **Browse files** (the
+missing ones are shown as such) and exported. Nothing is put right while the game has no save
 folders, while a restore of it is unsettled, or for a backup made while a different
 destination was set.
 

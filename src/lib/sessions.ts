@@ -1,3 +1,4 @@
+import { formatHours } from '../format'
 import type { Session } from '../types'
 
 // Pure helpers that turn a list of play sessions into what the Activity panel shows.
@@ -88,8 +89,7 @@ export function formatDuration(seconds: number): string {
   if (!(seconds > 0)) return 'None'
   const minutes = Math.round(seconds / 60)
   if (minutes < 1) return 'Under a minute'
-  if (minutes < 60) return `${minutes} min`
-  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
+  return formatHours(minutes * 60)
 }
 
 /**

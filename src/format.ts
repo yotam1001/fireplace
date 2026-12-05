@@ -1,9 +1,17 @@
-export function formatPlaytime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 60) return seconds > 0 ? 'Under a minute' : 'Not played yet'
+/**
+ * Time played, the one way it is written across the app: "45 min", "1 h 05 min" below ten hours, then whole
+ * hours ("12 h"), where minutes no longer matter.
+ */
+export function formatHours(seconds: number): string {
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) return `${minutes} min`
-  const hours = minutes / 60
-  return hours < 10 ? `${hours.toFixed(1)} hours` : `${Math.round(hours)} hours`
+  if (minutes < 600) return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
+  return `${Math.round(minutes / 60)} h`
+}
+
+export function formatPlaytime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 60) return seconds > 0 ? 'Under a minute' : 'Not played yet'
+  return formatHours(seconds)
 }
 
 export function formatBytes(bytes: number): string {
@@ -75,6 +83,5 @@ export function formatSession(sinceIso: string | undefined, now: number): string
   if (Number.isNaN(start)) return null
   const minutes = Math.floor(Math.max(0, now - start) / 60_000)
   if (minutes < 1) return 'just started'
-  if (minutes < 60) return `${minutes} min`
-  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
+  return formatHours(minutes * 60)
 }

@@ -6,8 +6,10 @@ describe('formatPlaytime', () => {
     expect(formatPlaytime(0)).toBe('Not played yet')
     expect(formatPlaytime(30)).toBe('Under a minute')
     expect(formatPlaytime(60 * 45)).toBe('45 min')
-    expect(formatPlaytime(60 * 90)).toBe('1.5 hours')
-    expect(formatPlaytime(3600 * 123)).toBe('123 hours')
+    expect(formatPlaytime(60 * 115)).toBe('1 h 55 min')
+    expect(formatPlaytime(3600 * 9 + 60 * 59)).toBe('9 h 59 min')
+    expect(formatPlaytime(3600 * 10)).toBe('10 h')
+    expect(formatPlaytime(3600 * 123)).toBe('123 h')
   })
 })
 

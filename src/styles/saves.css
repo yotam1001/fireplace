@@ -273,6 +273,17 @@ button.tree-twist:hover {
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
+/* A file whose content is gone everywhere (an incomplete backup): shown, never picked. */
+.tree-row.is-missing > .tree-line .tree-pick {
+  cursor: not-allowed;
+}
+.tree-row.is-missing > .tree-line .tree-name {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.tree-row.is-missing > .tree-line .tree-meta {
+  color: var(--warn);
+}
 .browse-note {
   margin-bottom: var(--s3);
 }

@@ -19,6 +19,7 @@ import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
 import { attentionCount, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
+import { noticeTone } from './lib/notices'
 import { retainProgress } from './lib/progress'
 import type { AppState, Game } from './types'
 
@@ -336,9 +337,10 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
       {update && <UpdateNotice />}
       {notices.map((n) => {
         const game = n.gameId ? state.games.find((g) => g.id === n.gameId) : undefined
+        const tone = noticeTone(n.kind)
         return (
-          <div key={n.id} className={`notice ${n.kind === 'restoreRecoveryFailed' ? 'notice-error' : 'notice-info'}`} role={n.kind === 'restoreRecoveryFailed' ? 'alert' : 'status'}>
-            <Icon name={n.kind === 'restoreRecoveryFailed' ? 'alert' : 'history'} size={18} />
+          <div key={n.id} className={`notice notice-${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
+            <Icon name={tone === 'info' ? 'history' : 'alert'} size={18} />
             <div className="notice-body">
               {game && <strong>{game.name}</strong>}
               <p>{n.message}</p>

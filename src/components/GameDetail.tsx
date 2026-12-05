@@ -528,7 +528,18 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             (!backups.error || noDestination) && (
               <div className="quiet-empty">
                 <strong>No backups yet</strong>
-                <p>{state.settings.autoBackupOnExit ? 'The first one is taken when you next close the game, or right now with “Back up now”.' : 'Automatic backup is off. Use “Back up now” to take one.'}</p>
+                {destinationUsable(state) ? (
+                  <p>{state.settings.autoBackupOnExit ? 'The first one is taken when you next close the game, or right now with “Back up now”.' : 'Automatic backup is off. Use “Back up now” to take one.'}</p>
+                ) : (
+                  // As the action bar: with nowhere to send backups, the thing to do is set that up.
+                  <p>
+                    {driveNeedsReconnect ? 'Reconnect Google Drive' : usesDrive ? 'Connect Google Drive' : 'Choose a backup folder'} first
+                    {state.settings.autoBackupOnExit ? '; from then on a backup is taken each time the game closes.' : '.'}{' '}
+                    <button className="link" onClick={onOpenSettings}>
+                      {driveNeedsReconnect ? 'Reconnect' : usesDrive ? 'Connect Drive' : 'Choose a folder'}
+                    </button>
+                  </p>
+                )}
               </div>
             )
           ) : (

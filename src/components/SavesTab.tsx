@@ -76,6 +76,15 @@ export function useFolderStats(game: Game, reloadKey: string): FolderStats[] | n
 
 // ---- the Saves tab: header, timeline, folders ------------------------------------------------
 
+/** What an incomplete backup is, and what can still be done with it. */
+export const INCOMPLETE_WHY =
+  'Some of its files are missing everywhere, so it stays on this PC and is never uploaded, and it cannot be restored whole. Use Browse files to restore the files it still has, or export them.'
+
+/** "+450 KB new": what a backup stored that no other backup shares. Nothing when nothing new, or when all of it is new (the size says it). */
+export function newBytes(b: Pick<BackupSummary, 'format' | 'addedBytes' | 'sizeBytes'>): string | null {
+  return b.format === 'snapshot' && b.addedBytes > 0 && b.addedBytes < b.sizeBytes ? `+${formatBytes(b.addedBytes)} new` : null
+}
+
 interface TimelineProps {
   game: Game
   state: AppState
@@ -187,7 +196,7 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                         </span>
                       )}
                       {b.incomplete && (
-                        <span className="tag tag-warn" title="Some of its files are missing, so it stays on this PC. What remains can still be browsed, restored and exported.">
+                        <span className="tag tag-warn" title={INCOMPLETE_WHY}>
                           Incomplete
                         </span>
                       )}
@@ -212,19 +221,27 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                   </span>
                   <span>{plural(b.fileCount, 'file')}</span>
                   {what && <span title="Compared with the backup before it">{what}</span>}
-                  {b.format === 'snapshot' && b.addedBytes < b.sizeBytes ? (
-                    <span title={`Restoring it brings back ${formatBytes(b.sizeBytes)}. Files that did not change are shared with the other backups and stored only once.`}>{formatBytes(b.addedBytes)} new</span>
-                  ) : (
-                    <span>{formatBytes(b.sizeBytes)}</span>
+                  <span title="The size of this backup: everything restoring it brings back">{formatBytes(b.sizeBytes)}</span>
+                  {newBytes(b) && (
+                    <span className="muted" title="Stored new by this backup. Files that did not change are shared with the other backups and stored only once.">
+                      {newBytes(b)}
+                    </span>
                   )}
                 </div>
               </div>
               <div className="bk-actions">
                 {/* Restore is in plain sight where it is the likely choice (the newest, the pinned ones);
-                    on the other rows it shows on hover or focus. */}
-                <button className={`btn btn-small bk-restore${i === 0 || b.pinned ? '' : ' is-quiet'}`} onClick={() => onRestore(b)} disabled={restoreWhy !== undefined} title={restoreWhy} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
-                  Restore
-                </button>
+                    on the other rows it shows on hover or focus. An incomplete backup cannot be restored
+                    whole: its files that are left are restored from Browse files. */}
+                {b.incomplete ? (
+                  <button className="btn btn-small bk-restore" onClick={() => setBrowse(b)} title="Restore the files it still has" aria-label={`Browse the files left in the incomplete backup from ${formatDateTime(b.createdAt)}`}>
+                    Browse files
+                  </button>
+                ) : (
+                  <button className={`btn btn-small bk-restore${i === 0 || b.pinned ? '' : ' is-quiet'}`} onClick={() => onRestore(b)} disabled={restoreWhy !== undefined} title={restoreWhy} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
+                    Restore
+                  </button>
+                )}
                 <Menu className="icon-btn row-more" ariaLabel={`More for the backup from ${formatDateTime(b.createdAt)}`} title="Browse, export, pin, delete" place="below-end" label={<Icon name="more" />} items={items} />
               </div>
             </li>
@@ -336,7 +353,13 @@ export function SaveProtectionCard(props: {
                       {b.label || KIND[b.kind].label}
                     </span>
                     {b.pinned && <Icon name="pin" size={12} />}
-                    {b.pending && <span className="tag tag-warn">Waiting</span>}
+                    {b.incomplete ? (
+                      <span className="tag tag-warn" title={INCOMPLETE_WHY}>
+                        Incomplete
+                      </span>
+                    ) : (
+                      b.pending && <span className="tag tag-warn">Waiting</span>
+                    )}
                   </li>
                 ))}
               </ol>
@@ -439,6 +462,9 @@ export function buildTree(contents: BackupContents): TreeNode[] {
 
 export const filesUnder = (n: TreeNode): TreeNode[] => (n.file ? [n] : n.children.flatMap(filesUnder))
 
+/** The files under a node that can be restored: not missing. */
+export const available = (n: TreeNode): TreeNode[] => filesUnder(n).filter((f) => !f.file?.missing)
+
 /** The files of one backup as a tree; pick files or folders and restore just those, safely. */
 export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onRestored }: { game: Game; backup: BackupSummary; locked: boolean; lockedWhy?: string; onClose: () => void; onRestored: () => void }) {
   const notify = useToast()
@@ -475,12 +501,13 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
   const tree = useMemo(() => (contents ? buildTree(contents) : []), [contents])
   const restorable = (n: TreeNode) => contents?.sources.find((s) => s.index === n.source)?.local != null
   const picked = useMemo(() => tree.flatMap(filesUnder).filter((n) => chosen.has(n.key)), [tree, chosen])
+  const missing = contents?.files.filter((f) => f.missing).length ?? 0
   const pickedBytes = picked.reduce((sum, n) => sum + (n.file?.size ?? 0), 0)
 
   const toggle = (n: TreeNode, on: boolean) =>
     setChosen((prev) => {
       const next = new Set(prev)
-      for (const f of filesUnder(n)) {
+      for (const f of available(n)) {
         if (on) next.add(f.key)
         else next.delete(f.key)
       }
@@ -503,12 +530,14 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
 
   const row = (n: TreeNode, depth: number): ReactNode => {
     const files = filesUnder(n)
-    const all = files.length > 0 && files.every((f) => chosen.has(f.key))
-    const some = !all && files.some((f) => chosen.has(f.key))
-    const canPick = restorable(n) && !busy
+    const left = available(n)
+    const all = left.length > 0 && left.every((f) => chosen.has(f.key))
+    const some = !all && left.some((f) => chosen.has(f.key))
+    const gone = Boolean(n.file?.missing)
+    const canPick = restorable(n) && !busy && left.length > 0
     const isOpen = open.has(n.key)
     return (
-      <li key={n.key} className={`tree-row${n.file ? ' is-file' : ' is-folder'}`}>
+      <li key={n.key} className={`tree-row${n.file ? ' is-file' : ' is-folder'}${gone ? ' is-missing' : ''}`}>
         <div className="tree-line" style={{ paddingLeft: depth * 18 }}>
           {n.file ? (
             <span className="tree-twist" aria-hidden="true" />
@@ -529,14 +558,20 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
               <Icon name="chevron" size={13} />
             </button>
           )}
-          <label className="tree-pick">
+          <label className="tree-pick" title={gone ? 'Missing: this file’s content is gone everywhere, so it cannot be restored' : undefined}>
             <input type="checkbox" checked={all} ref={(el) => {
                 if (el) el.indeterminate = some
               }} disabled={!canPick} onChange={(e) => toggle(n, e.target.checked)} />
             <Icon name={n.file ? 'copy' : 'folder'} size={14} />
             <span className={depth === 0 ? 'mono path' : 'tree-name'}>{n.name}</span>
           </label>
-          <span className="tree-meta">{n.file ? `${fileSize(n.file.size)}${n.file.modifiedMs ? ` · ${formatDateTime(new Date(n.file.modifiedMs).toISOString())}` : ''}` : plural(files.length, 'file')}</span>
+          <span className="tree-meta">
+            {n.file
+              ? gone
+                ? 'Missing'
+                : `${fileSize(n.file.size)}${n.file.modifiedMs ? ` · ${formatDateTime(new Date(n.file.modifiedMs).toISOString())}` : ''}`
+              : `${plural(files.length, 'file')}${files.length > left.length ? ` · ${files.length - left.length} missing` : ''}`}
+          </span>
         </div>
         {!n.file && isOpen && <ul>{n.children.map((c) => row(c, depth + 1))}</ul>}
       </li>
@@ -602,6 +637,11 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
         </div>
       ) : (
         <>
+          {missing > 0 && (
+            <p className="muted small browse-note">
+              This backup is incomplete: {plural(missing, 'file')} in it {missing === 1 ? 'is' : 'are'} missing everywhere and cannot be restored. The other files can be.
+            </p>
+          )}
           {unmatched.length > 0 && (
             <p className="muted small browse-note">
               {plural(unmatched.length, 'folder')} in this backup {unmatched.length === 1 ? 'is' : 'are'} not one of this game’s save folders, so {unmatched.length === 1 ? 'it' : 'they'} can be looked at but not restored here.

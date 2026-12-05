@@ -430,6 +430,8 @@ export interface ContentFile {
   path: string
   size: number
   modifiedMs: number | null
+  /** Its content is gone everywhere (only in a backup kept as incomplete): it cannot be restored or exported. */
+  missing?: boolean
 }
 
 export interface BackupContents {
