@@ -14,8 +14,8 @@ describe('sidebarItems', () => {
   it('lists every game once under "All games", favourites first, with no favourites group', () => {
     expect(rows(sidebarItems(games, '', []))).toEqual(['# All games 4', 'Brine', 'Dusk', 'Ashen', 'Cinder'])
   })
-  it('adds running games as a shortcut above, and marks them in "All games" too', () => {
-    expect(rows(sidebarItems(games, '', ['c', 'b']))).toEqual(['# Running now', 'Brine (running)', 'Cinder (running)', '# All games 4', 'Brine (running)', 'Dusk', 'Ashen', 'Cinder (running)'])
+  it('marks running games where they are in "All games", without listing them twice', () => {
+    expect(rows(sidebarItems(games, '', ['c', 'b']))).toEqual(['# All games 4', 'Brine (running)', 'Dusk', 'Ashen', 'Cinder (running)'])
   })
   it('gives every row a key of its own', () => {
     const keys = sidebarItems(games, '', ['b']).flatMap((it) => (it.kind === 'game' ? [it.key] : []))

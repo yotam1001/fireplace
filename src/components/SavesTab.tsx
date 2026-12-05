@@ -283,6 +283,8 @@ export function SaveProtectionCard(props: {
   fraction: number | null
   action: ReactNode
   onOpenSaves: () => void
+  /** Offered inside the card: the folders spotted while a game with no save folder ran. */
+  children?: ReactNode
 }) {
   const { game, health, backups, stats } = props
   const list = backups?.backups ?? []
@@ -297,6 +299,7 @@ export function SaveProtectionCard(props: {
   return (
     <Panel id="saves-card-head" title="Save protection" className="card-panel saves-card" aside={<Chip tone={health.tone}>{health.label}</Chip>}>
       {props.stage ? <Working label={props.stage} fraction={props.fraction} /> : <p className="saves-card-line">{line}</p>}
+      {props.children}
       {hasFolders && (
         <div className="protect-grid">
           <div>

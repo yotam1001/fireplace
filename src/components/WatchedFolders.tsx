@@ -8,7 +8,7 @@ function summary(check: LibraryCheck): string {
   return parts.length > 0 ? `Found ${parts.join(' and ')}. See the library.` : 'Nothing new, and every game’s executable is where it was.'
 }
 
-/** Settings › Library: folders Fireplace looks through at start (and on "Check now") for games not in the library. */
+/** Settings › Library: folders Fireplace looks through at start (and on "Check games now") for games not in the library. */
 export function WatchedFolders({ state }: { state: AppState }) {
   const notify = useToast()
   const picking = usePickerOpen()
@@ -51,7 +51,7 @@ export function WatchedFolders({ state }: { state: AppState }) {
       <div className="row">
         <button className="btn" onClick={() => void check()} disabled={busy}>
           {(checking || state.libraryCheck?.checking) && <Spinner />}
-          Check now
+          Check games now
         </button>
       </div>
     </Panel>

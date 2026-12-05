@@ -25,8 +25,8 @@ export type Item = { kind: 'head'; label: string; count?: number } | { kind: 'ga
 
 /**
  * The game list as one flat run of same-height rows (group headings included), so it can be windowed.
- * As in Steam: running games are a shortcut at the top, and "All games" below is the whole library,
- * favourites first and the rest by name. `games` comes in sorted by name.
+ * "All games" is the whole library, favourites first and the rest by name; a running game is marked
+ * where it is (ember and time), not listed a second time. `games` comes in sorted by name.
  */
 export function sidebarItems(games: readonly Game[], query: string, running: readonly string[]): Item[] {
   const shown = games.filter((g) => matchesQuery(g, query))
@@ -37,12 +37,8 @@ export function sidebarItems(games: readonly Game[], query: string, running: rea
     out.push({ kind: 'head', label, count })
     for (const game of members) out.push({ kind: 'game', key: `${id}-${game.id}`, game, running: running.includes(game.id) })
   }
-  if (query.trim()) {
-    group('m', 'Matches', ordered, shown.length)
-  } else {
-    group('r', 'Running now', shown.filter((g) => running.includes(g.id)))
-    group('a', 'All games', ordered, shown.length)
-  }
+  if (query.trim()) group('m', 'Matches', ordered, shown.length)
+  else group('a', 'All games', ordered, shown.length)
   return out
 }
 
@@ -112,7 +108,6 @@ export function Sidebar({ games, state, view, query, collapsed: wanted, attentio
   const [lastFocus, setLastFocus] = useState(-1)
   const [wantFocus, setWantFocus] = useState<number | null>(null)
   const firstGame = items.findIndex((it, i) => i >= range.start && it.kind === 'game')
-  // A running game is listed twice; only its first row (under "Running now") shows it as open.
   const activeIndex = items.findIndex((it) => it.kind === 'game' && view.kind === 'game' && it.game.id === view.id)
   const preferred = lastFocus >= 0 ? lastFocus : activeIndex
   const stop = items[preferred]?.kind === 'game' && preferred >= range.start && preferred < range.end ? preferred : firstGame

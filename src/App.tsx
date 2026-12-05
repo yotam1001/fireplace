@@ -20,7 +20,7 @@ import { Icon, ToastProvider, useAction, useGuard, useToast, withPicker } from '
 import { attentionCount, searchGames, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
-import { noticeTone } from './lib/notices'
+import { noticeMessage, noticeTone, shownNotices } from './lib/notices'
 import { retainProgress } from './lib/progress'
 import type { AppState, Game, ScanCandidate } from './types'
 
@@ -242,7 +242,8 @@ function Shell() {
     setScanning(folder)
   }
 
-  // Away from the library, the search offers the matching games in a list under the field instead of leaving the page.
+  // Away from the library, the search offers the matching games in a list under the field instead of
+  // leaving the page; the sidebar there stays the whole library.
   const searchResults = view.kind === 'library' ? undefined : searchGames(games, query)
   const pickResult = (id: string) => {
     setQuery('')
@@ -271,9 +272,9 @@ function Shell() {
           rail={welcome ? undefined : { collapsed, locked: narrow, onToggle: () => setPrefs({ railCollapsed: !prefs.railCollapsed }) }}
           activity={welcome ? undefined : <BackgroundActivity state={state} onOpen={openGame} />}
         />
-        {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attention} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
+        {!welcome && <Sidebar games={games} state={state} view={view} query={view.kind === 'library' ? query : ''} collapsed={collapsed} attentionCount={attention} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
         <main className="main" ref={mainRef} tabIndex={-1}>
-          <Notices state={state} onOpen={openGame} welcome={welcome} />
+          <Notices state={state} onOpen={openGame} welcome={welcome} viewing={view.kind === 'game' ? view.id : null} />
           {view.kind === 'library' && <LibraryFindings state={state} onReview={reviewFolder} />}
           {view.kind === 'welcome' && (
             <Onboarding
@@ -326,13 +327,13 @@ function Adding(props: { exePath: string | null; folder: string | null; preset?:
 }
 
 /** Things the app did by itself that the user should be told once (a restore it recovered, a session it closed out). */
-function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: string) => void; welcome: boolean }) {
+function Notices({ state, onOpen, welcome, viewing }: { state: AppState; onOpen: (id: string) => void; welcome: boolean; viewing: string | null }) {
   const notify = useToast()
   const [prefs] = usePrefs()
   // A new version of Fireplace, downloaded and verified. Not during first run, and never more than this one calm line.
   const updateStatus = useUpdateStatus()
   const update = !welcome && showUpdateNotice(updateStatus, prefs.updateDismissed)
-  const notices = state.notices ?? []
+  const notices = shownNotices(state.notices ?? [], viewing)
   if (notices.length === 0 && !update) return null
   return (
     <div className="app-notices">
@@ -345,13 +346,13 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
             <Icon name={tone === 'info' ? 'history' : 'alert'} size={18} />
             <div className="notice-body">
               {game && <strong>{game.name}</strong>}
-              <p>{n.message}</p>
+              <p>{noticeMessage(n, state)}</p>
               {n.detail && <p className="notice-detail">{n.detail}</p>}
             </div>
             <div className="notice-action">
               {n.kind === 'restoreRecoveryFailed' && n.gameId && <AbandonRestore gameId={n.gameId} />}
               {n.kind === 'savesSpotted' && game && <SpottedNoticeActions game={game} state={state} />}
-              {game && (
+              {game && game.id !== viewing && (
                 <button className="btn btn-small" onClick={() => onOpen(game.id)}>
                   Open
                 </button>

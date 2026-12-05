@@ -196,8 +196,9 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
 
       {lockedCount > 0 && (
         <>
-          <h3 className="ach-group">Locked achievements</h3>
-          <ul className="ach-list" aria-label="Locked achievements">
+          {/* Earned before (the 100% badge stands, the files are gone): not "locked" under a 100% headline. */}
+          <h3 className="ach-group">{h.earnedBefore ? 'Achievements' : 'Locked achievements'}</h3>
+          <ul className="ach-list" aria-label={h.earnedBefore ? 'Achievements' : 'Locked achievements'}>
             {groups.locked.map(row)}
             {groups.hidden.length > 0 && (
               <li className="ach ach-hidden">
@@ -250,10 +251,12 @@ export function AchievementsBlock({ game, onView }: { game: Game; onView: () => 
   const summary = game.achievements
   const { list } = useAchievementList(game.id, Boolean(summary && summary.total > 0), stampOf(game))
   const groups = useMemo(() => groupAchievements(list?.items ?? []), [list])
-  if (!summary || summary.total === 0) {
+  // A game Steam lists no achievements for has no card (its tab still says so).
+  if (summary?.total === 0 || (!summary && game.artwork)) return null
+  if (!summary) {
     return (
       <Panel id="ach-card-head" title="Achievements" className="card-panel ach-block">
-        <p className="muted">{game.artwork ? 'None found for this game.' : 'Match this game to Steam to see its achievements.'}</p>
+        <p className="muted">Match this game to Steam to see its achievements.</p>
       </Panel>
     )
   }

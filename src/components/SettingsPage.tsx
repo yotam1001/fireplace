@@ -633,7 +633,7 @@ export function SettingsPage({ state }: { state: AppState }) {
               {flags[key] && <span className={`tab-dot tab-dot-${flags[key]}`} aria-label={flags[key] === 'error' ? 'Needs attention' : 'Not finished'} />}
             </button>
           ))}
-          <TabIndicator list={nav} selected={section} />
+          <TabIndicator selected={section} />
         </div>
 
         <div key={section} className={`settings-body tabpanel${panelIn}`} role="tabpanel" id={`setpanel-${section}`} aria-labelledby={`settab-${section}`}>

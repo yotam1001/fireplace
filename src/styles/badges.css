@@ -29,10 +29,6 @@
     0 0 0 2px rgb(0 0 0 / 0.55);
 }
 
-.lrow-ach .medal {
-  margin-right: 2px;
-}
-
 /* On a game's page, under its name. */
 .perfect-badge {
   display: inline-flex;

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { errorText } from '../api'
 import { EXIT_MS, useExitRef } from '../lib/motion'
@@ -211,7 +211,7 @@ if (typeof document !== 'undefined') {
     (e) => {
       const t = e.target as HTMLElement | null
       // Dialogs, right-click menus and toasts are passing places, never where focus should return to.
-      if (t && t !== document.body && !t.closest('.modal, .menu-floating, .toasts, .unlocks, .caption')) lastFocused = t
+      if (t && t !== document.body && !t.closest('.modal, .menu-floating, .toasts, .caption')) lastFocused = t
     },
     true
   )
@@ -289,7 +289,7 @@ export function Modal(props: {
   // Focus the first control on open; give focus back to whatever opened the dialog on close.
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null
-    const opener = active && active !== document.body && !active.closest('.modal, .menu-floating, .toasts, .unlocks') ? active : lastFocused
+    const opener = active && active !== document.body && !active.closest('.modal, .menu-floating, .toasts') ? active : lastFocused
     const root = dialog.current
     if (!root) return
     const entry: OpenModal = { dialog: root, close: () => live.current.close(), isBusy: () => live.current.busy }
@@ -320,7 +320,7 @@ export function Modal(props: {
       const root = dialog.current
       const active = document.activeElement
       // A toast being dismissed is allowed to hold focus for a moment.
-      if (root && modalStack[modalStack.length - 1]?.dialog === root && !root.contains(active) && !active?.closest('.toasts, .unlocks')) root.focus()
+      if (root && modalStack[modalStack.length - 1]?.dialog === root && !root.contains(active) && !active?.closest('.toasts')) root.focus()
     }
     reclaim()
     const frame = requestAnimationFrame(() => requestAnimationFrame(reclaim))
@@ -593,31 +593,51 @@ export function FloatingMenu(props: { x: number; y: number; label: string; items
 
 // ---- tabs ----------------------------------------------------------------------------
 
+type TabBox = { x: number; y: number; w: number; h: number }
+
+/** Where the mark of the selected tab goes inside `list`: the `[aria-selected="true"]` tab's box, trimmed by `inset`. */
+export function tabBox(list: HTMLElement, inset = 0): TabBox | null {
+  const el = list.querySelector<HTMLElement>('[aria-selected="true"]')
+  return el ? { x: el.offsetLeft + inset, y: el.offsetTop, w: el.offsetWidth - inset * 2, h: el.offsetHeight } : null
+}
+
 /**
- * The mark of the selected tab of `list`: one element that slides to whichever tab is
- * `[aria-selected="true"]`, moved with a transform. As a `line` it is an underline (only its left
- * end and width follow the tab, trimmed by `inset` at both ends); otherwise it is a fill behind the tab.
+ * The mark of the selected tab: put it inside the tab list. One element that slides to whichever
+ * tab is `[aria-selected="true"]`, moved with a transform. As a `line` it is an underline (only
+ * its left end and width follow the tab, trimmed by `inset` at both ends); otherwise it is a fill
+ * behind the tab. It measures its own parent, so it is placed on the first paint (a ref on the
+ * list would not be attached yet when this child's layout effect runs), and it stays hidden until then.
  */
-export function TabIndicator({ list, selected, line = false, inset = 0 }: { list: RefObject<HTMLElement | null>; selected: string; line?: boolean; inset?: number }) {
-  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+export function TabIndicator({ selected, line = false, inset = 0 }: { selected: string; line?: boolean; inset?: number }) {
+  const own = useRef<HTMLSpanElement>(null)
+  const [box, setBox] = useState<TabBox | null>(null)
+  // The first placement appears where it belongs; only later moves slide.
+  const placed = useRef(false)
+  const still = !placed.current
   useLayoutEffect(() => {
-    const l = list.current
+    const l = own.current?.parentElement
     if (!l) return
     const read = () => {
-      const el = l.querySelector<HTMLElement>('[aria-selected="true"]')
-      const next = el ? { x: el.offsetLeft + inset, y: el.offsetTop, w: el.offsetWidth - inset * 2, h: el.offsetHeight } : null
+      const next = tabBox(l, inset)
       setBox((b) => (b && next && b.x === next.x && b.y === next.y && b.w === next.w && b.h === next.h ? b : next))
     }
     read()
-    // Tabs change size with the window, a dot appearing, the narrow layout.
-    const observer = new ResizeObserver(read)
-    observer.observe(l)
-    Array.from(l.children).forEach((c) => c.classList.contains('tab-indicator') || observer.observe(c))
-    return () => observer.disconnect()
-  }, [list, selected, inset])
-  if (!box) return null
-  const style = line ? { transform: `translateX(${box.x}px)`, width: box.w } : { transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h }
-  return <span className={`tab-indicator${line ? ' is-line' : ''}`} aria-hidden="true" style={style} />
+    // Tabs change size with the window, a dot appearing, the narrow layout, the web font arriving.
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(read) : null
+    observer?.observe(l)
+    Array.from(l.children).forEach((c) => c === own.current || observer?.observe(c))
+    let alive = true
+    document.fonts?.ready.then(() => alive && read())
+    return () => {
+      alive = false
+      observer?.disconnect()
+    }
+  }, [selected, inset])
+  useEffect(() => {
+    if (box) placed.current = true
+  }, [box])
+  const place = box ? (line ? { transform: `translateX(${box.x}px)`, width: box.w } : { transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h }) : { visibility: 'hidden' as const }
+  return <span ref={own} className={`tab-indicator${line ? ' is-line' : ''}`} aria-hidden="true" style={still ? { ...place, transition: 'none' } : place} />
 }
 
 /** True once `key` has changed since mount: a panel shown by switching tabs rises in; the first does not. */

@@ -20,6 +20,20 @@ export const FILTER_LABEL: Record<FilterKey, string> = {
   perfect: '100%'
 }
 
+/**
+ * Whether anything about achievements is shown. Turned off in Settings, every trace goes (badges, the
+ * 100% filter, the sort, the list column), even though games may still carry what was read before.
+ */
+export function achievementsOn(state: Pick<AppState, 'settings'>): boolean {
+  return state.settings.achievements !== false
+}
+
+/** The filter and sort the library applies: with achievements off, a saved 100% filter or Achievements sort falls back to the defaults. */
+export function appliedView<V extends { filter: FilterKey; sort: SortKey }>(view: V, on: boolean): V {
+  if (on || (view.filter !== 'perfect' && view.sort !== 'achievements')) return view
+  return { ...view, filter: view.filter === 'perfect' ? 'all' : view.filter, sort: view.sort === 'achievements' ? 'recent' : view.sort }
+}
+
 const byName = (a: Game, b: Game) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
 
 export function sortGames(games: readonly Game[], key: SortKey, reverse = false): Game[] {
@@ -274,7 +288,8 @@ export function filterGames(games: readonly Game[], filter: FilterKey, state: Ap
 
 /** The games the library shows, in the order it shows them. Search uses this to pick its first result. */
 export function visibleGames(games: readonly Game[], state: AppState, view: { filter: FilterKey; sort: SortKey; reverse: boolean }, query: string): Game[] {
-  return sortGames(filterGames(games, view.filter, state), view.sort, view.reverse).filter((g) => matchesQuery(g, query))
+  const { filter, sort, reverse } = appliedView(view, achievementsOn(state))
+  return sortGames(filterGames(games, filter, state), sort, reverse).filter((g) => matchesQuery(g, query))
 }
 
 /**

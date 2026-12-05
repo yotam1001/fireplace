@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPr
 import { formatPlaytime, formatRelative, formatSession, relativeInSentence } from '../format'
 import { isPerfect, perfectLine, PerfectMedal } from './Badge'
 import { headline } from '../lib/achievements'
-import { FILTER_LABEL, SORT_LABEL, continueGames, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, rowAlert, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
+import { FILTER_LABEL, SORT_LABEL, achievementsOn, appliedView, continueGames, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, rowAlert, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
 import { usePrefs } from '../lib/prefs'
 import { reducedMotion } from '../lib/motion'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
@@ -52,6 +52,8 @@ function playedLine(game: Game, running: boolean): string {
 
 export function Library({ games, state, query, onQuery, scroller, initialScroll, morphId, onAddExe, onScan }: Props) {
   const [prefs, setPrefs] = usePrefs()
+  const achOn = achievementsOn(state)
+  const applied = appliedView(prefs, achOn)
   const picking = usePickerOpen()
   const searching = query.trim() !== ''
 
@@ -61,8 +63,8 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
 
   const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f, filterGames(games, f, state).length])) as Record<FilterKey, number>, [games, state])
   const shown = useMemo(
-    () => visibleGames(games, state, { filter: prefs.filter, sort: prefs.sort, reverse: prefs.sortReverse }, query),
-    [games, prefs.filter, prefs.sort, prefs.sortReverse, state, query]
+    () => visibleGames(games, state, { filter: applied.filter, sort: applied.sort, reverse: prefs.sortReverse }, query),
+    [games, applied.filter, applied.sort, prefs.sortReverse, state, query]
   )
 
   // Changing the filter, sort or layout from the sticky toolbar while scrolled deep would leave
@@ -75,7 +77,7 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
   }, [])
 
   const collection = useRef<HTMLElement>(null)
-  const viewKey = `${prefs.filter}|${prefs.sort}|${prefs.sortReverse}|${prefs.layout}|${query.trim().toLowerCase()}`
+  const viewKey = `${applied.filter}|${applied.sort}|${prefs.sortReverse}|${prefs.layout}|${query.trim().toLowerCase()}`
   const lastViewKey = useRef(viewKey)
   useLayoutEffect(() => {
     if (lastViewKey.current === viewKey) return
@@ -111,12 +113,12 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
     )
   }
 
-  const view = { filter: prefs.filter, sort: prefs.sort, reverse: prefs.sortReverse, layout: prefs.layout }
+  const view = { filter: applied.filter, sort: applied.sort, reverse: prefs.sortReverse, layout: prefs.layout }
   const showContinue = showContinueRow(view, query, resume.length, games.length)
   // In the default order the row is the head of the grid: the grid carries on after the games it shows.
   const follows = showContinue && gridFollowsContinue(view)
   const gridGames = follows ? gamesAfterContinue(shown, resume.slice(0, continueCount)) : shown
-  const setSort = (sort: SortKey) => setPrefs(sort === prefs.sort ? { sortReverse: !prefs.sortReverse } : { sort, sortReverse: false })
+  const setSort = (sort: SortKey) => setPrefs(sort === applied.sort ? { sortReverse: !prefs.sortReverse } : { sort, sortReverse: false })
 
   return (
     <div className="page library">
@@ -132,8 +134,8 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
               What is running is in the sidebar and the Continue row, so it is not a filter. */}
           <div className="filters" role="group" aria-label="Show">
             {/* "100%" only appears once a game has earned its badge (or while it is the chosen filter). */}
-            {FILTERS.filter((f) => f !== 'perfect' || counts.perfect > 0 || prefs.filter === 'perfect').map((f) => (
-              <button key={f} className={`filter${prefs.filter === f ? ' is-on' : ''}`} aria-pressed={prefs.filter === f} onClick={() => setPrefs({ filter: f })}>
+            {FILTERS.filter((f) => f !== 'perfect' || (achOn && (counts.perfect > 0 || applied.filter === 'perfect'))).map((f) => (
+              <button key={f} className={`filter${applied.filter === f ? ' is-on' : ''}`} aria-pressed={applied.filter === f} onClick={() => setPrefs({ filter: f })}>
                 {f === 'perfect' && <PerfectMedal size={15} />}
                 {FILTER_LABEL[f]}
                 {f === 'attention' && counts.attention > 0 && <span className="filter-count">{counts.attention}</span>}
@@ -145,19 +147,19 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
             <Menu
               className="btn btn-quiet"
               place="below-end"
-              ariaLabel={`View options. Sorted by ${SORT_LABEL[prefs.sort].toLowerCase()}${prefs.sortReverse ? ', reversed' : ''}`}
+              ariaLabel={`View options. Sorted by ${SORT_LABEL[applied.sort].toLowerCase()}${prefs.sortReverse ? ', reversed' : ''}`}
               title="Sort and cover size"
               label={
                 <>
                   <span className="sort-icon">
                     <Icon name="sort" />
                   </span>
-                  <span className="sort-label">{SORT_LABEL[prefs.sort]}</span> <Icon name="chevron" size={13} />
+                  <span className="sort-label">{SORT_LABEL[applied.sort]}</span> <Icon name="chevron" size={13} />
                 </>
               }
               items={[
                 { key: '###sort', label: 'Sort by', onSelect: () => undefined },
-                ...SORTS.map((s) => ({ key: s, label: SORT_LABEL[s], checked: prefs.sort === s, onSelect: () => setPrefs({ sort: s, sortReverse: false }) })),
+                ...SORTS.filter((s) => achOn || s !== 'achievements').map((s) => ({ key: s, label: SORT_LABEL[s], checked: applied.sort === s, onSelect: () => setPrefs({ sort: s, sortReverse: false }) })),
                 ...(prefs.layout === 'grid'
                   ? [
                       { key: '---size', label: '', onSelect: () => undefined },
@@ -183,22 +185,22 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
             {searching ? (
               <>
                 <strong>No game called “{query.trim()}”</strong>
-                <p>{prefs.filter === 'all' ? 'Check the spelling, or add it to your library.' : `Nothing under “${FILTER_LABEL[prefs.filter]}” matches. It may be in the rest of your library.`}</p>
+                <p>{applied.filter === 'all' ? 'Check the spelling, or add it to your library.' : `Nothing under “${FILTER_LABEL[applied.filter]}” matches. It may be in the rest of your library.`}</p>
                 <div className="row row-center">
                   <button className="btn" onClick={() => onQuery('')}>
                     Clear search
                   </button>
-                  {prefs.filter !== 'all' && (
+                  {applied.filter !== 'all' && (
                     <button className="btn" onClick={() => setPrefs({ filter: 'all' })}>
                       Search all games
                     </button>
                   )}
                 </div>
               </>
-            ) : prefs.filter !== 'all' ? (
+            ) : applied.filter !== 'all' ? (
               <>
-                <strong>{EMPTY_FILTER[prefs.filter].title}</strong>
-                <p>{EMPTY_FILTER[prefs.filter].body}</p>
+                <strong>{EMPTY_FILTER[applied.filter].title}</strong>
+                <p>{EMPTY_FILTER[applied.filter].body}</p>
                 <div className="row row-center">
                   <button className="btn" onClick={() => setPrefs({ filter: 'all' })}>
                     Show all games
@@ -210,7 +212,7 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
         ) : prefs.layout === 'grid' ? (
           <CoverGrid games={gridGames} state={state} scroller={scroller} initialScroll={restoreTo.current} coverSize={prefs.coverSize} morphId={morphId} />
         ) : (
-          <GameList games={shown} state={state} scroller={scroller} initialScroll={restoreTo.current} sort={prefs.sort} reverse={prefs.sortReverse} onSort={setSort} />
+          <GameList games={shown} state={state} scroller={scroller} initialScroll={restoreTo.current} sort={applied.sort} reverse={prefs.sortReverse} onSort={setSort} />
         )}
       </section>
     </div>
@@ -233,12 +235,15 @@ interface CardProps {
   busy: boolean
   alert: SaveHealth | null
   morph: boolean
+  /** Achievements are on: the 100% medal and the count may show. */
+  ach: boolean
 }
 
 /** One cover in the grid. Memoised: a state event about another game does not touch it. */
 const GameCard = memo(
-  function GameCard({ game, index, tabbable, running, starting, busy, alert, morph }: CardProps) {
+  function GameCard({ game, index, tabbable, running, starting, busy, alert, morph, ach }: CardProps) {
     const actions = useGameActions()
+    const perfect = ach && isPerfect(game.achievements)
     return (
       <li className={`card${running ? ' is-running' : ''}${game.favorite ? ' is-favorite' : ''}`} onContextMenu={(e) => actions.menu(e, game)}>
         <button
@@ -246,12 +251,12 @@ const GameCard = memo(
           data-index={index}
           tabIndex={tabbable ? 0 : -1}
           onClick={() => actions.open(game.id, true)}
-          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${headline(game.achievements, game.achievements).unlocked} of ${game.achievements.total} achievements.` : ''}${isPerfect(game.achievements) ? ' 100% badge.' : ''}${game.favorite ? ' Favourite.' : ''}`}
+          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${ach && game.achievements ? ` ${headline(game.achievements, game.achievements).unlocked} of ${game.achievements.total} achievements.` : ''}${perfect ? ' 100% badge.' : ''}${game.favorite ? ' Favourite.' : ''}`}
           aria-keyshortcuts="P"
         >
           <Cover game={game} style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
         </button>
-        {!running && isPerfect(game.achievements) && (
+        {!running && perfect && (
           <span className="card-medal">
             <PerfectMedal size={26} />
           </span>
@@ -285,7 +290,7 @@ const GameCard = memo(
     )
   },
   (a, b) =>
-    a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.morph === b.morph && a.alert?.label === b.alert?.label && a.alert?.detail === b.alert?.detail
+    a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.morph === b.morph && a.ach === b.ach && a.alert?.label === b.alert?.label && a.alert?.detail === b.alert?.detail
 )
 
 function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }: { games: Game[]; state: AppState; scroller: RefObject<HTMLElement | null>; initialScroll: number; coverSize: number; morphId: string | null }) {
@@ -349,6 +354,7 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
   const style = { height: range.total, '--cols': cols } as CSSProperties
   const stop = tabStop(lastFocus, first, first + visible.length)
   const ready = destinationUsable(state)
+  const ach = achievementsOn(state)
   return (
     <div
       className="vgrid"
@@ -366,7 +372,7 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
           // The sidebar's rule: only this game's own problem, never one the whole library shares.
           const alert = rowAlert(health, ready) ? health : null
           return (
-            <GameCard key={g.id} game={g} index={first + i} tabbable={first + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} alert={alert} morph={morphId === g.id} />
+            <GameCard key={g.id} game={g} index={first + i} tabbable={first + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} alert={alert} morph={morphId === g.id} ach={ach} />
           )
         })}
       </ul>
@@ -379,7 +385,7 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
 const LIST_ROW = 54
 
 const ListRow = memo(
-  function ListRow({ game, index, tabbable, running, starting, busy, health }: { game: Game; index: number; tabbable: boolean; running: boolean; starting: boolean; busy: boolean; health: SaveHealth }) {
+  function ListRow({ game, index, tabbable, running, starting, busy, health, ach }: { game: Game; index: number; tabbable: boolean; running: boolean; starting: boolean; busy: boolean; health: SaveHealth; ach: boolean }) {
     const actions = useGameActions()
     const shown = game.achievements ? headline(game.achievements, game.achievements) : null
     return (
@@ -396,19 +402,24 @@ const ListRow = memo(
           {running ? 'Running now' : formatRelative(game.lastPlayedAt)}
         </span>
         <span className="lrow-time">{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '—'}</span>
-        <span className="lrow-ach" title={shown ? (isPerfect(game.achievements) ? perfectLine(game.achievements) : `${shown.unlocked} of ${shown.total} achievements`) : undefined}>
-          {shown && (
-            <>
-              {isPerfect(game.achievements) && <PerfectMedal size={18} />}
-              <span className="lrow-ach-count">
-                {shown.unlocked}/{shown.total}
-              </span>
-              <span className="lrow-ach-bar" aria-hidden="true">
-                <span style={{ width: `${shown.percent}%` }} />
-              </span>
-            </>
-          )}
-        </span>
+        {ach && (
+          <span className="lrow-ach" title={shown ? (isPerfect(game.achievements) ? perfectLine(game.achievements) : `${shown.unlocked} of ${shown.total} achievements`) : undefined}>
+            {shown && (
+              <>
+                {/* The medal beside the count, the bar under both. */}
+                <span className="lrow-ach-top">
+                  {isPerfect(game.achievements) && <PerfectMedal size={16} />}
+                  <span className="lrow-ach-count">
+                    {shown.unlocked}/{shown.total}
+                  </span>
+                </span>
+                <span className="lrow-ach-bar" aria-hidden="true">
+                  <span style={{ width: `${shown.percent}%` }} />
+                </span>
+              </>
+            )}
+          </span>
+        )}
         <span className="lrow-saves">
           <Chip tone={health.tone} title={health.detail}>
             {health.label}
@@ -426,7 +437,7 @@ const ListRow = memo(
       </li>
     )
   },
-  (a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.health.label === b.health.label && a.health.detail === b.health.detail
+  (a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.ach === b.ach && a.health.label === b.health.label && a.health.detail === b.health.detail
 )
 
 function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort }: { games: Game[]; state: AppState; scroller: RefObject<HTMLElement | null>; initialScroll: number; sort: SortKey; reverse: boolean; onSort: (s: SortKey) => void }) {
@@ -437,6 +448,7 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
   const [wantFocus, setWantFocus] = useState<number | null>(null)
   const [lastFocus, setLastFocus] = useState(0)
   const stop = tabStop(lastFocus, range.start, range.end)
+  const ach = achievementsOn(state)
 
   useLayoutEffect(() => {
     if (wantFocus === null) return
@@ -496,7 +508,7 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
   }
   return (
     <div
-      className="vlist"
+      className={`vlist${ach ? '' : ' no-ach'}`}
       role="table"
       aria-label={`${games.length} games`}
       onKeyDown={onKeyDown}
@@ -511,7 +523,7 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
         <span />
         {head('recent', 'Last played', 'lrow-played')}
         {head('playtime', 'Time played', 'lrow-time')}
-        {head('achievements', 'Achievements', 'lrow-ach')}
+        {ach && head('achievements', 'Achievements', 'lrow-ach')}
         <span className="lrow-saves" role="columnheader">
           Saves
         </span>
@@ -520,7 +532,7 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
       <div ref={list} style={{ height: range.total }}>
         <ul className="rows" style={{ transform: `translateY(${range.offset}px)` }}>
           {games.slice(range.start, range.end).map((g, i) => (
-            <ListRow key={g.id} game={g} index={range.start + i} tabbable={range.start + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} health={saveHealth(g, state)} />
+            <ListRow key={g.id} game={g} index={range.start + i} tabbable={range.start + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} health={saveHealth(g, state)} ach={ach} />
           ))}
         </ul>
       </div>

@@ -21,7 +21,7 @@ interface GhostOptions {
 /**
  * Leaves a lifeless copy of `node` where it was, plays its `is-leaving` animation (`ms` long) and
  * then removes it. Call it while `node` is still in the page, just before React removes it. The copy is
- * inert, hidden from assistive tech, lets the pointer through and carries no ids or roles, so it
+ * inert, hidden from assistive tech, lets the pointer through and carries no ids, roles or names, so it
  * is only a picture. If `node` is still in the page afterwards (React's development StrictMode
  * detaches and re-attaches refs once on mount), nothing is left behind.
  */
@@ -39,9 +39,11 @@ export function leaveGhost(node: HTMLElement, ms: number, options: GhostOptions 
   const settle = options.settle ?? queueMicrotask
   settle(() => {
     if (node.isConnected || !parent.isConnected) return
-    for (const el of [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>('[id], [role]'))]) {
+    // No ids, roles or names: a cloned radio keeping its `name` would join (and uncheck) the live group.
+    for (const el of [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>('[id], [role], [name]'))]) {
       el.removeAttribute('id')
       el.removeAttribute('role')
+      el.removeAttribute('name')
     }
     ghost.setAttribute('aria-hidden', 'true')
     ghost.setAttribute('inert', '')

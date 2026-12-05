@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
-import { activitySummary, attentionCount, rowAlert, savesSummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, searchGames, shareUnchanged, sortGames, visibleGames } from './library'
+import { achievementsOn, activitySummary, appliedView, attentionCount, rowAlert, savesSummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, searchGames, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
 import { groupAchievements, headline, headlineText, isRare, rarityLabel, unlockedLine } from './achievements'
 import { dailyTotals, formatDuration, playedSessions, summarizeActivity, timeAxis } from './sessions'
@@ -366,5 +366,25 @@ describe('searchGames', () => {
     expect(names('')).toEqual([])
     expect(names('   ')).toEqual([])
     expect(names('zzz')).toEqual([])
+  })
+})
+
+describe('achievements turned off', () => {
+  const perfect = game({ id: 'p', name: 'Perfect', lastPlayedAt: '2026-01-02T00:00:00Z', achievements: { unlocked: 3, total: 3, completedAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' } as Game['achievements'] })
+  const other = game({ id: 'o', name: 'Other', lastPlayedAt: '2026-03-01T00:00:00Z' })
+  const off = state({ games: [perfect, other], settings: { ...state().settings, achievements: false } })
+  it('is read from the setting alone, whatever the games still carry', () => {
+    expect(achievementsOn(state())).toBe(true)
+    expect(achievementsOn(off)).toBe(false)
+  })
+  it('drops a saved 100% filter and Achievements sort back to the defaults', () => {
+    expect(appliedView({ filter: 'perfect', sort: 'achievements', reverse: true }, false)).toEqual({ filter: 'all', sort: 'recent', reverse: true })
+    expect(appliedView({ filter: 'favorites', sort: 'name' }, false)).toEqual({ filter: 'favorites', sort: 'name' })
+    expect(appliedView({ filter: 'perfect', sort: 'achievements' }, true)).toEqual({ filter: 'perfect', sort: 'achievements' })
+  })
+  it('shows the whole library in its usual order, not just the 100% games', () => {
+    expect(visibleGames(off.games, off, { filter: 'perfect', sort: 'achievements', reverse: false }, '').map((g) => g.id)).toEqual(['o', 'p'])
+    const on = { ...off, settings: { ...off.settings, achievements: true } }
+    expect(visibleGames(on.games, on, { filter: 'perfect', sort: 'achievements', reverse: false }, '').map((g) => g.id)).toEqual(['p'])
   })
 })

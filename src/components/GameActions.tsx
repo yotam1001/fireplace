@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { api, errorText } from '../api'
 import { formatSession } from '../format'
-import type { AppState, Game, NewerSave } from '../types'
+import type { AppState, Game, NewerSave, ShortcutPlace } from '../types'
 import type { GameTab } from './GameDetail'
 import { ArtworkDialog, ConfirmDialog, EditGameDialog } from './dialogs'
 import { formatDateTime, formatRelative } from '../format'
@@ -26,6 +26,8 @@ interface GameActions {
   artwork: (game: Game) => void
   remove: (game: Game) => void
   openFolder: (game: Game) => void
+  /** A desktop or Start menu shortcut that starts the game through Fireplace. Only for a game with an .exe. */
+  shortcut: (game: Game, place: ShortcutPlace) => void
   /**
    * Opens the right-click menu for a game at the pointer. `onPage`: opened on the game's own page,
    * whose action bar already has Play, Back up now and the favourite star, so the menu leaves them out.
@@ -35,7 +37,7 @@ interface GameActions {
 
 const noop = () => undefined
 const ActionsContext = createContext<GameActions>({
-  open: noop, play: noop, stop: noop, backup: async () => undefined, toggleFavorite: noop, edit: noop, artwork: noop, remove: noop, openFolder: noop, menu: noop
+  open: noop, play: noop, stop: noop, backup: async () => undefined, toggleFavorite: noop, edit: noop, artwork: noop, remove: noop, openFolder: noop, shortcut: noop, menu: noop
 })
 const LaunchingContext = createContext<readonly string[]>([])
 
@@ -98,6 +100,11 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
       artwork: (game) => setDialog({ kind: 'artwork', id: game.id }),
       remove: (game) => setDialog({ kind: 'remove', id: game.id }),
       openFolder: (game) => void guard(() => api.openGameFolder(game.id)),
+      shortcut: (game, place) =>
+        void guard(async () => {
+          await api.createShortcut(game.id, place)
+          notify('ok', `${place === 'desktop' ? 'Shortcut created on the desktop' : 'Added to the Start menu'}. It starts ${game.name} through Fireplace, so play is timed and saves are backed up.`)
+        }),
       menu: (event, game, onPage = false) => {
         event.preventDefault()
         event.stopPropagation()
@@ -136,7 +143,14 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
       { key: 'art', label: 'Artwork…', icon: 'image', onSelect: () => actions.artwork(game) },
       { key: 'edit', label: 'Edit…', icon: 'pencil', onSelect: () => actions.edit(game) },
       // Set up from its backups alone (New PC setup): there is no game folder yet.
-      ...(game.exePath ? [{ key: 'folder', label: 'Open game folder', icon: 'folder' as const, onSelect: () => actions.openFolder(game) }] : []),
+      ...(game.exePath
+        ? [
+            { key: 'folder', label: 'Open game folder', icon: 'folder' as const, onSelect: () => actions.openFolder(game) },
+            { key: '---s', label: '', onSelect: noop },
+            { key: 'desktop', label: 'Create desktop shortcut', onSelect: () => actions.shortcut(game, 'desktop') },
+            { key: 'start', label: 'Add to Start menu', onSelect: () => actions.shortcut(game, 'startMenu') }
+          ]
+        : []),
       { key: '---2', label: '', onSelect: noop },
       {
         key: 'remove',

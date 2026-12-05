@@ -2,10 +2,10 @@ import { PerfectBadge } from './Badge'
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { api, errorText } from '../api'
 import { formatDateTime, formatPlaytime, formatRelative, formatSession } from '../format'
-import { destinationUsable, saveHealth, uploadingIds } from '../lib/library'
+import { achievementsOn, destinationUsable, saveHealth, uploadingIds } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import { useNow } from '../lib/virtual'
-import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion, ShortcutPlace } from '../types'
+import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion } from '../types'
 import { AchievementsBlock, AchievementsPanel } from './Achievements'
 import { EARNED_BEFORE, headline } from '../lib/achievements'
 import { ActivityCard, ActivityPanel } from './Activity'
@@ -13,7 +13,7 @@ import { Backdrop, Cover, GameTitle, useTint } from './Cover'
 import { ConfirmDialog } from './dialogs'
 import { useGameActions, useLaunching } from './GameActions'
 import { PlayButton } from './PlayButton'
-import { SpottedSaves } from './Spotted'
+import { SpottedSaves, spottedFor } from './Spotted'
 import { BackupTimeline, BackupTotals, FolderCards, SaveProtectionCard, useFolderStats } from './SavesTab'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { rankSuggestions } from '../lib/suggestions'
@@ -71,13 +71,12 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   const [op, setOp] = useState<Op | null>(null)
   const [folderError, setFolderError] = useState<string | null>(null)
   const wantsRestore = useRef(restoreOnOpen)
-  // No achievements tab (or card, or bar stat) while achievements are off.
-  const achievementsOn = state.settings.achievements !== false
+  // No achievements tab (or card, badge or bar stat) while achievements are off.
+  const achOn = achievementsOn(state)
   const shownAchievements = game.achievements ? headline(game.achievements, game.achievements) : null
-  const tabs = achievementsOn ? TABS : TABS.filter(([key]) => key !== 'achievements')
+  const tabs = achOn ? TABS : TABS.filter(([key]) => key !== 'achievements')
   const [chosenTab, setTab] = useState<GameTab>(restoreOnOpen ? 'saves' : (tabRequest?.tab ?? 'overview'))
   const tab = tabs.some(([key]) => key === chosenTab) ? chosenTab : 'overview'
-  const tabList = useRef<HTMLDivElement>(null)
   const panelIn = useSwitched(tab) ? ' tab-enter' : ''
   useEffect(() => {
     if (tabRequest) setTab(tabRequest.tab)
@@ -99,12 +98,6 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   }
 
   const act = useGuard()
-  const shortcut = (place: ShortcutPlace) =>
-    void act(async () => {
-      await api.createShortcut(game.id, place)
-      notify('ok', `${place === 'desktop' ? 'Shortcut created on the desktop' : 'Added to the Start menu'}. It starts ${game.name} through Fireplace, so play is timed and saves are backed up.`)
-    })
-
   const foldersKey = game.saveFolders.join('|')
   useLoad(() => api.suggestSaveFolders(game.id), [game.id, game.name, game.exePath, foldersKey], setSuggestions, () => setSuggestions([]))
 
@@ -127,6 +120,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   // Reload when the game's backup state changes (a backup finished, the queue drained, …).
   const statusKey = `${game.lastBackup?.at ?? ''}|${state.destinationReady}|${state.settings.destination}|${state.pendingUploads}|${game.backupKey}`
   const hasFolders = game.saveFolders.length > 0
+  const spotted = spottedFor(game, state).length > 0
   const folderStats = useFolderStats(game, statusKey)
   useEffect(() => {
     if (hasFolders) void loadBackups()
@@ -270,7 +264,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           )}
           <div className="game-hero-info">
             <GameTitle game={game} className="game-title" />
-            <PerfectBadge game={game} />
+            {achOn && <PerfectBadge game={game} />}
           </div>
         </div>
       </section>
@@ -289,7 +283,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             <dd>{game.playtimeSeconds >= 60 ? formatPlaytime(game.playtimeSeconds) : game.playtimeSeconds > 0 ? 'Under a minute' : 'None yet'}</dd>
           </div>
           {/* Shown exactly when the Achievements card shows them: the setting is on and there are some. */}
-          {achievementsOn && shownAchievements && shownAchievements.total > 0 && (
+          {achOn && shownAchievements && shownAchievements.total > 0 && (
             <div>
               <dt>Achievements</dt>
               <dd>
@@ -350,9 +344,14 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               { key: '---0', label: '', onSelect: () => undefined },
               ...(game.exePath ? [{ key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) }] : []),
               ...(hasFolders ? [{ key: 'saves', label: game.saveFolders.length > 1 ? 'Open first save folder' : 'Open save folder', onSelect: () => void act(() => api.openSaveFolder(game.id, 0)) }] : []),
-              { key: '---s', label: '', onSelect: () => undefined },
-              { key: 'desktop', label: 'Create desktop shortcut', onSelect: () => shortcut('desktop') },
-              { key: 'start', label: 'Add to Start menu', onSelect: () => shortcut('startMenu') },
+              // A game set up from its backups alone has no .exe for a shortcut to start.
+              ...(game.exePath
+                ? [
+                    { key: '---s', label: '', onSelect: () => undefined },
+                    { key: 'desktop', label: 'Create desktop shortcut', onSelect: () => actions.shortcut(game, 'desktop') },
+                    { key: 'start', label: 'Add to Start menu', onSelect: () => actions.shortcut(game, 'startMenu') }
+                  ]
+                : []),
               { key: '---1', label: '', onSelect: () => undefined },
               { key: 'remove', label: 'Remove from library…', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
             ]}
@@ -360,7 +359,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
         </div>
       </div>
 
-      <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey} ref={tabList}>
+      <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey}>
         {tabs.map(([key, label]) => (
           <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
             {label}
@@ -368,7 +367,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} />}
           </button>
         ))}
-        <TabIndicator list={tabList} selected={tab} line inset={10} />
+        <TabIndicator selected={tab} line inset={10} />
       </div>
 
       {tab === 'overview' && (
@@ -383,7 +382,8 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             fraction={fraction}
             onOpenSaves={() => setTab('saves')}
             action={
-              hasFolders ? null : suggestions.length > 0 ? (
+              // Spotted saves are offered in the card itself; a second "review" button would only compete.
+              hasFolders || spotted ? null : suggestions.length > 0 ? (
                 <button className="btn" onClick={() => setTab('saves')}>
                   Review {suggestions.length} likely {suggestions.length === 1 ? 'folder' : 'folders'}
                 </button>
@@ -393,15 +393,16 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 </button>
               )
             }
-          />
+          >
+            <SpottedSaves game={game} state={state} />
+          </SaveProtectionCard>
           {folderError && (
             <p className="field-error" role="alert">
               {folderError}
             </p>
           )}
-          <SpottedSaves game={game} state={state} card />
 
-          {achievementsOn && <AchievementsBlock game={game} onView={() => setTab('achievements')} />}
+          {achOn && <AchievementsBlock game={game} onView={() => setTab('achievements')} />}
           <ActivityCard game={game} running={running} />
 
         </div>

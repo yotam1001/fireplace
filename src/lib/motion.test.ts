@@ -53,7 +53,7 @@ class El {
   }
   querySelectorAll(sel: string): El[] {
     if (sel === '*') return this.all()
-    return this.all().filter((e) => e.attrs.has('id') || e.attrs.has('role'))
+    return this.all().filter((e) => e.attrs.has('id') || e.attrs.has('role') || e.attrs.has('name'))
   }
   cloneNode(): El {
     const copy = new El(this.name)
@@ -73,6 +73,9 @@ function setup() {
   const list = new El('list')
   list.setAttribute('id', 'list')
   list.scrollTop = 120
+  const radio = new El('radio')
+  radio.setAttribute('name', 'corner')
+  list.append(radio)
   node.append(new El('head'), list)
   const after = new El('after')
   body.append(before, node, after)
@@ -96,6 +99,7 @@ describe('leaveGhost', () => {
     expect(copy.attrs.has('role')).toBe(false)
     expect(copy.attrs.has('id')).toBe(false)
     expect(copy.all().some((e) => e.attrs.has('id'))).toBe(false)
+    expect(copy.all().some((e) => e.attrs.has('name'))).toBe(false) // a cloned radio would join the live group
     expect(copy.attrs.get('aria-hidden')).toBe('true')
     expect(copy.attrs.has('inert')).toBe(true)
     expect(copy.classes.has('is-leaving')).toBe(true)

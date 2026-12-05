@@ -3,7 +3,7 @@ import { api } from '../api'
 import type { AppState, Game, SaveSuggestion } from '../types'
 import { confidenceLabel } from '../lib/suggestions'
 import { PathText } from './SuggestionBits'
-import { Panel, Spinner, useAction, useToast } from './ui'
+import { Spinner, useAction, useToast } from './ui'
 
 /**
  * Saves spotted after play: folders a game with no save folder created or wrote to while it ran. They are only
@@ -25,13 +25,15 @@ export function spottedFor(game: Game, state: AppState): SaveSuggestion[] {
   return game.saveFolders.length > 0 ? [] : (state.spottedSaves?.[game.id] ?? [])
 }
 
-/** The game page's offer, on the Overview (`card`) or in the Saves tab's folder panel. */
-export function SpottedSaves({ game, state, card = false }: { game: Game; state: AppState; card?: boolean }) {
+/** The game page's offer, in the Overview's Save protection card and in the Saves tab's folder panel. */
+export function SpottedSaves({ game, state }: { game: Game; state: AppState }) {
   const offered = spottedFor(game, state)
   const { use, dismiss, busy, working } = useSpotted(game)
   if (offered.length === 0) return null
-  const list = (
-    <>
+  return (
+    <div className="suggestions">
+      <h3>Spotted during your last session</h3>
+      <p className="muted small">Created or changed while {game.name} ran. Nothing is set up until you choose one.</p>
       <ul className="path-list">
         {offered.map((s, i) => (
           <li key={s.path} className="suggest">
@@ -54,21 +56,7 @@ export function SpottedSaves({ game, state, card = false }: { game: Game; state:
           Not these
         </button>
       </div>
-    </>
-  )
-  if (!card) {
-    return (
-      <div className="suggestions">
-        <h3>Spotted during your last session</h3>
-        <p className="muted small">Created or changed while {game.name} ran.</p>
-        {list}
-      </div>
-    )
-  }
-  return (
-    <Panel id={`spotted-${game.id}`} title="Saves spotted from your last session" sub={<p className="muted">These folders were created or changed while {game.name} ran. Nothing is set up until you choose one.</p>}>
-      {list}
-    </Panel>
+    </div>
   )
 }
 
