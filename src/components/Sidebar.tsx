@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { View } from '../App'
 import { formatPlaytime, formatSession, relativeInSentence } from '../format'
-import { cleanName, destinationUsable, matchesQuery, saveHealth, type SaveHealth } from '../lib/library'
+import { cleanName, destinationUsable, matchesQuery, rowAlert, saveHealth, type SaveHealth } from '../lib/library'
 import { useNow, useVirtualRows } from '../lib/virtual'
 import type { AppState, Game } from '../types'
 import { Thumb } from './Cover'
@@ -32,10 +32,8 @@ function rowTitle(game: Game, running: boolean, session: string | null, health: 
   return parts.join(' · ')
 }
 
-const GameRow = memo(function GameRow({ game, index, tabbable, running, active, session, health }: { game: Game; index: number; tabbable: boolean; running: boolean; active: boolean; session: string | null; health: SaveHealth }) {
+const GameRow = memo(function GameRow({ game, index, tabbable, running, active, session, health, alert }: { game: Game; index: number; tabbable: boolean; running: boolean; active: boolean; session: string | null; health: SaveHealth; alert: 'warn' | 'error' | null }) {
   const actions = useGameActions()
-  // Only saves that need something get a dot; a healthy library is a quiet list.
-  const alert = health.tone === 'warn' || health.tone === 'error' ? health.tone : null
   return (
     <button
       className={`game-row${active ? ' is-active' : ''}${running ? ' is-running' : ''}`}
@@ -63,7 +61,7 @@ const GameRow = memo(function GameRow({ game, index, tabbable, running, active, 
   )
 },
 // The health object is rebuilt on every state event; only what the row shows of it matters.
-(a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.active === b.active && a.session === b.session && a.health.tone === b.health.tone && a.health.label === b.health.label)
+(a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.active === b.active && a.session === b.session && a.health.tone === b.health.tone && a.health.label === b.health.label && a.alert === b.alert)
 
 export function Sidebar({ games, state, view, query, collapsed, attentionCount, onNavigate, onAddExe, onScan }: Props) {
   const picking = usePickerOpen()
@@ -154,6 +152,16 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
     </button>
   )
 
+  // A plain function, not a component: the rows must keep their identity between renders (focus, memo).
+  const gameRow = (item: Extract<Item, { kind: 'game' }>, index: number) => {
+    const health = saveHealth(item.game, state)
+    return (
+      <li key={item.key} style={{ height: rowHeight }}>
+        <GameRow game={item.game} index={index} tabbable={index === stop} running={item.running} active={view.kind === 'game' && view.id === item.game.id} session={item.running ? formatSession(state.runningSince?.[item.game.id], now) : null} health={health} alert={rowAlert(health, ready)} />
+      </li>
+    )
+  }
+
   return (
     <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`}>
       <nav className="nav" aria-label="Sections">
@@ -194,9 +202,7 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
                     {item.count !== undefined && <span className="list-head-count">{item.count}</span>}
                   </li>
                 ) : (
-                  <li key={item.key} style={{ height: rowHeight }}>
-                    <GameRow game={item.game} index={range.start + offset} tabbable={range.start + offset === stop} running={item.running} active={view.kind === 'game' && view.id === item.game.id} session={item.running ? formatSession(state.runningSince?.[item.game.id], now) : null} health={saveHealth(item.game, state)} />
-                  </li>
+                  gameRow(item, range.start + offset)
                 )
               )}
             </ul>

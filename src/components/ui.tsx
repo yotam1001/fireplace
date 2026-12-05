@@ -227,7 +227,7 @@ function syncInert(): void {
   // The title bar itself is left alone, so a frameless window can still be dragged, minimised and
   // closed during a long operation; only its search box, sidebar toggle and activity indicator are held.
   const held = modalStack.length > 0
-  document.querySelectorAll('#root .sidebar, #root .main, #root .titlebar-search, #root .titlebar-rail, #root .activity').forEach((el) => el.toggleAttribute('inert', held))
+  document.querySelectorAll('#root .sidebar, #root .main, #root .titlebar-search, #root .titlebar-rail, #root .bg-activity').forEach((el) => el.toggleAttribute('inert', held))
 }
 
 function onDocumentKey(e: globalThis.KeyboardEvent): void {

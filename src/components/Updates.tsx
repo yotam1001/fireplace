@@ -181,10 +181,7 @@ export function UpdatesSection({ state }: { state: AppState }) {
       <label className="switch-row">
         <span>
           <strong>Automatically check for updates</strong>
-          <small>
-            When Fireplace starts and every six hours, it reads a small file from its public release page on GitHub; nothing about you or your library is sent. A new version downloads in the
-            background and is installed only when you choose to restart, never while a game is open or a backup is running.
-          </small>
+          <small>At start and every six hours, from GitHub; nothing about you is sent. Installs only when you restart.</small>
         </span>
         <input type="checkbox" role="switch" className="switch" checked={state.settings.autoUpdateCheck !== false} onChange={(e) => void setAuto(e.target.checked)} disabled={toggling} />
       </label>

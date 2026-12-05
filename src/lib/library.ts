@@ -16,7 +16,7 @@ export const FILTER_LABEL: Record<FilterKey, string> = {
   all: 'All',
   favorites: 'Favourites',
   unplayed: 'Not played',
-  attention: 'Needs backup'
+  attention: 'Needs attention'
 }
 
 const byName = (a: Game, b: Game) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
@@ -188,8 +188,31 @@ export function saveHealth(game: Game, state: Pick<AppState, 'busy'> & DestState
   return { kind: 'ok', tone: 'ok', label: `Backed up ${when}`, detail: s.message || `Last checked ${when}.` }
 }
 
+/**
+ * The one definition of "needs attention", shared by the Saves badge in the sidebar and the
+ * library's "Needs attention" filter: a save problem the user can act on, or a game whose saves
+ * are not set up yet (nothing of it is backed up). Saves being worked on, empty save folders and
+ * healthy backups are not counted.
+ */
 export function needsAttention(kind: SaveHealthKind): boolean {
   return kind === 'none' || kind === 'nodest' || kind === 'never' || kind === 'failed' || kind === 'queued'
+}
+
+/** How many games need attention (see `needsAttention`): the number on the Saves badge and the filter. */
+export function attentionCount(games: readonly Game[], state: Pick<AppState, 'busy'> & DestState): number {
+  return games.filter((g) => needsAttention(saveHealth(g, state).kind)).length
+}
+
+/**
+ * The dot a game's row in the sidebar carries, if any. Only a real problem with this game's saves:
+ * not "not set up" (that is a to-do, not an alarm), and not a cause the whole library shares (no
+ * backup destination, Google Drive disconnected), which the sidebar already says once at its foot.
+ */
+export function rowAlert(health: SaveHealth, destinationReady: boolean): 'warn' | 'error' | null {
+  if (health.kind === 'nodest') return null
+  if (health.kind === 'queued' && !destinationReady) return null
+  if (health.kind === 'failed' || health.kind === 'never' || health.kind === 'queued') return health.tone === 'error' ? 'error' : 'warn'
+  return null
 }
 
 export function filterGames(games: readonly Game[], filter: FilterKey, state: AppState): Game[] {

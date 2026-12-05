@@ -28,18 +28,35 @@
 .bk.is-pinned .bk-node {
   border-color: var(--amber);
 }
-.bk-kind,
-.bk-pc {
+.bk-kind {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
-.bk-kind .icon,
-.bk-pc .icon {
+/* Its separator dot sits in the same gap as the icon: take the gap back from the dot. */
+.bk-sub > .bk-kind::before {
+  margin-right: 3px;
+}
+.bk-kind .icon {
   color: var(--text-3);
 }
+.bk-tags {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Which PC made it: a quiet fact, not a link. */
 .bk-pc {
-  color: var(--info);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--text-3);
+}
+.bk-pc .icon {
+  flex: none;
 }
 
 /* ---- save folders as cards ------------------------------------------------------------- */
@@ -283,12 +300,28 @@ button.tree-twist:hover {
   cursor: pointer;
   padding: var(--s3);
 }
-.choice-row .choice > input {
-  margin-top: 3px;
+/* The native radio is kept (keyboard, screen readers) but drawn as the shared choice mark. */
+.choice-row .choice {
+  position: relative;
+}
+.choice-input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.choice:has(> .choice-input:focus-visible) {
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
 }
 .choice.is-on {
-  border-color: rgb(242 106 46 / 0.6);
-  background: rgb(242 106 46 / 0.07);
+  border-color: var(--amber);
+  background: rgb(245 166 74 / 0.07);
+}
+.choice.is-on .choice-mark {
+  border: 5px solid var(--amber);
+  background: var(--on-fire);
 }
 
 /* ---- setting up a new PC ---------------------------------------------------------------- */
@@ -375,8 +408,10 @@ button.tree-twist:hover {
 
 /* The session-backup interval in Settings: a short choice, not a full-width field. */
 select.narrow {
+  align-self: flex-start;
   width: auto;
   min-width: 110px;
+  max-width: 220px;
 }
 
 .bk-pinned-note {
@@ -387,4 +422,39 @@ select.narrow {
 .bk-pinned-note > .icon {
   flex: none;
   color: var(--amber);
+}
+
+/* ---- high contrast ------------------------------------------------------------------------ */
+/* Windows' contrast themes drop backgrounds: cards, tags and chosen options keep a border, the
+   chosen export format is ringed in the system highlight, and the timeline dots stay visible. */
+@media (forced-colors: active) {
+  .folder-card,
+  .found-card,
+  .tag-pin,
+  .bk-pc,
+  .tree-row:focus-visible {
+    border: 1px solid CanvasText;
+  }
+  .choice.is-on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .choice.is-on .choice-mark {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Canvas;
+  }
+  .choice-mark,
+  .mini-dot {
+    border-color: CanvasText;
+  }
+  .mini-timeline > li.is-latest .mini-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .row-more,
+  .bk-restore {
+    opacity: 1;
+  }
 }

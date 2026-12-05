@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { api, errorText } from '../api'
 import { formatSession } from '../format'
-import type { AppState, Game, NewerSave, SaveSuggestion } from '../types'
+import type { AppState, Game, NewerSave } from '../types'
 import type { GameTab } from './GameDetail'
-import { ArtworkDialog, ConfirmDialog, EditGameDialog, ProtectSavesDialog } from './dialogs'
+import { ArtworkDialog, ConfirmDialog, EditGameDialog } from './dialogs'
 import { formatDateTime, formatRelative } from '../format'
-import { FloatingMenu, Icon, Modal, Spinner, useToast, type MenuItem } from './ui'
+import { progressFraction, progressText, useProgress } from '../lib/progress'
+import { FloatingMenu, Icon, Modal, Spinner, Working, useToast, type MenuItem } from './ui'
 
 /**
  * Everything that can be done to a game, from anywhere a game appears: the cover grid, the list,
@@ -26,17 +27,15 @@ export interface GameActions {
   remove: (game: Game) => void
   openFolder: (game: Game) => void
   /**
-   * Offer the detected save folders for games that were just added. Looks the folders up first and
-   * only opens the dialog if at least one game has a suggestion. Resolves once that is decided.
+   * Opens the right-click menu for a game at the pointer. `onPage`: opened on the game's own page,
+   * whose action bar already has Play, Back up now and the favourite star, so the menu leaves them out.
    */
-  protect: (games: Game[]) => Promise<void>
-  /** Opens the right-click menu for a game at the pointer. */
-  menu: (event: MouseEvent, game: Game) => void
+  menu: (event: MouseEvent, game: Game, onPage?: boolean) => void
 }
 
 const noop = () => undefined
 const ActionsContext = createContext<GameActions>({
-  open: noop, play: noop, stop: noop, backup: async () => undefined, toggleFavorite: noop, edit: noop, artwork: noop, remove: noop, openFolder: noop, protect: async () => undefined, menu: noop
+  open: noop, play: noop, stop: noop, backup: async () => undefined, toggleFavorite: noop, edit: noop, artwork: noop, remove: noop, openFolder: noop, menu: noop
 })
 const LaunchingContext = createContext<readonly string[]>([])
 
@@ -44,22 +43,15 @@ export const useGameActions = () => useContext(ActionsContext)
 /** Ids of games whose launch has been requested and not yet confirmed. */
 export const useLaunching = () => useContext(LaunchingContext)
 
-export interface ProtectItem {
-  /** The game as `addGame` returned it: it may not be in the app state yet. */
-  game: Game
-  suggestions: SaveSuggestion[]
-}
-
 type Dialog =
   | { kind: 'edit' | 'artwork' | 'remove' | 'stop' | 'noexe'; id: string }
-  | { kind: 'protect'; items: ProtectItem[]; added: number }
   | { kind: 'newer'; id: string; newer: NewerSave; profile?: string }
 
 export function GameActionsProvider({ state, onOpen, initialDialog, children }: { state: AppState; onOpen: (id: string, fromCover?: boolean, tab?: GameTab) => void; initialDialog?: Dialog; children: ReactNode }) {
   const notify = useToast()
   const [launching, setLaunching] = useState<string[]>([])
   const [dialog, setDialog] = useState<Dialog | null>(initialDialog ?? null)
-  const [menu, setMenu] = useState<{ x: number; y: number; id: string; anchor: HTMLElement } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string; anchor: HTMLElement; onPage: boolean } | null>(null)
   const live = useRef({ state, onOpen, launching })
   live.current = { state, onOpen, launching }
 
@@ -112,53 +104,45 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
       artwork: (game) => setDialog({ kind: 'artwork', id: game.id }),
       remove: (game) => setDialog({ kind: 'remove', id: game.id }),
       openFolder: (game) => void guard(() => api.openGameFolder(game.id)),
-      protect: async (games) => {
-        const items: ProtectItem[] = []
-        for (const game of games) {
-          if (game.saveFolders.length > 0) continue
-          try {
-            const suggestions = [...(await api.suggestSaveFolders(game.id))].sort((a, b) => b.score - a.score)
-            if (suggestions.length > 0) items.push({ game, suggestions })
-          } catch {
-            // No suggestions for this one; its page still offers "Add a save folder".
-          }
-        }
-        // Nothing found for any of them: no dialog. A single new game simply shows its page.
-        if (items.length > 0) setDialog({ kind: 'protect', items, added: games.length })
-      },
-      menu: (event, game) => {
+      menu: (event, game, onPage = false) => {
         event.preventDefault()
         event.stopPropagation()
         // A keyboard-opened menu (Shift+F10) has no pointer position: anchor it to the element.
         const keyboard = event.clientX === 0 && event.clientY === 0
         const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
-        setMenu({ x: keyboard ? box.left + 24 : event.clientX, y: keyboard ? box.top + 24 : event.clientY, id: game.id, anchor: event.currentTarget as HTMLElement })
+        setMenu({ x: keyboard ? box.left + 24 : event.clientX, y: keyboard ? box.top + 24 : event.clientY, id: game.id, anchor: event.currentTarget as HTMLElement, onPage })
       }
     }
   }, [notify])
 
   const closeMenu = useCallback(() => setMenu(null), [])
   const find = (id: string) => state.games.find((g) => g.id === id)
-  const target = dialog && dialog.kind !== 'protect' ? find(dialog.id) : undefined
+  const target = dialog ? find(dialog.id) : undefined
   const close = () => setDialog(null)
 
   const menuGame = menu ? find(menu.id) : undefined
-  const menuItems = (game: Game): MenuItem[] => {
+  const menuItems = (game: Game, onPage: boolean): MenuItem[] => {
     const running = state.running.includes(game.id)
     const busy = state.busy.includes(game.id)
     const starting = launching.includes(game.id)
     const noBackup = game.saveFolders.length === 0 ? 'Add a save folder first' : running ? 'Close the game first' : busy ? 'Already working' : undefined
+    const elsewhere: MenuItem[] = onPage
+      ? []
+      : [
+          running
+            ? { key: 'stop', label: 'Stop', icon: 'stop', onSelect: () => actions.stop(game) }
+            : { key: 'play', label: 'Play', icon: 'play', disabled: busy || starting, hint: busy ? 'Wait for the backup to finish' : undefined, onSelect: () => actions.play(game.id) },
+          { key: 'open', label: 'Open game page', icon: 'grid', onSelect: () => actions.open(game.id) },
+          { key: '---1', label: '', onSelect: noop },
+          { key: 'backup', label: 'Back up now', icon: 'upload', disabled: noBackup !== undefined, hint: noBackup, onSelect: () => void actions.backup(game) },
+          { key: 'fav', label: game.favorite ? 'Remove from favourites' : 'Add to favourites', icon: 'star', onSelect: () => actions.toggleFavorite(game) }
+        ]
     return [
-      running
-        ? { key: 'stop', label: 'Stop', icon: 'stop', onSelect: () => actions.stop(game) }
-        : { key: 'play', label: 'Play', icon: 'play', disabled: busy || starting, hint: busy ? 'Wait for the backup to finish' : undefined, onSelect: () => actions.play(game.id) },
-      { key: 'open', label: 'Open game page', icon: 'grid', onSelect: () => actions.open(game.id) },
-      { key: '---1', label: '', onSelect: noop },
-      { key: 'backup', label: 'Back up now', icon: 'upload', disabled: noBackup !== undefined, hint: noBackup, onSelect: () => void actions.backup(game) },
-      { key: 'fav', label: game.favorite ? 'Remove from favourites' : 'Add to favourites', icon: 'star', onSelect: () => actions.toggleFavorite(game) },
+      ...elsewhere,
       { key: 'art', label: 'Artwork…', icon: 'image', onSelect: () => actions.artwork(game) },
       { key: 'edit', label: 'Edit…', icon: 'pencil', onSelect: () => actions.edit(game) },
-      { key: 'folder', label: 'Open game folder', icon: 'folder', onSelect: () => actions.openFolder(game) },
+      // Set up from its backups alone (New PC setup): there is no game folder yet.
+      ...(game.exePath ? [{ key: 'folder', label: 'Open game folder', icon: 'folder' as const, onSelect: () => actions.openFolder(game) }] : []),
       { key: '---2', label: '', onSelect: noop },
       {
         key: 'remove',
@@ -178,7 +162,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
     <ActionsContext.Provider value={actions}>
       <LaunchingContext.Provider value={launching}>
         {children}
-        {menu && menuGame && <FloatingMenu x={menu.x} y={menu.y} label={menuGame.name} items={menuItems(menuGame)} anchor={menu.anchor} onClose={closeMenu} />}
+        {menu && menuGame && <FloatingMenu x={menu.x} y={menu.y} label={menuGame.name} items={menuItems(menuGame, menu.onPage)} anchor={menu.anchor} onClose={closeMenu} />}
 
         {dialog?.kind === 'edit' && target && <EditGameDialog game={target} onClose={close} />}
         {dialog?.kind === 'artwork' && target && <ArtworkDialog game={target} autoSearch={state.settings.autoArtwork} onClose={close} />}
@@ -224,11 +208,11 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
             <p className="muted">Use this for a game that has hung or will not close. Playtime is recorded and the usual backup still runs.</p>
           </ConfirmDialog>
         )}
-        {dialog?.kind === 'protect' && <ProtectSavesDialog items={dialog.items} added={dialog.added} onClose={close} />}
         {dialog?.kind === 'newer' && target && (
           <NewerSaveDialog
             game={target}
             newer={dialog.newer}
+            destinationName={state.settings.destination === 'gdrive' ? 'Google Drive' : 'the backup folder'}
             onClose={close}
             onPlay={async (restoreFirst) => {
               try {
@@ -262,8 +246,9 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
 const lowerStart = (relative: string) => (relative === 'Just now' || relative === 'Yesterday' ? relative.toLowerCase() : relative)
 
 /** Before Play: the newest backup came from another PC after the saves here last changed. */
-function NewerSaveDialog({ game, newer, onClose, onPlay }: { game: Game; newer: NewerSave; onClose: () => void; onPlay: (restoreFirst: boolean) => Promise<void> }) {
+function NewerSaveDialog({ game, newer, destinationName, onClose, onPlay }: { game: Game; newer: NewerSave; destinationName: string; onClose: () => void; onPlay: (restoreFirst: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState<'restore' | 'play' | null>(null)
+  const progress = useProgress(game.id)
   const go = async (restoreFirst: boolean) => {
     if (busy) return
     setBusy(restoreFirst ? 'restore' : 'play')
@@ -300,6 +285,7 @@ function NewerSaveDialog({ game, newer, onClose, onPlay }: { game: Game; newer: 
         <Icon name="shield" size={18} />
         <p>Restoring backs up the saves on this PC first, so playing on from them stays possible. Nothing is restored unless you choose to.</p>
       </div>
+      {busy === 'restore' && <Working label={progress ? progressText(progress, destinationName) : 'Backing up the saves on this PC first, then restoring…'} fraction={progress ? progressFraction(progress) : null} />}
     </Modal>
   )
 }

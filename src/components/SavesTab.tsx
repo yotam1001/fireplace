@@ -4,6 +4,7 @@ import { formatBytes, formatDateTime, formatRelative } from '../format'
 import type { SaveHealth } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import type { AppState, BackupChange, BackupContents, BackupKind, BackupList, BackupSummary, ContentFile, ExportFormat, FolderStats, Game } from '../types'
+import { PathText } from './SuggestionBits'
 import { Chip, Field, Icon, Menu, Modal, Spinner, Working, useToast, withPicker, type IconName, type MenuItem } from './ui'
 
 /** How each kind of backup is named and marked in the timeline. */
@@ -20,6 +21,9 @@ const inSentence = (relative: string) => (relative === 'Just now' || relative ==
 
 /** Space a backup added: under 1 KB reads as "under 1 KB", not "0.0 KB". */
 const addedText = (bytes: number) => (bytes < 1024 ? 'under 1 KB' : formatBytes(bytes))
+
+/** A path as Windows writes it: one kind of slash, the backslash. */
+export const windowsPath = (path: string) => path.replace(/\//g, '\\')
 
 /** A file's own size: small ones in bytes. */
 const fileSize = (bytes: number) => (bytes < 1024 ? `${bytes} B` : formatBytes(bytes))
@@ -134,12 +138,18 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
   const [exporting, setExporting] = useState<BackupSummary | null>(null)
   const [labelling, setLabelling] = useState<BackupSummary | null>(null)
 
+  // One pin change at a time per backup: a second click before the list reloads would undo the first.
+  const [pinning, setPinning] = useState<string | null>(null)
   const togglePin = async (b: BackupSummary) => {
+    if (pinning) return
+    setPinning(b.id)
     try {
       await api.setBackupNote(game.id, b.id, !b.pinned, b.label ?? '')
       onChanged()
     } catch (e) {
       notify('error', errorText(e))
+    } finally {
+      setPinning(null)
     }
   }
 
@@ -163,7 +173,7 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
             },
             { key: 'export', label: 'Export…', icon: 'download', onSelect: () => setExporting(b) },
             { key: '---0', label: '', onSelect: () => undefined },
-            { key: 'pin', label: b.pinned ? 'Unpin' : 'Pin (keep it)', icon: 'pin', onSelect: () => void togglePin(b) },
+            { key: 'pin', label: b.pinned ? 'Unpin' : 'Pin', icon: 'pin', disabled: pinning !== null, hint: pinning ? 'Saving…' : undefined, onSelect: () => void togglePin(b) },
             { key: 'label', label: b.label ? 'Rename label…' : 'Add a label…', icon: 'pencil', onSelect: () => setLabelling(b) },
             { key: '---1', label: '', onSelect: () => undefined },
             { key: 'delete', label: 'Delete backup…', icon: 'trash', danger: true, disabled: locked, hint: locked ? 'Wait for the current work to finish' : undefined, onSelect: () => onDelete(b) }
@@ -175,15 +185,25 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                 <div className="bk-when">
                   <time dateTime={b.createdAt}>{formatDateTime(b.createdAt)}</time>
                   {b.label && <span className="bk-label">{b.label}</span>}
-                  {i === 0 && <span className="tag tag-latest">Latest</span>}
-                  {b.pinned && (
-                    <span className="tag tag-pin" title="Pinned: never removed to make room for newer backups">
-                      <Icon name="pin" size={12} /> Pinned
-                    </span>
-                  )}
-                  {b.pending && (
-                    <span className="tag tag-warn" title={`Saved on this PC; uploads to ${destinationName} automatically`}>
-                      Waiting to upload
+                  {/* The tags wrap as one group, so none is left alone on a line. */}
+                  {(i === 0 || b.pinned || b.pending || fromElsewhere) && (
+                    <span className="bk-tags">
+                      {i === 0 && <span className="tag tag-latest">Latest</span>}
+                      {b.pinned && (
+                        <span className="tag tag-pin" title="Pinned: never removed to make room for newer backups">
+                          <Icon name="pin" size={12} /> Pinned
+                        </span>
+                      )}
+                      {b.pending && (
+                        <span className="tag tag-warn" title={`Saved on this PC; uploads to ${destinationName} automatically`}>
+                          Waiting to upload
+                        </span>
+                      )}
+                      {fromElsewhere && (
+                        <span className="tag bk-pc" title={pc ? `Backed up on ${pc}` : 'Backed up on another PC'}>
+                          <Icon name="monitor" size={12} /> {pc ? `on ${pc}` : 'on another PC'}
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -199,15 +219,12 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                   ) : (
                     <span>{formatBytes(b.sizeBytes)}</span>
                   )}
-                  {fromElsewhere && (
-                    <span className="bk-pc">
-                      <Icon name="monitor" size={13} /> {pc ? `on ${pc}` : 'on another PC'}
-                    </span>
-                  )}
                 </div>
               </div>
               <div className="bk-actions">
-                <button className="btn btn-small" onClick={() => onRestore(b)} disabled={restoreWhy !== undefined} title={restoreWhy} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
+                {/* Restore is in plain sight where it is the likely choice (the newest, the pinned ones);
+                    on the other rows it shows on hover or focus. */}
+                <button className={`btn btn-small bk-restore${i === 0 || b.pinned ? '' : ' is-quiet'}`} onClick={() => onRestore(b)} disabled={restoreWhy !== undefined} title={restoreWhy} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
                   Restore
                 </button>
                 <Menu className="icon-btn row-more" ariaLabel={`More for the backup from ${formatDateTime(b.createdAt)}`} title="Browse, export, pin, delete" place="below-end" label={<Icon name="more" />} items={items} />
@@ -244,7 +261,7 @@ export function FolderCards({ game, stats, disabled, onOpen, onRemove }: { game:
             <button className="folder-card-open" onClick={() => onOpen(i)} title={`${folder}\nOpen in Explorer`}>
               <Icon name="folder" size={18} />
               <span className="folder-card-text">
-                <span className="mono path">{s?.displayPath ?? folder}</span>
+                <PathText path={s?.displayPath ?? folder} full={`${folder}\nOpen in Explorer`} />
                 <span className="folder-card-meta">
                   {!s ? '…' : !s.exists ? 'Not created yet' : s.files === 0 ? 'Empty' : `${plural(s.files, 'file')} · ${formatBytes(s.bytes)}${s.lastModified ? ` · changed ${inSentence(formatRelative(s.lastModified))}` : ''}`}
                 </span>
@@ -296,8 +313,8 @@ export function SaveProtectionCard(props: {
               {game.saveFolders.map((f) => {
                 const s = stats?.find((x) => x.path === f)
                 return (
-                  <li key={f} title={f}>
-                    <span className="mono path">{s?.displayPath ?? f}</span>
+                  <li key={f}>
+                    <PathText path={s?.displayPath ?? f} full={f} />
                     {s && s.exists && s.files > 0 && <span className="muted"> · {formatBytes(s.bytes)}</span>}
                   </li>
                 )
@@ -627,7 +644,7 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
     setProblem(null)
     try {
       const out = await api.exportBackup(game.id, backup.id, dest.trim(), format)
-      notify('ok', `Exported ${plural(out.files, 'file')} (${formatBytes(out.bytes)}) to ${out.path}`)
+      notify('ok', `Exported ${plural(out.files, 'file')} (${formatBytes(out.bytes)}) to ${windowsPath(out.path)}`)
       onClose()
     } catch (e) {
       setProblem(errorText(e))
@@ -666,12 +683,14 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
               ['zip', 'A .zip file', 'One file, easy to send or keep']
             ] as const
           ).map(([value, title, note]) => (
+            // Drawn like the backup destination choice in Settings; the real radio stays for the keyboard and screen readers.
             <label key={value} className={`choice${format === value ? ' is-on' : ''}`}>
-              <input type="radio" name="export-format" value={value} checked={format === value} onChange={() => setFormat(value)} />
+              <input type="radio" className="choice-input" name="export-format" value={value} checked={format === value} onChange={() => setFormat(value)} />
               <span>
                 <strong>{title}</strong>
                 <small>{note}</small>
               </span>
+              <span className="choice-mark" aria-hidden="true" />
             </label>
           ))}
         </fieldset>

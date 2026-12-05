@@ -16,7 +16,7 @@ import { TitleBar } from './components/TitleBar'
 import { UpdateNotice } from './components/Updates'
 import { showUpdateNotice, useUpdateStatus } from './lib/updates'
 import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
-import { saveHealth, sortGames, uploadingIds, visibleGames } from './lib/library'
+import { attentionCount, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
 import { retainProgress } from './lib/progress'
@@ -258,7 +258,7 @@ function Shell() {
     go({ kind: 'game', id: first.id })
   }
 
-  const attentionCount = state.games.filter((g) => ['failed', 'queued', 'nodest', 'never'].includes(saveHealth(g, state).kind)).length
+  const attention = attentionCount(state.games, state)
   const welcome = view.kind === 'welcome'
   const collapsed = prefs.railCollapsed || narrow
 
@@ -270,7 +270,7 @@ function Shell() {
           rail={welcome ? undefined : { collapsed, locked: narrow, onToggle: () => setPrefs({ railCollapsed: !prefs.railCollapsed }) }}
           activity={welcome ? undefined : <BackgroundActivity state={state} onOpen={openGame} />}
         />
-        {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attentionCount} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
+        {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attention} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
         <main className="main" ref={mainRef} tabIndex={-1}>
           <Notices state={state} onOpen={openGame} welcome={welcome} />
           {view.kind === 'welcome' && (

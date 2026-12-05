@@ -323,3 +323,12 @@
     background: CanvasText;
   }
 }
+
+/* A scan row with no Steam match: the name's first letter, quiet, where the picture would be. */
+.scan-initial {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-3);
+}

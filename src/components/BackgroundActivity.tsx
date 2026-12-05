@@ -74,7 +74,7 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
 
   return (
     <div
-      className="activity"
+      className="bg-activity"
       ref={wrap}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && open) {
@@ -87,24 +87,24 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
     >
       <button
         ref={trigger}
-        className={`activity-btn activity-${tone}`}
+        className={`bg-activity-btn bg-activity-${tone}`}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={`Backups: ${summary}`}
         title={summary}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="activity-glyph" aria-hidden="true">
+        <span className="bg-activity-glyph" aria-hidden="true">
           <Icon name={tone === 'error' ? 'alert' : 'upload'} size={15} />
         </span>
-        <span className="activity-count">{count}</span>
+        <span className="bg-activity-count">{count}</span>
       </button>
       {open && (
-        <div ref={panel} id={panelId} className="activity-panel" role="dialog" aria-label="Backups at work">
+        <div ref={panel} id={panelId} className="bg-activity-panel" role="dialog" aria-label="Backups at work">
           {active.length > 0 && (
             <section>
-              <h3 className="activity-head">Now</h3>
-              <ul className="activity-list">
+              <h3 className="bg-activity-head">Now</h3>
+              <ul className="bg-activity-list">
                 {active.map((g) => (
                   <ActiveRow key={g.id} game={g} state={state} where={where} onOpen={go} />
                 ))}
@@ -113,17 +113,17 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
           )}
           {(pending > 0 || waiting.length > 0) && (
             <section>
-              <div className="activity-head-row">
-                <h3 className="activity-head">
+              <div className="bg-activity-head-row">
+                <h3 className="bg-activity-head">
                   Waiting on this PC
-                  {state.queueBytes > 0 && <span className="activity-head-sub"> · {formatBytes(state.queueBytes)}</span>}
+                  {state.queueBytes > 0 && <span className="bg-activity-head-sub"> · {formatBytes(state.queueBytes)}</span>}
                 </h3>
                 <button className="btn btn-small" onClick={() => void retry()} disabled={retrying || !usable} title={usable ? `Try uploading to ${where} now` : `${where === 'Google Drive' ? 'Google Drive is not connected' : 'No backup folder is set'}`}>
                   {retrying && <Spinner />}
                   {retrying ? 'Uploading…' : 'Retry now'}
                 </button>
               </div>
-              <p className="activity-note">
+              <p className="bg-activity-note">
                 {!usable
                   ? state.settings.destination === 'gdrive' && state.drive.needsReconnect
                     ? 'Google Drive needs to be reconnected. The backups are safe on this PC until then.'
@@ -131,13 +131,13 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
                   : `Safe on this PC. Fireplace retries every few minutes.`}
               </p>
               {waiting.length > 0 && (
-                <ul className="activity-list">
+                <ul className="bg-activity-list">
                   {waiting.map((g) => (
                     <li key={g.id}>
-                      <button className="activity-row" onClick={() => go(g.id)}>
+                      <button className="bg-activity-row" onClick={() => go(g.id)}>
                         <Thumb game={g} />
-                        <span className="activity-name">{g.name}</span>
-                        <span className="activity-meta">{g.pendingUploads > 1 ? `${g.pendingUploads} backups` : '1 backup'}</span>
+                        <span className="bg-activity-name">{g.name}</span>
+                        <span className="bg-activity-meta">{g.pendingUploads > 1 ? `${g.pendingUploads} backups` : '1 backup'}</span>
                       </button>
                     </li>
                   ))}
@@ -147,14 +147,14 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
           )}
           {failed.length > 0 && (
             <section>
-              <h3 className="activity-head">Failed</h3>
-              <ul className="activity-list">
+              <h3 className="bg-activity-head">Failed</h3>
+              <ul className="bg-activity-list">
                 {failed.map((g) => (
                   <li key={g.id}>
-                    <button className="activity-row" onClick={() => go(g.id)} title={g.lastBackup?.message}>
+                    <button className="bg-activity-row" onClick={() => go(g.id)} title={g.lastBackup?.message}>
                       <Thumb game={g} />
-                      <span className="activity-name">{g.name}</span>
-                      <span className="activity-meta activity-meta-error">{g.lastBackup?.message || 'Backup failed'}</span>
+                      <span className="bg-activity-name">{g.name}</span>
+                      <span className="bg-activity-meta bg-activity-meta-error">{g.lastBackup?.message || 'Backup failed'}</span>
                     </button>
                   </li>
                 ))}
@@ -174,16 +174,16 @@ function ActiveRow({ game, state, where, onOpen }: { game: Game; state: AppState
   const label = progress ? progressText(progress, where) : uploading ? `Uploading to ${where}…` : 'Working on the saves…'
   return (
     <li>
-      <button className="activity-row activity-row-live" onClick={() => onOpen(game.id)}>
+      <button className="bg-activity-row bg-activity-row-live" onClick={() => onOpen(game.id)}>
         <Thumb game={game} />
-        <span className="activity-text">
-          <span className="activity-name">{game.name}</span>
-          <span className="activity-meta">{label}</span>
-          <span className={`activity-bar${fraction === null ? ' is-indeterminate' : ''}`} aria-hidden="true">
+        <span className="bg-activity-text">
+          <span className="bg-activity-name">{game.name}</span>
+          <span className="bg-activity-meta">{label}</span>
+          <span className={`bg-activity-bar${fraction === null ? ' is-indeterminate' : ''}`} aria-hidden="true">
             <span style={fraction === null ? undefined : { width: `${Math.round(fraction * 100)}%` }} />
           </span>
         </span>
-        {fraction !== null ? <span className="activity-pct">{Math.round(fraction * 100)}%</span> : <Spinner size={13} />}
+        {fraction !== null ? <span className="bg-activity-pct">{Math.round(fraction * 100)}%</span> : <Spinner size={13} />}
       </button>
     </li>
   )

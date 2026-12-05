@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { api, errorText } from '../api'
 import { artworkApi, artworkOf, type ArtworkMatch } from '../lib/artwork'
-import { relativeExe } from '../lib/library'
+import { cleanName, relativeExe } from '../lib/library'
 import { rankSuggestions } from '../lib/suggestions'
 import type { DetectedApp, Game, LaunchProfileInput, SaveSuggestion, ScanCandidate } from '../types'
 import { DetectedAppNote, PathText, SuggestionSource } from './SuggestionBits'
@@ -459,7 +459,8 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
                     aria-label={`Add ${row.name.trim() || relativeExe(row.exePath, row.folder)}`}
                   />
                   <span className={`scan-thumb${preview?.thumbnail ? ' has-image' : ''}`} aria-hidden="true">
-                    {preview?.thumbnail ? <img src={preview.thumbnail} alt="" draggable={false} /> : <Icon name="play" size={18} />}
+                    {/* No Steam match: a quiet tile with the name's first letter, not a control-like glyph. */}
+                    {preview?.thumbnail ? <img src={preview.thumbnail} alt="" draggable={false} /> : <span className="scan-initial">{initialOf(row.name || relativeExe(row.exePath, row.folder))}</span>}
                   </span>
                   <div className="scan-fields">
                     <div className="scan-name-line">
@@ -512,6 +513,11 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
   )
 }
 
+/** The first letter or digit of a name, for a tile that has no picture. */
+function initialOf(name: string): string {
+  return (cleanName(name).match(/[\p{L}\p{N}]/u)?.[0] ?? '').toUpperCase()
+}
+
 export function EditGameDialog(props: { game: Game; onClose: () => void }) {
   const { game } = props
   const notify = useToast()
@@ -541,7 +547,9 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
     setBusy(true)
     setProblem(null)
     try {
-      await api.updateGame(game.id, { name: name.trim(), exePath, args, cwd: cwd.trim(), backupKey: backupKey.trim() })
+      // A game set up from its backups alone has no executable yet: only send one that was chosen
+      // here, or the empty path would be refused and nothing else could be saved.
+      await api.updateGame(game.id, { name: name.trim(), ...(exePath !== game.exePath ? { exePath } : {}), args, cwd: cwd.trim(), backupKey: backupKey.trim() })
       const before = JSON.stringify({ p: initialProfiles(), pre: game.preLaunch ?? null })
       const preNow = pre.exePath.trim() ? { ...pre, exePath: pre.exePath.trim(), cwd: pre.cwd.trim() } : null
       const profilesNow = profiles.map((p) => ({ ...p, name: p.name.trim(), exePath: p.exePath.trim(), cwd: p.cwd.trim() }))
@@ -853,112 +861,6 @@ export function ArtworkDialog(props: { game: Game; /** Whether Steam may be sear
           )}
         </div>
       </div>
-    </Modal>
-  )
-}
-
-/**
- * Shown after games are added, when save folders were detected for at least one of them: the
- * folders as tickboxes. Nothing is applied until the user confirms, and unticking everything is a
- * valid answer. It is handed the games themselves (not ids to look up), because a game that was
- * added a moment ago may not have reached the app state yet.
- */
-export function ProtectSavesDialog(props: { items: { game: Game; suggestions: SaveSuggestion[] }[]; /** How many games were added in all. */ added: number; onClose: () => void }) {
-  // Games still waiting for an answer. Each one leaves the list as soon as its folders are saved.
-  const [pending, setPending] = useState(props.items)
-  const [ticked, setTicked] = useState<Record<string, boolean>>(() => {
-    // The best match for each game starts ticked; the user still has to confirm.
-    const picks: Record<string, boolean> = {}
-    for (const item of props.items) if (item.suggestions[0]) picks[`${item.game.id}|${item.suggestions[0].path}`] = true
-    return picks
-  })
-  const [busy, setBusy] = useState(false)
-  const [saved, setSaved] = useState(0)
-  const [problems, setProblems] = useState<Record<string, string>>({})
-
-  const chosen = (item: (typeof pending)[number]) => item.suggestions.filter((s) => ticked[`${item.game.id}|${s.path}`]).map((s) => s.path)
-  const total = pending.reduce((n, item) => n + (chosen(item).length > 0 ? 1 : 0), 0)
-  const without = props.added - props.items.length
-
-  const apply = async () => {
-    if (busy) return
-    setBusy(true)
-    const failed: Record<string, string> = {}
-    let done = 0
-    for (const item of pending) {
-      const folders = chosen(item)
-      if (folders.length === 0) continue
-      try {
-        await api.updateGame(item.game.id, { saveFolders: folders })
-        done++
-        // Saved: it leaves the list now, so a later failure cannot make it look unsaved.
-        setPending((list) => list.filter((x) => x.game.id !== item.game.id))
-      } catch (e) {
-        failed[item.game.id] = errorText(e)
-      }
-    }
-    setBusy(false)
-    setSaved((n) => n + done)
-    if (Object.keys(failed).length > 0) setProblems(failed)
-    else props.onClose()
-  }
-
-  const failedCount = Object.keys(problems).length
-
-  return (
-    <Modal
-      title="Protect your saves"
-      subtitle={props.added === 1 ? props.items[0]?.game.name : `${props.added} games added`}
-      size="medium"
-      busy={busy}
-      onClose={props.onClose}
-      footer={
-        <>
-          <span className="foot-note">Only ticked folders are backed up. You can change them on each game’s page.</span>
-          <button className="btn" onClick={props.onClose} disabled={busy}>
-            {saved > 0 ? 'Close' : 'Not now'}
-          </button>
-          <button className="btn btn-primary" onClick={apply} disabled={busy || total === 0}>
-            {busy && <Spinner />}
-            {busy ? 'Saving…' : failedCount > 0 ? 'Try again' : total > 1 ? `Back up these ${total} games` : 'Back up these saves'}
-          </button>
-        </>
-      }
-    >
-      {failedCount > 0 ? (
-        <Notice tone="error" title={`${failedCount === 1 ? 'One game' : `${failedCount} games`} could not be set up`}>
-          {saved > 0 ? `${saved} ${saved === 1 ? 'game was' : 'games were'} saved and ${saved === 1 ? 'is' : 'are'} no longer listed. ` : ''}The reason is shown under each game below.
-        </Notice>
-      ) : (
-        <p>Fireplace found these folders by matching their names. Tick the ones that hold saves and they are backed up every time the game closes.</p>
-      )}
-      <ul className="protect-list">
-        {pending.map((item) => (
-          <li key={item.game.id} className="protect-game">
-            <strong className="protect-name">{item.game.name}</strong>
-            {item.suggestions.map((s) => {
-              const key = `${item.game.id}|${s.path}`
-              return (
-                <label key={key} className="protect-row">
-                  <input type="checkbox" checked={Boolean(ticked[key])} disabled={busy} onChange={(e) => setTicked((t) => ({ ...t, [key]: e.target.checked }))} />
-                  <span className="tag">{s.origin}</span>
-                  <span className="mono path">{s.path}</span>
-                </label>
-              )
-            })}
-            {problems[item.game.id] && (
-              <span className="field-error" role="alert">
-                {problems[item.game.id]}
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
-      {without > 0 && (
-        <p className="muted small">
-          Nothing was found for {without === 1 ? 'one other game' : `${without} other games`}. Add a save folder from the game’s page once it has been played.
-        </p>
-      )}
     </Modal>
   )
 }

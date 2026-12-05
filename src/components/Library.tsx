@@ -120,7 +120,7 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
           <span className="section-count">{follows ? gridGames.length : shown.length}</span>
         </h2>
         <div className="toolbar">
-          {/* Words, not pills. Only "Needs backup" carries a number, because that number is a to-do list.
+          {/* Words, not pills. Only "Needs attention" carries a number, because that number is a to-do list.
               What is running is in the sidebar and the Continue row, so it is not a filter. */}
           <div className="filters" role="group" aria-label="Show">
             {FILTERS.map((f) => (

@@ -86,7 +86,7 @@ export function RestorableGamesDialog({ found, destinationName, onClose }: { fou
                     <button className="btn btn-small" onClick={() => void add(g, false)} disabled={busy} title="Add it now and choose the executable later">
                       Saves only
                     </button>
-                    <button className="btn btn-small btn-primary" onClick={() => void add(g, true)} disabled={busy}>
+                    <button className="btn btn-small" onClick={() => void add(g, true)} disabled={busy}>
                       Choose executable…
                     </button>
                   </>
@@ -98,7 +98,7 @@ export function RestorableGamesDialog({ found, destinationName, onClose }: { fou
                 )}
                 {row.phase === 'added' && game && (
                   game.saveFolders.length > 0 ? (
-                    <button className="btn btn-small btn-primary" onClick={() => void restore(g, game)} disabled={busy} title={`Restore the backup from ${formatDateTime(g.latest.createdAt)}`}>
+                    <button className="btn btn-small" onClick={() => void restore(g, game)} disabled={busy} title={`Restore the backup from ${formatDateTime(g.latest.createdAt)}`}>
                       Restore latest backup
                     </button>
                   ) : (
@@ -177,7 +177,7 @@ export function FoundBackups({ destinationName, quiet = false }: { destinationNa
           but not in this library: {found.slice(0, 3).map((g) => g.name).join(', ')}
           {found.length > 3 ? ` and ${found.length - 3} more` : ''}.
         </p>
-        <button className="btn btn-primary" onClick={() => setOpen(true)}>
+        <button className="btn" onClick={() => setOpen(true)}>
           Set them up
         </button>
       </div>

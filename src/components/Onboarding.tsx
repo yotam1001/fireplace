@@ -4,7 +4,7 @@ import { destinationUsable, sortGames } from '../lib/library'
 import { applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
 import type { AppState, Game, SaveSuggestion } from '../types'
 import { AppIcon } from './Mark'
-import { DestinationChoice, DriveBadge, DriveConnect, DriveGuide, LocalFolderPicker } from './SettingsPage'
+import { DestinationChoice, DriveBadge, DriveConnect, LocalFolderPicker } from './SettingsPage'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { Chip, Icon, Spinner, usePickerOpen, useToast } from './ui'
 import { FoundBackups } from './NewPcSetup'
@@ -82,8 +82,8 @@ export function Onboarding({ state, onAddExe, onScan, onFinish }: Props) {
                   </summary>
                   <div className="step-detail">
                     <p className="muted small">Google Drive needs a free client ID from your own Google Cloud project. You can also do this later in Settings; until then backups are kept on this PC.</p>
-                    <DriveGuide />
-                    <DriveConnect state={state} />
+                    {/* The Cloud steps sit in the connect list itself: one level of folding, not a fold inside a fold. */}
+                    <DriveConnect state={state} guide />
                   </div>
                 </details>
               )
@@ -207,12 +207,15 @@ function ProtectStep({ games }: { games: Game[] }) {
               })}
             </ul>
             {unset.length > SHOWN && <p className="muted small">{unset.length - SHOWN} more on the Saves page, once you open your library.</p>}
-            <div className="row">
-              <button className="btn btn-large" onClick={useAll} disabled={applying !== null || picks.length === 0}>
-                {applying && <Spinner />}
-                {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : looking && picks.length === 0 ? 'Looking for save folders…' : `Use suggested for all ${picks.length}`}
-              </button>
-            </div>
+            {/* Only when there is something to apply (or it is still being looked for). */}
+            {(applying || picks.length > 0 || looking) && (
+              <div className="row">
+                <button className="btn btn-large" onClick={useAll} disabled={applying !== null || picks.length === 0}>
+                  {applying && <Spinner />}
+                  {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : looking && picks.length === 0 ? 'Looking for save folders…' : `Use suggested for all ${picks.length}`}
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

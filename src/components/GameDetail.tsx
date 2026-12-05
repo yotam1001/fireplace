@@ -12,6 +12,8 @@ import { ConfirmDialog } from './dialogs'
 import { useGameActions, useLaunching } from './GameActions'
 import { PlayButton } from './PlayButton'
 import { BackupTimeline, BackupTotals, FolderCards, SaveProtectionCard, useFolderStats } from './SavesTab'
+import { PathText, SuggestionSource } from './SuggestionBits'
+import { rankSuggestions } from '../lib/suggestions'
 import { Chip, Icon, Menu, Notice, Spinner, Working, usePickerOpen, useToast, withPicker } from './ui'
 
 interface Props {
@@ -109,11 +111,12 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
 
   // Each request takes a number; only the newest one may write its answer into state.
   const request = useRef(0)
-  const loadBackups = useCallback(async () => {
+  // `fresh`: ask the destination again instead of using a listing from the last few minutes.
+  const loadBackups = useCallback(async (fresh = false) => {
     const mine = ++request.current
     setLoadingBackups(true)
     try {
-      const list = await api.listBackups(game.id)
+      const list = await (fresh ? api.refreshBackups(game.id) : api.listBackups(game.id))
       if (request.current === mine) setBackups(list)
     } catch (e) {
       if (request.current === mine) setBackups({ backups: [], error: errorText(e), storageBytes: null })
@@ -257,7 +260,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   const queued = status?.state === 'queued' || game.pendingUploads > 0
 
   return (
-    <div className="page game" style={{ '--tint': tint } as CSSProperties} onContextMenu={(e) => (e.target as HTMLElement).closest('.game-hero') && actions.menu(e, game)}>
+    <div className="page game" style={{ '--tint': tint } as CSSProperties} onContextMenu={(e) => (e.target as HTMLElement).closest('.game-hero') && actions.menu(e, game, true)}>
       <section className={`game-hero${running ? ' is-running' : ''}${hasBanner ? ' has-banner' : ''}`}>
         {/* On a banner page the cover from the library grows into the banner itself. */}
         {/* The banner is the transition target, and Back, the title and Play travel as their own layers
@@ -319,6 +322,11 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 <button className="link" onClick={() => setTab('saves')}>
                   Set up
                 </button>
+              ) : !destinationUsable(state) ? (
+                // A backup now would only wait on this PC: the thing to do is fix where backups go.
+                <button className="link" onClick={onOpenSettings}>
+                  {driveNeedsReconnect ? 'Reconnect' : usesDrive ? 'Connect Drive' : 'Choose a folder'}
+                </button>
               ) : queued && destinationUsable(state) && !uploading && op !== 'upload' ? (
                 <button className="link" onClick={retryUploads} disabled={op !== null}>
                   Retry upload
@@ -350,7 +358,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               { key: 'edit', label: 'Edit name and launch options…', onSelect: () => actions.edit(game) },
               { key: 'cover', label: 'Artwork…', onSelect: () => actions.artwork(game) },
               { key: '---0', label: '', onSelect: () => undefined },
-              { key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) },
+              ...(game.exePath ? [{ key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) }] : []),
               ...(hasFolders ? [{ key: 'saves', label: game.saveFolders.length > 1 ? 'Open first save folder' : 'Open save folder', onSelect: () => void act(() => api.openSaveFolder(game.id, 0)) }] : []),
               { key: '---1', label: '', onSelect: () => undefined },
               { key: 'remove', label: 'Remove from library…', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
@@ -429,12 +437,12 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 <span className="mono path">{where}</span>
               </p>
             </div>
-            {/* The list reloads itself whenever a backup lands or the queue drains; "Try again" covers a failed listing. */}
-            {hasFolders && (
+            {/* The list reloads itself whenever a backup lands or the queue drains. "Back up now" is in the
+                action bar above, on every tab; here is only a way to ask the destination afresh. */}
+            {hasFolders && !noDestination && (
               <div className="panel-tools">
-                <button className="btn" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
-                  {op === 'backup' && <Spinner />}
-                  {op === 'backup' ? 'Backing up…' : 'Back up now'}
+                <button className="icon-btn" onClick={() => void loadBackups(true)} disabled={loadingBackups} aria-label="Refresh the list of backups" title="Refresh">
+                  {loadingBackups && backups ? <Spinner size={14} /> : <Icon name="refresh" size={16} />}
                 </button>
               </div>
             )}
@@ -513,7 +521,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               tone="error"
               title={`Could not list backups in ${destinationName}`}
               action={
-                <button className="btn" onClick={() => void loadBackups()} disabled={loadingBackups}>
+                <button className="btn" onClick={() => void loadBackups(true)} disabled={loadingBackups}>
                   Try again
                 </button>
               }
@@ -592,18 +600,18 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             {suggestions.length > 0 && (
               <div className="suggestions">
                 <h3>Likely save locations</h3>
-                <p className="muted small">Matched by folder name. Check one is right before adding it.</p>
+                <p className="muted small">Check one is right before adding it.</p>
                 <ul className="path-list">
-                  {suggestions.map((s) => (
+                  {rankSuggestions(suggestions).map((s) => (
                     <li key={s.path} className="suggest">
                       {/* Where it was found and the button share a row; the path gets the full width below. */}
                       <span className="suggest-top">
-                        <span className="tag">{s.origin}</span>
+                        <SuggestionSource suggestion={s} />
                         <button className="btn btn-small" onClick={() => addFolder(s.path)} disabled={folderWork} aria-label={`Add ${s.path}`}>
                           Add
                         </button>
                       </span>
-                      <span className="mono path">{s.path}</span>
+                      <PathText path={s.displayPath} full={s.path} />
                     </li>
                   ))}
                 </ul>

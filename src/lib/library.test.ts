@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
-import { activitySummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
+import { activitySummary, attentionCount, rowAlert, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
 import { completion, filterAchievements, isMasked, latestUnlocks, rarityLabel, sortAchievements } from './achievements'
 import { dailyTotals, formatDuration, summarizeActivity, timeAxis } from './sessions'
@@ -60,6 +60,42 @@ describe('saveHealth and filters', () => {
     expect(filterGames(s.games, 'unplayed', s).map((g) => g.id)).toEqual(['f'])
     expect(matchesQuery(played, 'road ni')).toBe(true)
     expect(matchesQuery(fresh, 'night')).toBe(false)
+  })
+})
+
+describe('needs attention (one definition)', () => {
+  const unset = game({ id: 'u' })
+  const never = game({ id: 'n', saveFolders: ['C:\\s'] })
+  const failed = game({ id: 'x', saveFolders: ['C:\\s'], lastBackup: { at: '2026-01-02T00:00:00Z', state: 'error', message: 'Disk full', queueReason: null } })
+  const queued = game({ id: 'q', saveFolders: ['C:\\s'], lastBackup: { at: '2026-01-02T00:00:00Z', state: 'queued', message: '', queueReason: 'notSetUp' } })
+  const ok = game({ id: 'o', saveFolders: ['C:\\s'], lastBackup: { at: '2026-01-02T00:00:00Z', state: 'ok', message: 'Backed up.', queueReason: null } })
+  const empty = game({ id: 'e', saveFolders: ['C:\\s'], lastBackup: { at: '2026-01-02T00:00:00Z', state: 'skipped', message: 'No save files yet', queueReason: null } })
+  const games = [unset, never, failed, queued, ok, empty]
+
+  it('the Saves badge and the library filter agree, and count games not set up', () => {
+    const s = state({ games })
+    expect(attentionCount(games, s)).toBe(4)
+    expect(filterGames(games, 'attention', s).map((g) => g.id)).toEqual(['u', 'n', 'x', 'q'])
+    expect(attentionCount(games, s)).toBe(filterGames(games, 'attention', s).length)
+    const off = state({ games, destinationReady: false })
+    expect(attentionCount(games, off)).toBe(filterGames(games, 'attention', off).length)
+  })
+
+  it('sidebar dots only mark real problems with that game', () => {
+    const s = state()
+    const dot = (g: Game, st: AppState) => rowAlert(saveHealth(g, st), destinationUsable(st))
+    expect(dot(unset, s)).toBeNull()
+    expect(dot(ok, s)).toBeNull()
+    expect(dot(empty, s)).toBeNull()
+    expect(dot(never, s)).toBe('warn')
+    expect(dot(failed, s)).toBe('error')
+    expect(dot(queued, s)).toBe('warn')
+    // A cause the whole library shares is said once at the sidebar's foot, not on every row.
+    const off = state({ destinationReady: false })
+    expect(dot(never, off)).toBeNull()
+    expect(dot(queued, off)).toBeNull()
+    const expired = state({ drive: { ...s.drive, needsReconnect: true } })
+    expect(dot(never, expired)).toBeNull()
   })
 })
 

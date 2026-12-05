@@ -473,27 +473,6 @@ export function DestinationChoice({ state }: { state: AppState }) {
   )
 }
 
-/**
- * The Google Cloud steps on their own, folded away (the first-run flow shows them beside its own
- * Connect step). Settings puts the same steps straight into the connect list instead.
- */
-export function DriveGuide({ open = false }: { open?: boolean }) {
-  return (
-    <details className="guide" open={open}>
-      <summary>
-        <Icon name="chevron" size={14} /> How to get a client ID and secret (about five minutes, once)
-      </summary>
-      <ol className="steps guide-steps">
-        <CloudSteps done={false} />
-      </ol>
-      <p className="muted small">
-        Sign-ins for a project left in <em>Testing</em> expire after 7 days; Fireplace then asks you to reconnect and keeps backups on this PC until you do. Pressing <em>Publish app</em> under <em>Audience</em> removes
-        that limit, and Google does not ask for a review for the single permission Fireplace uses. That permission only covers files Fireplace creates.
-      </p>
-    </details>
-  )
-}
-
 export function LocalFolderPicker({ state }: { state: AppState }) {
   const picking = usePickerOpen()
   const [saving, setSaving] = useState(false)
@@ -513,7 +492,7 @@ export function LocalFolderPicker({ state }: { state: AppState }) {
     }
   }
   return (
-    <Field label="Backup folder" group error={problem} hint="Backups are written here, one subfolder per game. Files that did not change are stored once, not in every backup.">
+    <Field label="Backup folder" group error={problem} hint="One subfolder per game. Unchanged files are stored once.">
       <div className="input-row">
         <input type="text" aria-label="Backup folder" value={state.settings.localFolder} readOnly placeholder="No folder chosen" className="mono" />
         <button className="btn" onClick={choose} disabled={saving || picking}>
@@ -578,10 +557,7 @@ function AboutSection() {
         <Icon name="shield" size={18} />
         <span>
           <strong>Diagnostics for a bug report</strong>
-          <small>
-            Versions, a summary of your setup (counts and switches, no game names) and the recent log. Sign-in tokens, the client secret, email addresses and your Windows user name are removed before anything
-            is written or copied.
-          </small>
+          <small>Versions, a setup summary (no game names) and the recent log, with tokens, secrets, emails and your user name removed.</small>
         </span>
       </div>
       <div className="row">
@@ -605,6 +581,8 @@ const SECTIONS: [SectionKey, string, IconName][] = [
   ['updates', 'Updates', 'refresh'],
   ['about', 'About & diagnostics', 'info']
 ]
+/** The label in the narrow layout, where the sections are a row of words above the section. */
+const SHORT: Partial<Record<SectionKey, string>> = { library: 'Library', about: 'About' }
 /** The section last open, for coming back to Settings in the same session. */
 let lastSection: SectionKey = 'backups'
 
@@ -731,7 +709,6 @@ export function SettingsPage({ state }: { state: AppState }) {
       <header className="page-head">
         <div>
           <h1>Settings</h1>
-          <p className="lede">Changes save as you make them. A text field saves when you press Enter or leave it; Escape puts back the saved value.</p>
         </div>
       </header>
 
@@ -749,7 +726,14 @@ export function SettingsPage({ state }: { state: AppState }) {
               onClick={() => setSection(key)}
             >
               <Icon name={icon} size={17} />
-              <span className="settings-tab-label">{label}</span>
+              <span className="settings-tab-label">
+                <span className="label-full">{label}</span>
+                {SHORT[key] && (
+                  <span className="label-short" aria-hidden="true">
+                    {SHORT[key]}
+                  </span>
+                )}
+              </span>
               {flags[key] && <span className={`tab-dot tab-dot-${flags[key]}`} aria-label={flags[key] === 'error' ? 'Needs attention' : 'Not finished'} />}
             </button>
           ))}
@@ -786,8 +770,7 @@ export function SettingsPage({ state }: { state: AppState }) {
                     <div className="panel-titles">
                       <h2 id="set-queue">Waiting to upload</h2>
                       <p className="muted">
-                        {state.pendingUploads} backup{state.pendingUploads === 1 ? ' is' : 's are'} saved on this PC because the destination could not be reached. Fireplace retries every few minutes and when it
-                        starts.
+                        {state.pendingUploads} backup{state.pendingUploads === 1 ? ' is' : 's are'} on this PC until the destination can be reached. Fireplace retries every few minutes.
                       </p>
                     </div>
                     <button className="btn" onClick={retryUploads} disabled={retrying || !destinationUsable(state)} title={!destinationUsable(state) ? 'The destination has to be ready first' : undefined}>
@@ -806,14 +789,14 @@ export function SettingsPage({ state }: { state: AppState }) {
                 <label className="switch-row">
                   <span>
                     <strong>Back up when a game closes</strong>
-                    <small>Runs for every game that has a save folder. Nothing is uploaded if the saves have not changed.</small>
+                    <small>Only when its saves changed.</small>
                   </span>
                   <input type="checkbox" role="switch" className="switch" checked={settings.autoBackupOnExit} onChange={(e) => void setAuto(e.target.checked)} disabled={toggling} />
                 </label>
                 <label className="switch-row">
                   <span>
                     <strong>Back up during long sessions</strong>
-                    <small>While a game runs, its saves are backed up every {settings.sessionBackupMinutes ?? 30} minutes, once they have been left alone for a minute. Only the last 3 of these are kept, so they never push out other backups.</small>
+                    <small>Every {settings.sessionBackupMinutes ?? 30} minutes while playing, once the saves are quiet. The last 3 are kept, apart from other backups.</small>
                   </span>
                   <input type="checkbox" role="switch" className="switch" checked={settings.sessionBackups ?? false} onChange={(e) => void setSession({ sessionBackups: e.target.checked })} disabled={sessionToggling} />
                 </label>
@@ -832,10 +815,10 @@ export function SettingsPage({ state }: { state: AppState }) {
                   <Icon name="clock" size={18} />
                   <span>
                     <strong>Fireplace stays in the tray while it is needed</strong>
-                    <small>Closing the window while a game is running or a backup is in flight hides Fireplace to the notification area, so the session is still timed and the backup still finishes. It closes fully once nothing is running.</small>
+                    <small>Closing the window during a game or a backup hides it to the tray until they finish.</small>
                   </span>
                 </div>
-                <Field label="Backups to keep per game" status={<SaveState field={retention} />} error={retention.error} hint="Older backups are removed once there are more than this (1 to 200).">
+                <Field label="Backups to keep per game" status={<SaveState field={retention} />} error={retention.error} hint="1 to 200. Older ones are removed; pinned ones are kept.">
                   <input type="text" inputMode="numeric" {...retention.bind} className="narrow" maxLength={3} />
                 </Field>
               </section>
@@ -847,7 +830,7 @@ export function SettingsPage({ state }: { state: AppState }) {
               <header className="panel-head">
                 <div className="panel-titles">
                   <h2 id="set-drive">Google Drive</h2>
-                  <p className="muted">Fireplace signs in with an OAuth client you create in your own Google Cloud project, so no one else’s credentials are involved. It can only see the files it creates.</p>
+                  <p className="muted">Uses an OAuth client from your own Google Cloud project, and sees only the files Fireplace creates.</p>
                 </div>
                 <DriveBadge drive={drive} />
               </header>
@@ -865,12 +848,11 @@ export function SettingsPage({ state }: { state: AppState }) {
                 </Notice>
               )}
               <DriveConnect state={state} guide />
-              <Field label="Drive folder" status={<SaveState field={rootFolder} />} error={rootFolder.error} hint="Backups go into this folder in My Drive, one subfolder per game.">
+              <Field label="Drive folder" status={<SaveState field={rootFolder} />} error={rootFolder.error} hint="In My Drive, one subfolder per game.">
                 <input type="text" {...rootFolder.bind} maxLength={80} className="narrow" spellCheck={false} />
               </Field>
               <p className="muted small">
-                Sign-ins for a project left in <em>Testing</em> expire after 7 days; Fireplace then asks you to reconnect and keeps backups on this PC until you do. <em>Publish app</em> under <em>Audience</em> removes that
-                limit, and Google does not ask for a review for the single permission Fireplace uses.
+                Sign-ins for a project in <em>Testing</em> expire after 7 days. <em>Publish app</em> under <em>Audience</em> removes the limit (no review needed).
               </p>
             </section>
           )}
@@ -889,10 +871,7 @@ export function SettingsPage({ state }: { state: AppState }) {
                   <label className="switch-row">
                     <span>
                       <strong>Find artwork automatically</strong>
-                      <small>
-                        When you add a game, Fireplace looks it up on Steam for a cover, banner and logo. Looking up artwork sends the game’s title to Steam, and nothing else. Games without a match keep a generated
-                        cover, and you can change any game’s artwork from its page.
-                      </small>
+                      <small>Looks new games up on Steam for a cover, banner and logo. Only the title is sent.</small>
                     </span>
                     <input type="checkbox" role="switch" className="switch" checked={autoArtwork} onChange={(e) => void setArtwork(e.target.checked)} disabled={artToggling} />
                   </label>
@@ -919,10 +898,7 @@ export function SettingsPage({ state }: { state: AppState }) {
               <label className="switch-row">
                 <span>
                   <strong>Show achievements</strong>
-                  <small>
-                    Turning this on reads the achievement files your games write on this PC, and sends each matched game’s Steam ID to Steam to fetch achievement names and icons. Nothing about you is sent. While it
-                    is off, no files are read and Steam is not asked.
-                  </small>
+                  <small>Reads the achievement files games write on this PC, and asks Steam for names and icons by app ID. Nothing about you is sent.</small>
                 </span>
                 <input type="checkbox" role="switch" className="switch" checked={settings.achievements !== false} onChange={(e) => void setAchievements(e.target.checked)} disabled={achToggling} />
               </label>
