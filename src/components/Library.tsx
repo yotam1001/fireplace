@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { formatPlaytime, formatRelative, formatSession, relativeInSentence } from '../format'
 import { isPerfect, perfectLine, PerfectMedal } from './Badge'
+import { headline } from '../lib/achievements'
 import { FILTER_LABEL, SORT_LABEL, continueGames, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, rowAlert, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
 import { usePrefs } from '../lib/prefs'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
@@ -240,7 +241,7 @@ const GameCard = memo(
           data-index={index}
           tabIndex={tabbable ? 0 : -1}
           onClick={() => actions.open(game.id, true)}
-          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${game.achievements.unlocked} of ${game.achievements.total} achievements.` : ''}${isPerfect(game.achievements) ? ' 100% badge.' : ''}${game.favorite ? ' Favourite.' : ''}`}
+          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${headline(game.achievements, game.achievements).unlocked} of ${game.achievements.total} achievements.` : ''}${isPerfect(game.achievements) ? ' 100% badge.' : ''}${game.favorite ? ' Favourite.' : ''}`}
           aria-keyshortcuts="P"
         >
           <Cover game={game} style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
@@ -375,6 +376,7 @@ const LIST_ROW = 54
 const ListRow = memo(
   function ListRow({ game, index, tabbable, running, starting, busy, health }: { game: Game; index: number; tabbable: boolean; running: boolean; starting: boolean; busy: boolean; health: SaveHealth }) {
     const actions = useGameActions()
+    const shown = game.achievements ? headline(game.achievements, game.achievements) : null
     return (
       <li className={`lrow${running ? ' is-running' : ''}`} onContextMenu={(e) => actions.menu(e, game)}>
         <Thumb game={game} />
@@ -389,15 +391,15 @@ const ListRow = memo(
           {running ? 'Running now' : formatRelative(game.lastPlayedAt)}
         </span>
         <span className="lrow-time">{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '—'}</span>
-        <span className="lrow-ach" title={game.achievements ? (isPerfect(game.achievements) ? perfectLine(game.achievements) : `${game.achievements.unlocked} of ${game.achievements.total} achievements`) : undefined}>
-          {game.achievements && (
+        <span className="lrow-ach" title={shown ? (isPerfect(game.achievements) ? perfectLine(game.achievements) : `${shown.unlocked} of ${shown.total} achievements`) : undefined}>
+          {shown && (
             <>
               {isPerfect(game.achievements) && <PerfectMedal size={18} />}
               <span className="lrow-ach-count">
-                {game.achievements.unlocked}/{game.achievements.total}
+                {shown.unlocked}/{shown.total}
               </span>
               <span className="lrow-ach-bar" aria-hidden="true">
-                <span style={{ width: `${game.achievements.total > 0 ? (game.achievements.unlocked / game.achievements.total) * 100 : 0}%` }} />
+                <span style={{ width: `${shown.percent}%` }} />
               </span>
             </>
           )}

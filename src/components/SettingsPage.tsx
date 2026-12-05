@@ -3,7 +3,7 @@ import { checkClientId, CLOUD_LINKS } from '../lib/drive'
 import { destinationUsable } from '../lib/library'
 import { api, errorText } from '../api'
 import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
-import type { AppState, Diagnostics, SettingsPatch } from '../types'
+import type { AppState, Diagnostics, PopupCorner, SettingsPatch } from '../types'
 import { ConfirmDialog } from './dialogs'
 import { Chip, Field, Icon, Notice, Panel, Spinner, SwitchRow, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker, type IconName } from './ui'
 import { UpdatesSection } from './Updates'
@@ -515,6 +515,12 @@ const SECTIONS: [SectionKey, string, IconName][] = [
 ]
 /** The label in the narrow layout, where the sections are a row of words above the section. */
 const SHORT: Partial<Record<SectionKey, string>> = { library: 'Library', about: 'About' }
+const CORNERS: [PopupCorner, string][] = [
+  ['bottomRight', 'Bottom right'],
+  ['bottomLeft', 'Bottom left'],
+  ['topRight', 'Top right'],
+  ['topLeft', 'Top left']
+]
 /** The section last open, for coming back to Settings in the same session. */
 let lastSection: SectionKey = 'backups'
 
@@ -543,7 +549,7 @@ export function SettingsPage({ state }: { state: AppState }) {
   const autoArtwork = autoArtworkOf(settings)
   const [setAchievements, achToggling] = useAction((on: boolean) => api.updateSettings({ achievements: on }))
   // Pop-ups, progress and the chime: one switch each, saved as it is flipped.
-  const [setPopupSetting, popupSaving] = useAction((patch: Pick<SettingsPatch, 'achievementPopups' | 'achievementProgress' | 'achievementSound'>) => api.updateSettings(patch))
+  const [setPopupSetting, popupSaving] = useAction((patch: Pick<SettingsPatch, 'achievementPopups' | 'achievementProgress' | 'achievementSound' | 'achievementPopupCorner'>) => api.updateSettings(patch))
   const [previewing, setPreviewing] = useState(false)
   const previewPopups = async () => {
     setPreviewing(true)
@@ -752,6 +758,20 @@ export function SettingsPage({ state }: { state: AppState }) {
                     onChange={(on) => void setPopupSetting({ achievementSound: on })}
                     disabled={popupSaving}
                   />
+                  <Field label="Corner of the screen">
+                    <select
+                      className="narrow"
+                      value={settings.achievementPopupCorner ?? 'bottomRight'}
+                      onChange={(e) => void setPopupSetting({ achievementPopupCorner: e.target.value as PopupCorner })}
+                      disabled={popupSaving || !popupsOn}
+                    >
+                      {CORNERS.map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
                   <div className="row">
                     <button className="btn" onClick={() => void previewPopups()} disabled={!popupsOn || previewing}>
                       <Icon name="trophy" /> {previewing ? 'Look in the corner of your screen…' : 'Show an example'}

@@ -1,19 +1,14 @@
-/* The 100% badge: a gold medal, given when every achievement in a game is earned. */
+/* The 100% badge: a gold medal, given when every achievement in a game is earned. Flat and
+   still: a mark of what was done, not an effect. */
 
 .medal {
-  --gold-1: #fff1c7;
-  --gold-2: #f3c35a;
-  --gold-3: #b9791f;
   flex: none;
   display: inline-grid;
   place-items: center;
   border-radius: 50%;
-  color: #4a2c06;
-  background: radial-gradient(circle at 35% 30%, var(--gold-1), var(--gold-2) 45%, var(--gold-3) 100%);
-  box-shadow:
-    0 0 0 1.5px rgb(74 44 6 / 0.35) inset,
-    0 0 0 1px rgb(255 241 199 / 0.45),
-    0 2px 6px rgb(0 0 0 / 0.45);
+  color: #3d2606;
+  background: #e2b04f;
+  box-shadow: 0 0 0 1.5px rgb(61 38 6 / 0.3) inset;
 }
 .medal .icon {
   stroke-width: 2.1;
@@ -26,19 +21,12 @@
   left: 8px;
   display: inline-flex;
   pointer-events: none;
-  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.5));
 }
-.card:hover .card-medal .medal,
-.card:focus-within .card-medal .medal {
-  animation: medal-glint 900ms ease-out;
-}
-@keyframes medal-glint {
-  40% {
-    box-shadow:
-      0 0 0 1.5px rgb(74 44 6 / 0.35) inset,
-      0 0 0 1px rgb(255 241 199 / 0.8),
-      0 0 14px rgb(243 195 90 / 0.8);
-  }
+/* Kept apart from a busy cover by a dark rim, not a shadow. */
+.card-medal .medal {
+  box-shadow:
+    0 0 0 1.5px rgb(61 38 6 / 0.3) inset,
+    0 0 0 2px rgb(0 0 0 / 0.55);
 }
 
 .lrow-ach .medal {
@@ -53,10 +41,9 @@
   margin-top: var(--s2);
   padding: 4px 12px 4px 5px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgb(243 195 90 / 0.22), rgb(243 195 90 / 0.06));
-  border: 1px solid rgb(243 195 90 / 0.4);
+  background: rgb(20 19 19 / 0.72);
+  border: 1px solid var(--line-2);
   color: var(--text);
-  backdrop-filter: blur(6px);
   width: fit-content;
 }
 .perfect-badge-text {
@@ -73,15 +60,6 @@
   color: var(--text-2);
 }
 
-/* Achievements tab and Overview card: the line under the meter. */
-.ach-perfect {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: #f6d68a;
-  font-weight: 600;
-}
-
 /* The settings section's sub-heading and a switch that waits on another. */
 .settings-subhead {
   margin: var(--s3) 0 0;
@@ -95,13 +73,6 @@
 .switch-row.is-disabled {
   opacity: 0.55;
   cursor: default;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .card:hover .card-medal .medal,
-  .card:focus-within .card-medal .medal {
-    animation: none;
-  }
 }
 
 @media (forced-colors: active) {

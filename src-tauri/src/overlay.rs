@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use fireplace_core::model::PopupCorner;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::logging;
@@ -18,10 +19,10 @@ use crate::logging;
 pub const LABEL: &str = "achievement-popup";
 /// Tells an open pop-up window that more pop-ups are waiting.
 const WAKE_EVENT: &str = "popups-waiting";
-/// The window's size and its distance from the screen's corner, in logical pixels.
-const WIDTH: f64 = 400.0;
-const HEIGHT: f64 = 150.0;
-const MARGIN: f64 = 12.0;
+/// The window's size in logical pixels: exactly the toast, which rises into it from the
+/// screen's edge (the window sits flush in the corner of the work area).
+const WIDTH: f64 = 280.0;
+const HEIGHT: f64 = 76.0;
 
 /// Held while the window is looked for and made, so that two pop-ups queued together
 /// never try to make two windows.
@@ -30,10 +31,12 @@ static MAKING: Mutex<()> = Mutex::new(());
 /// window on its way out would never show what it is told about.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 
-/// Make sure the pop-up window is there and knows that pop-ups are waiting.
-pub fn wake(app: &AppHandle) {
+/// Make sure the pop-up window is there, in `corner` of the game's screen, and knows
+/// that pop-ups are waiting.
+pub fn wake(app: &AppHandle, corner: PopupCorner) {
     if !CLOSING.load(Ordering::SeqCst) {
         if let Some(window) = app.get_webview_window(LABEL) {
+            place(app, &window, corner);
             raise(&window);
             let _ = app.emit_to(LABEL, WAKE_EVENT, ());
             return;
@@ -52,10 +55,11 @@ pub fn wake(app: &AppHandle) {
         }
         if let Some(window) = app.get_webview_window(LABEL) {
             let _ = app.emit_to(LABEL, WAKE_EVENT, ());
+            place(&app, &window, corner);
             raise(&window);
             return;
         }
-        if let Err(e) = open(&app) {
+        if let Err(e) = open(&app, corner) {
             logging::warn(format!("The achievement pop-up window could not be opened: {e}"));
         }
     });
@@ -72,7 +76,7 @@ pub fn close(app: &AppHandle) {
     }
 }
 
-fn open(app: &AppHandle) -> tauri::Result<()> {
+fn open(app: &AppHandle, corner: PopupCorner) -> tauri::Result<()> {
     // The page asks for what is waiting once it has loaded, so nothing queued while
     // it loads is missed.
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("overlay.html".into()))
@@ -89,14 +93,14 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
     let _ = window.set_ignore_cursor_events(true);
-    place(app, &window);
+    place(app, &window, corner);
     raise(&window);
     Ok(())
 }
 
-/// Bottom-right corner of the screen the game is on (the one holding the window in
-/// front), above the taskbar.
-fn place(app: &AppHandle, window: &WebviewWindow) {
+/// The chosen corner of the screen the game is on (the one holding the window in
+/// front), inside its work area (so never over the taskbar).
+fn place(app: &AppHandle, window: &WebviewWindow, corner: PopupCorner) {
     let monitors = app.available_monitors().unwrap_or_default();
     let (x, y) = foreground_centre().unwrap_or((0, 0));
     let monitor = monitors
@@ -110,9 +114,17 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
     let Some(monitor) = monitor else { return };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    let (w, h, m) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32, (MARGIN * scale).round() as i32);
-    let _ = window.set_size(PhysicalSize::new(w as u32, h as u32));
-    let _ = window.set_position(PhysicalPosition::new(area.position.x + area.size.width as i32 - w - m, area.position.y + area.size.height as i32 - h - m));
+    let size = PhysicalSize::new((WIDTH * scale).round() as u32, (HEIGHT * scale).round() as u32);
+    let (x, y) = corner_origin((area.position.x, area.position.y), (area.size.width, area.size.height), (size.width, size.height), corner);
+    let _ = window.set_size(size);
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+/// Where a window of `size` goes to sit flush in `corner` of a work area.
+fn corner_origin((x, y): (i32, i32), (width, height): (u32, u32), (w, h): (u32, u32), corner: PopupCorner) -> (i32, i32) {
+    let left = if corner.is_left() { x } else { x + width as i32 - w as i32 };
+    let top = if corner.is_top() { y } else { y + height as i32 - h as i32 };
+    (left, top)
 }
 
 /// The centre of the window in front (normally the game), in screen pixels.
@@ -140,5 +152,20 @@ fn raise(window: &WebviewWindow) {
         unsafe {
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_sits_flush_in_the_chosen_corner_of_the_work_area() {
+        // A second screen to the left of the first, with its taskbar at the bottom.
+        let (area, size, toast) = ((-1920, 0), (1920, 1032), (420, 114));
+        assert_eq!(corner_origin(area, size, toast, PopupCorner::BottomRight), (-420, 918));
+        assert_eq!(corner_origin(area, size, toast, PopupCorner::BottomLeft), (-1920, 918));
+        assert_eq!(corner_origin(area, size, toast, PopupCorner::TopRight), (-420, 0));
+        assert_eq!(corner_origin(area, size, toast, PopupCorner::TopLeft), (-1920, 0));
     }
 }

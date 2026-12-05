@@ -1,0 +1,187 @@
+/* Achievements: the tab (Steam's order: unlocked newest first, then locked, hidden ones collapsed)
+   and the block on the Overview. Bars are neutral: orange is kept for real status. */
+
+.ach-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.ach-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+/* "You've unlocked X/Y (Z%)" and its bar. */
+.ach-overall {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ach-overall-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ach-overall-line strong {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ach-bar,
+.ach-bar::-webkit-progress-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ink-4);
+}
+.ach-bar::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--text-2);
+}
+
+.ach-group {
+  margin-top: var(--s2);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.ach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ach {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+  padding: 8px 14px 8px 8px;
+  border-radius: var(--r2);
+  background: var(--ink-1);
+}
+.ach-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: var(--r1);
+  overflow: hidden;
+  background: var(--ink-3);
+  color: var(--text-3);
+}
+.ach-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: fade 200ms ease-out both;
+}
+.ach-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ach-name {
+  overflow-wrap: anywhere;
+}
+.ach.is-locked .ach-name {
+  color: var(--text-2);
+}
+.ach-desc {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.ach-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 5px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ach-progress .ach-bar {
+  flex: 1;
+  max-width: 220px;
+}
+.ach-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  max-width: 44%;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  text-align: right;
+}
+.ach-when {
+  color: var(--text-2);
+}
+.ach-rarity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+/* Under one player in ten: a small word, not a glow. */
+.ach-rare {
+  padding: 0 6px;
+  border: 1px solid var(--line-3);
+  border-radius: var(--r1);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.ach-hidden {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.ach-skeleton {
+  gap: var(--s3);
+}
+.ach-skeleton .skeleton:last-child {
+  flex: 1;
+}
+
+/* The Overview block: the newest unlocked icons, then the locked ones and how many more. */
+.ach-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ach-icons .ach-icon,
+.ach-icons-more {
+  width: 40px;
+  height: 40px;
+}
+.ach-icons-more {
+  display: grid;
+  place-items: center;
+  border-radius: var(--r1);
+  background: var(--ink-3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+@container main (max-width: 720px) {
+  .ach-meta {
+    max-width: 38%;
+  }
+}
+
+@media (forced-colors: active) {
+  .ach-bar {
+    border: 1px solid CanvasText;
+  }
+}

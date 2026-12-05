@@ -289,6 +289,9 @@ pub struct Settings {
     /// Play a chime with each unlock pop-up.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub achievement_sound: bool,
+    /// The screen corner the pop-ups appear in.
+    #[serde(default, skip_serializing_if = "PopupCorner::is_default")]
+    pub achievement_popup_corner: PopupCorner,
     /// Back up a running game's saves during long sessions (off by default). Left out
     /// of what is sent while it has its default value (the interface knows the default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -296,6 +299,30 @@ pub struct Settings {
     /// Minutes between backups during a session, when `session_backups` is on.
     #[serde(default = "default_session_minutes", skip_serializing_if = "is_default_session_minutes")]
     pub session_backup_minutes: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupCorner {
+    #[default]
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+impl PopupCorner {
+    fn is_default(&self) -> bool {
+        *self == PopupCorner::default()
+    }
+
+    pub fn is_top(self) -> bool {
+        matches!(self, PopupCorner::TopRight | PopupCorner::TopLeft)
+    }
+
+    pub fn is_left(self) -> bool {
+        matches!(self, PopupCorner::BottomLeft | PopupCorner::TopLeft)
+    }
 }
 
 fn default_session_minutes() -> u32 {
@@ -330,6 +357,7 @@ impl Default for Settings {
             achievement_popups: true,
             achievement_progress: true,
             achievement_sound: true,
+            achievement_popup_corner: PopupCorner::BottomRight,
             session_backups: false,
             session_backup_minutes: 30,
         }
@@ -351,6 +379,7 @@ pub struct SettingsPatch {
     pub achievement_popups: Option<bool>,
     pub achievement_progress: Option<bool>,
     pub achievement_sound: Option<bool>,
+    pub achievement_popup_corner: Option<PopupCorner>,
     pub session_backups: Option<bool>,
     pub session_backup_minutes: Option<u32>,
 }

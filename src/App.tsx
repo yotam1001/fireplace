@@ -5,7 +5,6 @@ import { pruneCoverCache } from './components/Cover'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { AddGameDialog, ScanDialog } from './components/dialogs'
 import { GameActionsProvider } from './components/GameActions'
-import { UnlockToasts } from './components/Achievements'
 import { GameDetail, type GameTab } from './components/GameDetail'
 import { Library } from './components/Library'
 import { Onboarding } from './components/Onboarding'
@@ -111,13 +110,6 @@ function Shell() {
       // An ordinary open starts on the Overview, whatever tab was last asked for.
       setTabRequest(tab ? { tab, n: Date.now() } : undefined)
       go({ kind: 'game', id }, fromCover)
-    },
-    [go]
-  )
-  const openAchievements = useCallback(
-    (id: string) => {
-      setTabRequest({ tab: 'achievements', n: Date.now() })
-      go({ kind: 'game', id })
     },
     [go]
   )
@@ -286,8 +278,6 @@ function Shell() {
           {view.kind === 'saves' && <SavesPage games={state.games} state={state} onOpenSettings={() => go({ kind: 'settings' })} />}
           {view.kind === 'settings' && <SettingsPage state={state} />}
         </main>
-        {/* Unlocks are announced by the pop-up over the game; this toast only stands in when that is off. */}
-        <UnlockToasts games={state.games} onOpen={openAchievements} enabled={state.settings.achievementPopups === false} />
         <Adding exePath={adding} folder={scanning} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
       </div>
     </GameActionsProvider>
