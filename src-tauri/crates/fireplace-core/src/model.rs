@@ -385,6 +385,11 @@ pub struct BackupSummary {
     /// The PC it was made on, for backups made since this was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<MachineTag>,
+    /// A backup waiting on this PC that can never be sent whole: some content it needs
+    /// is gone everywhere. Kept (never sent) so the files it does have can still be
+    /// browsed, restored or exported.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// Which PC made a backup: a random id made once per PC, and the PC's name for display.

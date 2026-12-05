@@ -354,21 +354,34 @@ pub fn verify_blob(path: &Path, hash: &str) -> Result<u64> {
     Ok(size)
 }
 
-/// Blobs in a local folder: name -> size. Missing folder: none.
+/// Blobs in a local folder: name -> size. Missing folder: none. An entry that cannot be
+/// looked at fails the whole listing: a blob briefly locked (a virus scanner) must not
+/// look like a missing one.
 pub fn list_blob_dir(dir: &Path) -> io::Result<BTreeMap<String, u64>> {
     let read = match fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(e),
     };
+    blobs_among(read.map(|entry| {
+        let entry = entry?;
+        let meta = entry.metadata().map(|m| (m.is_file(), m.len()));
+        Ok((entry.file_name().to_string_lossy().into_owned(), meta))
+    }))
+}
+
+/// One entry of a folder, as [`blobs_among`] looks at it: `(name, (is a file, size))`.
+type DirEntryFacts = io::Result<(String, io::Result<(bool, u64)>)>;
+
+/// [`list_blob_dir`] over a folder's entries.
+fn blobs_among(entries: impl Iterator<Item = DirEntryFacts>) -> io::Result<BTreeMap<String, u64>> {
     let mut out = BTreeMap::new();
-    for entry in read.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for entry in entries {
+        let (name, meta) = entry?;
         if is_blob_name(&name) {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    out.insert(name, meta.len());
-                }
+            let (is_file, len) = meta?;
+            if is_file {
+                out.insert(name, len);
             }
         }
     }
@@ -558,5 +571,18 @@ mod tests {
         drop(first);
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         waiter.join().unwrap();
+    }
+
+    #[test]
+    fn a_blob_that_cannot_be_looked_at_fails_the_listing_instead_of_going_missing() {
+        let blob = "a".repeat(64);
+        let locked = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked");
+        let entries = vec![Ok(("b".repeat(64), Ok((true, 3)))), Ok((blob.clone(), Err(locked())))];
+        assert!(blobs_among(entries.into_iter()).is_err(), "a locked blob must not look like a missing one");
+        let entries: Vec<DirEntryFacts> = vec![Ok(("b".repeat(64), Ok((true, 3)))), Err(locked())];
+        assert!(blobs_among(entries.into_iter()).is_err(), "nor may an entry that could not be read");
+        // Anything that is not a blob is no concern of the listing.
+        let entries = vec![Ok(("notes.txt".to_string(), Err(locked()))), Ok((blob.clone(), Ok((true, 3))))];
+        assert_eq!(blobs_among(entries.into_iter()).unwrap().get(&blob), Some(&3));
     }
 }

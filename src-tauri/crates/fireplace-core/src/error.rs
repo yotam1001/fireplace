@@ -34,6 +34,11 @@ pub enum Error {
     /// worked out again from the save files ([`crate::backup::repair_queued`]).
     #[error("{0}")]
     MissingBlobs(String),
+    /// Clean-up of stored files was refused because a file that looks like a backup
+    /// (its path relative to the destination, e.g. `Game/2026….snapshot.json`) could not
+    /// be read: it might need any of them.
+    #[error("The backup file \"{0}\" could not be read (it may still be syncing, be in use, or be damaged), so no stored files were cleaned up.")]
+    UnreadableBackup(String),
     #[error("{0}")]
     Other(String),
 }

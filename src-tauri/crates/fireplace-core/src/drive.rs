@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use url::form_urlencoded;
@@ -208,6 +208,19 @@ fn api_error(response: &HttpResponse) -> Error {
     Error::Remote { status, message }
 }
 
+/// When something Drive dated `created` arrived, on this PC's clock. Its age is taken
+/// from Google's own clock (`server_now`, the listing's `Date`), so a PC clock that is
+/// badly off can never make a blob stored a moment ago look a day old. Without a
+/// server time, Drive's date is taken as it is.
+fn on_this_clock(created: SystemTime, server_now: Option<SystemTime>, local_now: SystemTime) -> Option<SystemTime> {
+    let Some(server_now) = server_now else { return Some(created) };
+    match server_now.duration_since(created) {
+        Ok(age) => local_now.checked_sub(age),
+        // Dated after the listing itself: brand new.
+        Err(ahead) => local_now.checked_add(ahead.duration()),
+    }
+}
+
 fn parse_meta(file: &Value) -> BackupMeta {
     let props = &file["appProperties"];
     let text = |k: &str| props[k].as_str().unwrap_or("");
@@ -226,6 +239,7 @@ fn parse_meta(file: &Value) -> BackupMeta {
         // Only the PC's id is kept here (for retention); its name is in the backup's own
         // list of files.
         machine: crate::model::MachineTag::sanitized(text("machine"), ""),
+        incomplete: false,
     }
 }
 
@@ -505,23 +519,29 @@ impl DriveProvider {
     }
 
     /// Every file directly in `folder` (not trashed), all pages, with the given fields.
-    fn list_children(&self, folder: &str, fields: &str, mut each: impl FnMut(&Value)) -> Result<()> {
+    /// Returns Google's own time at the first answer (its `Date` header), if it said.
+    fn list_children(&self, folder: &str, fields: &str, mut each: impl FnMut(&Value)) -> Result<Option<SystemTime>> {
         let q = format!("'{}' in parents and trashed = false", escape_query_value(folder));
         let fields = format!("nextPageToken,files({fields})");
         let mut page_token: Option<String> = None;
+        let mut server_time: Option<SystemTime> = None;
         loop {
             let mut pairs = vec![("q", q.as_str()), ("fields", fields.as_str()), ("spaces", "drive"), ("pageSize", "1000")];
             if let Some(token) = &page_token {
                 pairs.push(("pageToken", token.as_str()));
             }
             let url = format!("{API_BASE}/files?{}", query(&pairs));
-            let json = self.send_ok(Retry::Transient, &|| HttpRequest::new("GET", url.clone()))?.json()?;
+            let response = self.send_ok(Retry::Transient, &|| HttpRequest::new("GET", url.clone()))?;
+            if page_token.is_none() {
+                server_time = response.header("Date").and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok()).map(SystemTime::from);
+            }
+            let json = response.json()?;
             for file in json["files"].as_array().map(Vec::as_slice).unwrap_or_default() {
                 each(file);
             }
             match json["nextPageToken"].as_str() {
                 Some(token) if !token.is_empty() => page_token = Some(token.to_string()),
-                _ => return Ok(()),
+                _ => return Ok(server_time),
             }
         }
     }
@@ -732,13 +752,18 @@ impl BackupProvider for DriveProvider {
             self.listed_blobs_in.lock().unwrap().remove(game_key);
             let Some(folder) = self.blob_folder(game_key, false, READ_TRUST)? else { return Ok(Vec::new()) };
             let mut out = Vec::new();
-            self.list_children(&folder, "id,name,size,createdTime", |file| {
+            let mut created: Vec<Option<SystemTime>> = Vec::new();
+            let server_time = self.list_children(&folder, "id,name,size,createdTime", |file| {
                 let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) else { return };
                 if is_drive_id(id) && is_blob_name(name) {
-                    let stored_at = file["createdTime"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(std::time::SystemTime::from);
-                    out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file), stored_at });
+                    created.push(file["createdTime"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(SystemTime::from));
+                    out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file), stored_at: None });
                 }
             })?;
+            let local_now = SystemTime::now();
+            for (blob, created) in out.iter_mut().zip(created) {
+                blob.stored_at = created.and_then(|c| on_this_clock(c, server_time, local_now));
+            }
             // Only a listing that showed blobs can be counted on (an empty one may be a
             // folder in the trash, which lists as empty).
             if !out.is_empty() {

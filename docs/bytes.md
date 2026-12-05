@@ -236,6 +236,23 @@ Reference session after the fixes, per step:
 Against the baseline (57.51 MB) the reference session is now 16.45 MB: still **−71%**
 (network −90%, disk −69%, IPC −68%).
 
+## Round-2 data-safety fixes
+
+Measured on branch `t3/repair-backup-gc-and-restore-safety` against the data-safety fixes
+above (same harness). Network and IPC are byte-for-byte the same; disk differs by the
+few small files the fixes keep (the destination recorded beside each queued backup, and
+the "clean-up due" mark per game), within the harness's run-to-run noise on the
+backup-only session.
+
+| Session | Channel | Before | After | Change |
+|---|---|---:|---:|---:|
+| Reference | Network | 680,279 B (25 requests) | 680,279 B (25 requests) | 0 |
+| Reference | Disk | 14,972,372 B | 14,976,915 B | +4,543 B (+0.03%) |
+| Reference | IPC | 799,672 B | 799,672 B | 0 |
+| Backup-only | Network | 336,890 B (12 requests) | 336,890 B (12 requests) | 0 |
+| Backup-only | Disk | 1,611,284 B | 1,611,311 B | +27 B |
+| Backup-only | IPC | 35,132 B | 35,132 B | 0 |
+
 ## Baseline
 
 Measured on the commit the plan landed on (`9500bea`), plus only the harness. MB = 10^6 bytes.
