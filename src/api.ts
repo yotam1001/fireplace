@@ -85,7 +85,10 @@ export const api = {
    * runs or a backup, restore or upload is in flight, unless `whenIdle`: then it installs by itself once that is done.
    */
   installUpdate: (whenIdle: boolean) => invoke<UpdateStatus>('install_update', { whenIdle }),
-  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle')
+  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle'),
+
+  /** `listBackups`, asking the destination afresh. `listBackups` may show what it listed in the last few minutes. */
+  refreshBackups: (id: string) => invoke<BackupList>('refresh_backups', { id })
 }
 
 /** Rust commands reject with a plain string. */

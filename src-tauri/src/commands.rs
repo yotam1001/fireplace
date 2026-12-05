@@ -338,3 +338,11 @@ pub fn cancel_update_when_idle(app: AppHandle) -> UpdateStatus {
 pub async fn disconnect_drive(app: AppHandle) -> CmdResult<DriveStatus> {
     run(&app, |c| c.disconnect_drive()).await
 }
+
+/// The game's backups, listed afresh at the destination (`list_backups` may show what
+/// was listed in the last few minutes).
+#[tauri::command]
+pub async fn refresh_backups(app: AppHandle, id: String) -> CmdResult<BackupList> {
+    check_id(&id)?;
+    run(&app, move |c| c.refresh_backups(&id)).await
+}

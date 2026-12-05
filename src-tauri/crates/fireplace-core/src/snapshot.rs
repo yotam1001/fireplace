@@ -104,7 +104,7 @@ impl SnapshotManifest {
     pub fn blob_files(&self, blob_dir: &Path) -> Vec<BlobFile> {
         self.files
             .iter()
-            .map(|f| BlobFile { source_index: f.source, rel: f.path.clone(), blob: blob_dir.join(&f.sha256), hash: f.sha256.clone(), size: f.size, modified: f.modified() })
+            .map(|f| BlobFile { source_index: f.source, rel: f.path.clone(), blob: blob_dir.join(&f.sha256), hash: f.sha256.clone(), size: f.size, modified: f.modified(), reuse: None })
             .collect()
     }
 
@@ -202,6 +202,11 @@ pub fn write_blob(src: &Path, blob_dir: &Path, progress: &mut dyn FnMut(u64)) ->
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    write_blob_from(&mut file, blob_dir, progress).map(Some)
+}
+
+/// [`write_blob`] for a file already open (read from where it stands, to the end).
+pub fn write_blob_from(file: &mut File, blob_dir: &Path, progress: &mut dyn FnMut(u64)) -> Result<WrittenBlob> {
     let modified_ms = file.metadata().ok().and_then(|m| m.modified().ok()).and_then(modified_ms);
     fs::create_dir_all(blob_dir)?;
     let tmp = blob_dir.join(format!(".tmp-{}", random_hex(8)));
@@ -240,7 +245,72 @@ pub fn write_blob(src: &Path, blob_dir: &Path, progress: &mut dyn FnMut(u64)) ->
         return Err(e.into());
     }
     let stored = fs::metadata(&dest)?.len();
-    Ok(Some(WrittenBlob { size, hash, stored, modified_ms }))
+    Ok(WrittenBlob { size, hash, stored, modified_ms })
+}
+
+/// Read to the end for the size and SHA-256 of the bytes, calling `progress` per chunk.
+pub fn hash_reader(reader: &mut dyn Read, progress: &mut dyn FnMut(u64)) -> io::Result<(u64, String)> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+        progress(n as u64);
+    }
+    Ok((size, hex(&hasher.finalize())))
+}
+
+/// Snapshot manifests kept on this PC, so they need not be downloaded again: once
+/// stored, a manifest never changes, so a copy filed under the destination's id for
+/// it and its name stays right. A copy is still checked like a download (it must
+/// parse, match its own content hash, and carry the hash the destination lists) and is
+/// simply fetched again if it does not. Lives in `<data>\cache\manifests\<game>\`.
+pub struct ManifestCache {
+    dir: PathBuf,
+}
+
+impl ManifestCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        ManifestCache { dir: dir.into() }
+    }
+
+    fn path(&self, game_key: &str, id: &str, file_name: &str) -> Option<PathBuf> {
+        let id_ok = !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) && !id.contains("..");
+        let ok = id_ok && is_snapshot_name(file_name) && crate::provider::is_backup_file_name(file_name) && crate::library::is_valid_backup_key(game_key);
+        ok.then(|| self.dir.join(game_key).join(format!("{id}--{file_name}")))
+    }
+
+    /// The manifest stored under `id`, if a copy is here and is sound. `hash` is the
+    /// content hash the destination lists for it (empty: not known).
+    pub fn get(&self, game_key: &str, id: &str, file_name: &str, hash: &str) -> Option<SnapshotManifest> {
+        let manifest = read_snapshot(&self.path(game_key, id, file_name)?).ok()?;
+        (hash.is_empty() || manifest.base.hash == hash).then_some(manifest)
+    }
+
+    /// Keep a copy of a stored manifest. Best effort.
+    pub fn put(&self, game_key: &str, id: &str, file_name: &str, manifest: &Path) {
+        if let Some(path) = self.path(game_key, id, file_name) {
+            if let Ok(bytes) = fs::read(manifest) {
+                let _ = crate::fsutil::write_atomic(&path, &bytes);
+            }
+        }
+    }
+
+    /// Drop the copies of the game's manifests that are no longer stored.
+    pub fn keep_only(&self, game_key: &str, stored: &[(String, String)]) {
+        let keep: BTreeSet<PathBuf> = stored.iter().filter_map(|(id, name)| self.path(game_key, id, name)).collect();
+        let Ok(read) = fs::read_dir(self.dir.join(game_key)) else { return };
+        for entry in read.flatten() {
+            if !keep.contains(&entry.path()) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 /// Decompress a blob and check it is what its name says. For tests and diagnostics;

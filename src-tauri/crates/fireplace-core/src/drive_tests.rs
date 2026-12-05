@@ -74,7 +74,7 @@ fn chunks_for_all(r: &Rig, chunk: usize) -> usize {
 
 impl Rig {
     fn ctx(&self, retention: usize) -> BackupContext<'_> {
-        BackupContext { provider: &self.provider, queue: Some(&self.queue), known: &self.known, work_dir: &self.work, retention, progress: None }
+        BackupContext { provider: &self.provider, queue: Some(&self.queue), known: &self.known, work_dir: &self.work, retention, progress: None, caches: None, views: None }
     }
 }
 
@@ -124,7 +124,7 @@ fn upload_is_resumable_and_chunked() {
     let g = game(&[&r.saves]);
     // Every file resumably, however small (normally only files of 5 MB and more).
     let provider = connected_provider(&r.fake).with_multipart_limit(0);
-    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
     let world = blob_files(&r).into_iter().map(|b| b.content.len()).max().unwrap();
     assert!(world.div_ceil(CHUNK_UNIT) >= 5, "test data should need several chunks");
@@ -147,7 +147,7 @@ fn folders_are_found_not_duplicated() {
     // A fresh provider (as after an app restart) has no cached ids and must look them up.
     let again = connected_provider(&r.fake);
     write(&r.saves.join("slot1.sav"), b"level 3");
-    let ctx = BackupContext { provider: &again, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &again, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap();
 
     assert_eq!(r.fake.live_files_named("GameSaves").len(), 1);
@@ -412,7 +412,7 @@ fn not_connected_makes_no_request_and_the_backup_waits_on_this_pc() {
     let fake = Arc::new(FakeDrive::new());
     let auth = Arc::new(DriveAuth::new(fake.clone(), Arc::new(MemorySecretStore::default()), CLIENT_ID));
     let provider = DriveProvider::new(fake.clone(), auth, "GameSaves").unwrap();
-    let ctx = BackupContext { provider: &provider, queue: Some(&r.queue), known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &provider, queue: Some(&r.queue), known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     let out = create_backup(&ctx, &game(&[&r.saves]), BackupKind::Auto, t(0)).unwrap();
     assert_eq!((out.state, out.queue_reason), (BackupState::Queued, Some(QueueReason::NotSetUp)));
     assert!(out.message.starts_with("Waiting for Google Drive"), "{}", out.message);
@@ -420,7 +420,7 @@ fn not_connected_makes_no_request_and_the_backup_waits_on_this_pc() {
     assert!(fake.log().is_empty(), "no request is made without a sign-in");
 
     // Without a queue there is nowhere to keep it, so the error surfaces.
-    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     assert!(matches!(create_backup(&ctx, &game(&[&r.saves]), BackupKind::Auto, t(1)), Err(Error::NotConnected)));
 }
 
@@ -515,7 +515,7 @@ fn a_trashed_or_deleted_root_folder_is_recreated() {
     let mut other = game(&[&r.saves]);
     other.backup_key = "Other Game".into();
     let again = connected_provider(&r.fake);
-    let ctx = BackupContext { provider: &again, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &again, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     create_backup(&ctx, &g, BackupKind::Safety, t(2)).unwrap();
     r.fake.trash(&folder_id(&r, "GameSaves"));
     let b = create_backup(&ctx, &other, BackupKind::Manual, t(3)).unwrap().backup.unwrap();
@@ -615,7 +615,7 @@ fn a_rate_limited_chunk_waits_and_resumes() {
     let waits = Arc::new(Mutex::new(Vec::<Duration>::new()));
     let seen = waits.clone();
     let provider = connected_provider(&r.fake).with_sleeper(move |d| seen.lock().unwrap().push(d));
-    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     r.fake.fail_with_headers("PUT", "upload_id=", 403, 1, rate_limited("rateLimitExceeded"), &[("Retry-After", "3")]);
     let out = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
     assert_eq!(out.state, BackupState::Ok, "{}", out.message);
@@ -632,8 +632,8 @@ fn a_download_redirect_to_a_content_host_is_followed_without_the_token() {
     write(&r.saves.join("slot1.sav"), b"changed");
     restore_backup(&r.ctx(10), &g, &first.id, t(1)).unwrap();
     assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1");
-    // The manifest and both blobs.
-    assert_eq!(r.fake.count("GET", "googleusercontent.com"), 3);
+    // The manifest and the changed file's blob; world.bin is unchanged and stays.
+    assert_eq!(r.fake.count("GET", "googleusercontent.com"), 2);
     assert!(r.fake.bearer_leaks().is_empty(), "the sign-in token went to a non-API host: {:?}", r.fake.bearer_leaks());
 }
 
@@ -642,7 +642,7 @@ fn an_upload_session_on_a_foreign_host_is_refused() {
     let r = rig();
     let g = game(&[&r.saves]);
     r.fake.set_upload_location_host("uploads.evil.example");
-    let ctx = BackupContext { provider: &r.provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &r.provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     let err = create_backup(&ctx, &g, BackupKind::Manual, t(0));
     assert!(matches!(&err, Err(Error::Remote { message, .. }) if message.contains("unexpected address")), "{err:?}");
     assert!(r.fake.log().iter().all(|(_, url)| !url.contains("evil.example")), "nothing may be sent there");
@@ -668,7 +668,7 @@ fn chunks_are_always_a_multiple_of_256_kib() {
     let g = game(&[&r.saves]);
     // An odd size is rounded to what Drive accepts; the fake rejects anything else.
     let provider = connected_provider(&r.fake).with_upload_tuning(300_000, Duration::ZERO).with_multipart_limit(0);
-    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
     assert_eq!(r.fake.count("PUT", "upload_id="), chunks_for_all(&r, CHUNK_UNIT));
 }
@@ -693,7 +693,7 @@ fn a_full_drive_found_while_resuming_is_reported_as_full_not_retried() {
     r.fake.clear_faults();
     r.fake.fail("PUT", "upload_id=", 503, 1);
     r.fake.fail_with("PUT", "upload_id=", 403, 50, serde_json::json!({ "error": { "errors": [{ "reason": "storageQuotaExceeded" }] } }));
-    let ctx = BackupContext { provider: &r.provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &r.provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     write(&r.saves.join("slot1.sav"), b"level 2");
     let err = create_backup(&ctx, &g, BackupKind::Manual, t(1));
     assert!(matches!(&err, Err(Error::Remote { status: 403, message }) if message == STORAGE_FULL), "{err:?}");
@@ -716,7 +716,7 @@ fn a_308_claiming_everything_is_stored_is_an_error_not_an_empty_chunk() {
     let r = rig();
     let g = game(&[&r.saves]);
     r.fake.claim_all_stored_once();
-    let ctx = BackupContext { provider: &r.provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None };
+    let ctx = BackupContext { provider: &r.provider, queue: None, known: &r.known, work_dir: &r.work, retention: 10, progress: None, caches: None, views: None };
     let err = create_backup(&ctx, &g, BackupKind::Manual, t(0));
     assert!(matches!(&err, Err(Error::Remote { status: 308, .. })), "{err:?}");
     assert!(r.fake.log().iter().all(|(_, url)| !url.is_empty()));

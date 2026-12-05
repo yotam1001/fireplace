@@ -154,6 +154,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::install_update,
             commands::cancel_update_when_idle,
+            commands::refresh_backups,
         ])
         .run(context)
         .expect("error while running Fireplace");

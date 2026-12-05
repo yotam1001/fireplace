@@ -338,6 +338,20 @@ fn refuse_links(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The checks staging makes on the save folders themselves (each is a folder, or not
+/// there yet, and holds no link), without staging anything: for a restore that has
+/// other work to do first to refuse before it starts.
+pub fn check_targets(targets: &BTreeMap<u32, PathBuf>) -> Result<()> {
+    for root in targets.values() {
+        let (real_root, exists) = real_location(root)?;
+        if exists && !real_root.is_dir() {
+            return Err(Error::validation(format!("The save folder \"{}\" is not a folder.", root.display())));
+        }
+        refuse_links(&real_root)?;
+    }
+    Ok(())
+}
+
 /// The real location of `path`, resolving any link in its existing part. Returns the
 /// resolved path and whether `path` itself exists.
 pub fn real_location(path: &Path) -> io::Result<(PathBuf, bool)> {
@@ -905,6 +919,27 @@ pub struct BlobFile {
     /// Size the backup records for the file.
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// A file already on this PC with exactly this content, to take the bytes from
+    /// instead of the blob (which then need not exist).
+    pub reuse: Option<Reuse>,
+}
+
+/// A file on this PC known to hold a backed-up file's exact bytes: it was read in full
+/// and hashed moments ago, and is used only if it is still exactly as it was then
+/// (same file, size, last-write and change time). It must sit in a save folder being
+/// restored, so that its own name goes away with the swap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reuse {
+    pub path: PathBuf,
+    pub stamp: crate::hashcache::FileStamp,
+    /// Give the staged file the same data as this one (a hard link: no bytes move). At
+    /// most one staged file may do so per source file, or two restored files would
+    /// share their data. `false`: copy, hashing the bytes on the way.
+    pub link: bool,
+}
+
+fn changed_meanwhile(rel: &str) -> Error {
+    Error::Archive(format!("A save file ({rel:?}) changed while the restore was being prepared, so nothing was restored. Nothing was changed; try again."))
 }
 
 /// [`stage_backup_reporting`] for an incremental backup: the same checks, the same
@@ -924,7 +959,7 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
         if declared > limits.max_total_bytes {
             return Err(too_big());
         }
-        if !f.blob.is_file() {
+        if f.reuse.is_none() && !f.blob.is_file() {
             return Err(Error::Archive(format!("Part of this backup is missing ({:?}), so it was not restored. Nothing was changed.", f.rel)));
         }
         parsed.push((name, entry));
@@ -934,6 +969,29 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
     let mut lines: Vec<(u32, String, String)> = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     for (f, (name, entry)) in files.iter().zip(&parsed) {
+        if let Some(reuse) = &f.reuse {
+            if let Some(slot) = real.get(&entry.source_index) {
+                let dest = staged.roots[*slot].new_dir().join(&entry.rel_path);
+                if reuse_file(&mut staged, reuse, &dest, f, name, limits)? {
+                    progress(staged.total_bytes, declared);
+                    lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, f.size, &f.hash)));
+                    continue;
+                }
+                // Not linked: copied below, every byte hashed against the record.
+            }
+            // Every byte copied is hashed against the record, so only the file itself is
+            // checked here (its change time moves if another restored file is linked to it).
+            let mut source = File::open(&reuse.path).map_err(|_| changed_meanwhile(&f.rel))?;
+            if !crate::hashcache::FileStamp::of(&source).is_ok_and(|now| now.same_content_as(&reuse.stamp)) {
+                return Err(changed_meanwhile(&f.rel));
+            }
+            let (size, file_hash) = stage_entry(&mut staged, &real, entry, name, &mut source, f.modified, limits, &mut buf, &|done| progress(done, declared))?;
+            if file_hash != f.hash || size != f.size {
+                return Err(changed_meanwhile(&f.rel));
+            }
+            lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, size, &file_hash)));
+            continue;
+        }
         let mut reader = flate2::read::ZlibDecoder::new(BufReader::new(File::open(&f.blob)?));
         let (size, file_hash) = stage_entry(&mut staged, &real, entry, name, &mut reader, f.modified, limits, &mut buf, &|done| progress(done, declared))?;
         if file_hash != f.hash || size != f.size {
@@ -946,6 +1004,42 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
     }
     staged.hash = content_of(lines);
     Ok(staged)
+}
+
+/// Stage `dest` as another name of the reused file, if it may be linked and still is
+/// exactly as it was when it was hashed. `Ok(false)`: not linked (not allowed, or the
+/// volume cannot), so the caller copies instead. Nothing is read: the content is the
+/// one hashed moments ago, and a write since would have moved the file's change time.
+fn reuse_file(staged: &mut Staged, reuse: &Reuse, dest: &Path, f: &BlobFile, name: &str, limits: &Limits) -> Result<bool> {
+    if !reuse.link {
+        return Ok(false);
+    }
+    if crate::hashcache::FileStamp::of_path(&reuse.path).ok() != Some(reuse.stamp) || reuse.stamp.size != f.size {
+        return Err(changed_meanwhile(&f.rel));
+    }
+    if staged.total_bytes.saturating_add(f.size) > limits.max_total_bytes {
+        return Err(too_big());
+    }
+    if let Some(dir) = dest.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match fs::hard_link(&reuse.path, dest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Archive(format!("Backup contains the same file twice: {name:?}"))),
+        Err(_) => return Ok(false),
+    }
+    // The link is the same file: same id, size and last-write time (adding a name moves
+    // only its change time). Anything else and the link is not trusted.
+    match crate::hashcache::FileStamp::of_path(dest) {
+        Ok(now) if now.same_content_as(&reuse.stamp) => {}
+        _ => {
+            let _ = fs::remove_file(dest);
+            return Err(changed_meanwhile(&f.rel));
+        }
+    }
+    staged.total_bytes += f.size;
+    staged.files_written += 1;
+    Ok(true)
 }
 
 fn content_of(mut lines: Vec<(u32, String, String)>) -> String {

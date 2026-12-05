@@ -9,6 +9,7 @@ pub mod backup;
 pub mod drive;
 pub mod error;
 pub mod fsutil;
+pub mod hashcache;
 pub mod http;
 pub mod library;
 pub mod model;

@@ -292,6 +292,13 @@ impl Session {
                 let (name, len) = if f == 0 { (CHANGED_FILE.to_string(), CHANGED_BYTES) } else { (format!("profiles/data{f:02}.bin"), others) };
                 fs::write(saves.join(name), save_bytes((i * 100 + f) as u64, len)).unwrap();
             }
+            self.saves.push(saves);
+        }
+        // Saves are written by a game well before they are backed up; Fireplace does not
+        // remember the hash of a file touched in the last few seconds.
+        std::thread::sleep(Duration::from_secs(4));
+        for i in 0..GAMES {
+            let saves = self.saves[i].clone();
             let exe = self.tmp.path().join("games").join(format!("Reference Game {i}")).join("game.exe");
             let game = ctx
                 .add_game(&GameInput {
@@ -308,7 +315,6 @@ impl Session {
             fs::write(saves.join("profiles").join("data01.bin"), save_bytes((i * 100 + 99) as u64, others)).unwrap();
             assert_eq!(ctx.backup(&game.id, BackupKind::Manual).unwrap().state, BackupState::Ok);
             self.ids.push(game.id);
-            self.saves.push(saves);
         }
         let first = self.ids[0].clone();
         for item in ctx.get_achievements(&first).unwrap().items {

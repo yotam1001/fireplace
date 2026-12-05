@@ -765,7 +765,8 @@ export function installMockBackend(): void {
       Object.assign(drive, { connected: false, needsReconnect: false, problem: null, accountEmail: '' })
       changed()
       return structuredClone(drive)
-    }
+    },
+    refresh_backups: async (a) => handlers.list_backups(a)
   }
 
   const windowCommands: Record<string, () => unknown> = {

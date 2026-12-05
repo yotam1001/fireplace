@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use fireplace_core::archive::{self, Recovery};
 use fireplace_core::artwork::{self, SteamClient};
-use fireplace_core::backup::{self, BackupContext, BackupOutcome, FlushReport, Prepared, RestoreOutcome, Stage};
+use fireplace_core::backup::{self, BackupContext, BackupOutcome, Caches, FlushReport, Prepared, RestoreOutcome, Stage, ViewCache};
 use fireplace_core::drive::DriveProvider;
 use fireplace_core::fsutil::random_hex;
 use fireplace_core::http::HttpClient;
@@ -208,6 +208,10 @@ pub struct AppCtx {
     connect_cancel: Arc<AtomicBool>,
     flushing: AtomicBool,
     queue: PendingQueue,
+    /// File hashes and manifests kept to move fewer bytes (`<data>\cache`).
+    caches: Caches,
+    /// What the destination listed lately, per game, for showing backups again.
+    views: ViewCache,
     /// `(count, bytes)` of queued backups per game key, remembered between changes.
     queue_stats: Mutex<Option<BTreeMap<String, (usize, u64)>>>,
     queue_warning_bytes: AtomicU64,
@@ -393,6 +397,8 @@ impl AppCtx {
             library: Mutex::new(LibraryStore::load(data_dir.join("library.json"), known.clone())),
             settings: Mutex::new(SettingsStore::load(data_dir.join("settings.json"))),
             queue: PendingQueue::new(data_dir.join("pending-uploads")),
+            caches: Caches::new(&data_dir.join("cache")),
+            views: ViewCache::new(),
             sessions: SessionLog::new(data_dir.join("sessions.json")),
             history: SessionHistory::new(data_dir.join("session-history.json")),
             achievement_queue: Mutex::new(None),
@@ -644,6 +650,7 @@ impl AppCtx {
     /// must not be reused.
     fn drop_drive_handle(&self) {
         *self.drive.lock().unwrap() = None;
+        self.views.clear();
     }
 
     /// The configured destination. There is always one to hand back: when nothing is
@@ -690,6 +697,8 @@ impl AppCtx {
             work_dir: &work,
             retention: self.settings().retention as usize,
             progress: Some(&report),
+            caches: Some(&self.caches),
+            views: Some(&self.views),
         };
         let result = f(&ctx);
         self.queue_changed();
@@ -1458,13 +1467,20 @@ impl AppCtx {
         result
     }
 
+    /// The game's backups. What the destination listed in the last few minutes is shown
+    /// again without asking it (this app's own backups, restores and uploads keep that
+    /// up to date); [`refresh_backups`](Self::refresh_backups) asks it afresh.
     pub fn list_backups(&self, id: &str) -> Result<BackupList> {
+        self.backup_list(id, false)
+    }
+
+    pub fn refresh_backups(&self, id: &str) -> Result<BackupList> {
+        self.backup_list(id, true)
+    }
+
+    fn backup_list(&self, id: &str, fresh: bool) -> Result<BackupList> {
         let game = self.game(id)?;
-        let (backups, error, storage_bytes) = self.with_ctx(None, |ctx| {
-            let (backups, error) = backup::list_backups(ctx, &game);
-            let storage = if error.is_none() { backup::storage_used(ctx, &game, &backups) } else { None };
-            (backups, error, storage)
-        });
+        let (backups, error, storage_bytes) = self.with_ctx(None, |ctx| backup::backups_overview(ctx, &game, fresh));
         // "Nothing is set up yet" is a state the interface already shows calmly, not a
         // failure to list: there is simply no destination to list.
         let error = error.filter(|e| !e.is_not_set_up()).map(|e| e.to_string());
@@ -1529,7 +1545,8 @@ impl AppCtx {
             let _uploading = backup_id.starts_with(fireplace_core::provider::PENDING_PREFIX).then(|| self.begin_upload(id));
             self.with_ctx(None, |ctx| {
                 backup::delete_backup(ctx, &game, backup_id)?;
-                Ok::<_, Error>(backup::list_backups(ctx, &game))
+                let (backups, error, _) = backup::backups_overview(ctx, &game, false);
+                Ok::<_, Error>((backups, error))
             })?
         };
         self.refresh_status_from(&game, listing);
@@ -1617,7 +1634,7 @@ impl AppCtx {
             }
         };
         let mut report = self.with_ctx(None, |ctx| {
-            backup::flush_queue_reporting(
+            backup::flush_queue_cached(
                 ctx.provider,
                 &self.queue,
                 ctx.retention,
@@ -1628,6 +1645,8 @@ impl AppCtx {
                     None => Some(None),
                 },
                 &progress,
+                ctx.caches,
+                ctx.views,
             )
         });
         for failure in &mut report.failures {
@@ -1699,6 +1718,10 @@ impl AppCtx {
             }
         }
         let after = self.settings.lock().unwrap().update(patch)?;
+        if (&after.destination, &after.local_folder, &after.gdrive_root_folder) != (&before.destination, &before.local_folder, &before.gdrive_root_folder) {
+            // Listings belong to the destination they came from.
+            self.views.clear();
+        }
         if after.gdrive_client_id != before.gdrive_client_id {
             // A sign-in and a client secret both belong to the OAuth client they came with.
             let _ = self.secrets.delete(SECRET_REFRESH_TOKEN);
