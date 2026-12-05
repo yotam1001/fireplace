@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
-import { activitySummary, attentionCount, rowAlert, savesSummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
+import { activitySummary, attentionCount, rowAlert, savesSummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, searchGames, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
 import { completion, filterAchievements, isMasked, latestUnlocks, rarityLabel, sortAchievements } from './achievements'
 import { dailyTotals, formatDuration, playedSessions, summarizeActivity, timeAxis } from './sessions'
@@ -344,5 +344,23 @@ describe('roving focus', () => {
     expect(tabStop(2, 24, 48)).toBe(24)
     expect(tabStop(60, 24, 48)).toBe(24)
     expect(tabStop(48, 24, 48)).toBe(24)
+  })
+})
+
+describe('searchGames', () => {
+  const lib = ['Ashen Vigil', 'Brass Lantern', 'Lanternwake', 'Saltmarsh Cartographer', 'The Lantern Keeper'].map((name, i) => game({ id: `g${i}`, name }))
+  const names = (q: string, limit?: number) => searchGames(lib, q, limit).map((g) => g.name)
+
+  it('puts names that start with the query first, then word starts, then any match', () => {
+    expect(names('lantern')).toEqual(['Lanternwake', 'Brass Lantern', 'The Lantern Keeper'])
+    expect(names('ar')).toEqual(['Saltmarsh Cartographer'])
+    expect(names('a')).toEqual(['Ashen Vigil', 'Brass Lantern', 'Lanternwake', 'Saltmarsh Cartographer', 'The Lantern Keeper'])
+  })
+  it('needs every word, ignores case and spacing, and stops at the limit', () => {
+    expect(names('  LANTERN   keep ')).toEqual(['The Lantern Keeper'])
+    expect(names('lantern', 2)).toEqual(['Lanternwake', 'Brass Lantern'])
+    expect(names('')).toEqual([])
+    expect(names('   ')).toEqual([])
+    expect(names('zzz')).toEqual([])
   })
 })

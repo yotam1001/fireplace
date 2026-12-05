@@ -138,7 +138,7 @@ export interface ArtworkMatch {
 
 export type GameInput = Pick<Game, 'name' | 'exePath'> & Partial<Pick<Game, 'args' | 'cwd' | 'saveFolders'>>
 
-export type GamePatch = Partial<Pick<Game, 'name' | 'exePath' | 'args' | 'cwd' | 'saveFolders' | 'backupKey'>>
+export type GamePatch = Partial<Pick<Game, 'name' | 'exePath' | 'args' | 'cwd' | 'saveFolders'>>
 
 export interface Settings {
   destination: Destination

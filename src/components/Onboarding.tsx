@@ -30,7 +30,6 @@ export function Onboarding({ state, onAddExe, onScan, onFinish }: Props) {
   return (
     <div className="page welcome">
       <header className="welcome-head">
-        <div className="welcome-glow" aria-hidden="true" />
         <AppIcon size={64} />
         <div>
           <h1>Pull up a chair.</h1>

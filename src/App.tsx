@@ -16,7 +16,7 @@ import { TitleBar } from './components/TitleBar'
 import { UpdateNotice } from './components/Updates'
 import { showUpdateNotice, useUpdateStatus } from './lib/updates'
 import { Icon, ToastProvider, useAction, useGuard, useToast, withPicker } from './components/ui'
-import { attentionCount, sortGames, uploadingIds, visibleGames } from './lib/library'
+import { attentionCount, searchGames, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
 import { noticeTone } from './lib/notices'
@@ -238,11 +238,14 @@ function Shell() {
       if (folder) setScanning(folder)
     })
 
-  const onQuery = (q: string) => {
-    setQuery(q)
-    if (q.trim() && view.kind !== 'library') setView({ kind: 'library' })
+  // Away from the library, the search offers the matching games in a list under the field instead of leaving the page.
+  const searchResults = view.kind === 'library' ? undefined : searchGames(games, query)
+  const pickResult = (id: string) => {
+    setQuery('')
+    searchRef.current?.blur()
+    openGame(id)
   }
-  // Enter opens the first result as the library shows it (its filter and sort), then clears the search.
+  // On the library, Enter opens the first result as the library shows it (its filter and sort), then clears the search.
   const openFirstMatch = () => {
     if (!query.trim()) return
     const first = visibleGames(state.games, state, { filter: prefs.filter, sort: prefs.sort, reverse: prefs.sortReverse }, query)[0]
@@ -260,7 +263,7 @@ function Shell() {
     <GameActionsProvider state={state} onOpen={openGame} initialDialog={startDialog}>
       <div className={`app${welcome ? ' app-plain' : ''}`}>
         <TitleBar
-          search={welcome ? undefined : { query, onQuery, onSubmit: openFirstMatch, inputRef: searchRef, gameCount: games.length }}
+          search={welcome ? undefined : { query, onQuery: setQuery, onSubmit: openFirstMatch, inputRef: searchRef, gameCount: games.length, results: searchResults, onPick: pickResult }}
           rail={welcome ? undefined : { collapsed, locked: narrow, onToggle: () => setPrefs({ railCollapsed: !prefs.railCollapsed }) }}
           activity={welcome ? undefined : <BackgroundActivity state={state} onOpen={openGame} />}
         />

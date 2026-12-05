@@ -22,11 +22,10 @@
   color: var(--glow);
 }
 .tag-pin {
-  background: rgb(245 166 74 / 0.14);
-  color: var(--amber);
+  color: var(--text);
 }
 .bk.is-pinned .bk-node {
-  border-color: var(--amber);
+  border-color: var(--text-2);
 }
 .bk-kind {
   display: inline-flex;
@@ -110,7 +109,7 @@
   transition: color 120ms;
 }
 .folder-card-open:hover > .icon {
-  color: var(--amber);
+  color: var(--text);
 }
 .folder-card-text {
   display: flex;
@@ -184,8 +183,8 @@
   background: var(--ink-2);
 }
 .mini-timeline > li.is-latest .mini-dot {
-  border-color: var(--ember);
-  background: var(--amber);
+  border-color: var(--text);
+  background: var(--text);
 }
 .mini-when {
   color: var(--text);
@@ -338,12 +337,12 @@ button.tree-twist:hover {
   outline-offset: 2px;
 }
 .choice.is-on {
-  border-color: var(--amber);
-  background: rgb(245 166 74 / 0.07);
+  border-color: var(--line-3);
+  background: var(--ink-3);
 }
 .choice.is-on .choice-mark {
-  border: 5px solid var(--amber);
-  background: var(--on-fire);
+  border: 5px solid var(--text);
+  background: var(--ink-0);
 }
 
 /* ---- setting up a new PC ---------------------------------------------------------------- */

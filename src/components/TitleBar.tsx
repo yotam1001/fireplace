@@ -1,5 +1,8 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useEffect, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { cleanName } from '../lib/library'
+import type { Game } from '../types'
+import { Thumb } from './Cover'
 import { Mark } from './Mark'
 import { Icon } from './ui'
 
@@ -71,6 +74,133 @@ interface TitleBarSearch {
   onSubmit: () => void
   inputRef: RefObject<HTMLInputElement | null>
   gameCount: number
+  /** Away from the library: the games that match, offered in a list under the field. On the library the grid filters instead. */
+  results?: Game[]
+  onPick: (id: string) => void
+}
+
+/**
+ * The search field. On the library it filters the grid as you type; anywhere else it is a combobox
+ * whose list of matching games opens under it (arrows move, Enter opens, Escape closes).
+ */
+function SearchBox({ search }: { search: TitleBarSearch }) {
+  const listId = useId()
+  const [focused, setFocused] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const [active, setActive] = useState(0)
+  const { results, query } = search
+  const open = results !== undefined && focused && !dismissed && query.trim() !== ''
+  const optionId = (i: number) => `${listId}-${i}`
+
+  const type = (q: string) => {
+    search.onQuery(q)
+    setDismissed(false)
+    setActive(0)
+  }
+  const pick = (game: Game | undefined) => {
+    if (!game) return
+    setActive(0)
+    search.onPick(game.id)
+  }
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    const count = results?.length ?? 0
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && results && query.trim()) {
+      e.preventDefault()
+      if (!open) {
+        setDismissed(false)
+        return
+      }
+      if (count > 0) setActive((a) => (e.key === 'ArrowDown' ? (a + 1) % count : (a - 1 + count) % count))
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      if (open) setDismissed(true)
+      else if (query) type('')
+      else e.currentTarget.blur()
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (open) pick(results[Math.min(active, count - 1)])
+      else if (!results) search.onSubmit()
+    }
+  }
+
+  return (
+    <div className="search-box">
+      {/* Pressing anywhere on the field (the icon, the shortcut hint, the padding) puts the caret in it. */}
+      <div
+        className="search"
+        onMouseDown={(e) => {
+          if (e.target instanceof HTMLInputElement || (e.target as HTMLElement).closest('button')) return
+          e.preventDefault()
+          search.inputRef.current?.focus()
+        }}
+      >
+        <Icon name="search" size={14} />
+        <input
+          ref={search.inputRef}
+          type="text"
+          role={results ? 'combobox' : 'searchbox'}
+          aria-expanded={results ? open : undefined}
+          aria-controls={open ? listId : undefined}
+          aria-autocomplete={results ? 'list' : undefined}
+          aria-activedescendant={open && results.length > 0 ? optionId(Math.min(active, results.length - 1)) : undefined}
+          placeholder={search.gameCount === 1 ? 'Search your game' : search.gameCount > 1 ? `Search ${search.gameCount} games` : 'Search games'}
+          value={query}
+          onChange={(e) => type(e.target.value)}
+          onKeyDown={onKeyDown}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          aria-label="Search games"
+          aria-keyshortcuts="Control+F /"
+          spellCheck={false}
+          autoComplete="off"
+        />
+        {query ? (
+          <button
+            className="icon-btn icon-btn-small"
+            aria-label="Clear search"
+            onClick={() => {
+              type('')
+              search.inputRef.current?.focus()
+            }}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        ) : (
+          <kbd className="search-key" aria-hidden="true">
+            Ctrl F
+          </kbd>
+        )}
+      </div>
+      {open && (
+        // Pressing in the list must not take focus from the field, or the list would close under the pointer.
+        <div className="search-pop" onMouseDown={(e) => e.preventDefault()}>
+          {results.length === 0 ? (
+            <p className="search-empty" role="status">
+              No game by that name.
+            </p>
+          ) : (
+            <ul id={listId} role="listbox" aria-label="Matching games">
+              {results.map((game, i) => (
+                <li
+                  key={game.id}
+                  id={optionId(i)}
+                  role="option"
+                  aria-selected={i === Math.min(active, results.length - 1)}
+                  className="search-option"
+                  onMouseMove={() => i !== active && setActive(i)}
+                  onClick={() => pick(game)}
+                  title={game.name}
+                >
+                  <Thumb game={game} />
+                  <span className="search-option-name">{cleanName(game.name)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 interface Props {
@@ -112,57 +242,7 @@ export function TitleBar({ search, rail, activity }: Props) {
       </div>
 
       <div className="titlebar-search" data-tauri-drag-region>
-        {search && (
-          // Pressing anywhere on the field (the icon, the shortcut hint, the padding) puts the caret in it.
-          <div
-            className="search"
-            onMouseDown={(e) => {
-              if (e.target instanceof HTMLInputElement || (e.target as HTMLElement).closest('button')) return
-              e.preventDefault()
-              search.inputRef.current?.focus()
-            }}
-          >
-            <Icon name="search" size={14} />
-            <input
-              ref={search.inputRef}
-              type="text"
-              role="searchbox"
-              placeholder={search.gameCount === 1 ? 'Search your game' : search.gameCount > 1 ? `Search ${search.gameCount} games` : 'Search games'}
-              value={search.query}
-              onChange={(e) => search.onQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault()
-                  if (search.query) search.onQuery('')
-                  else e.currentTarget.blur()
-                } else if (e.key === 'Enter') {
-                  e.preventDefault()
-                  search.onSubmit()
-                }
-              }}
-              aria-label="Search games"
-              aria-keyshortcuts="Control+F /"
-              spellCheck={false}
-              autoComplete="off"
-            />
-            {search.query ? (
-              <button
-                className="icon-btn icon-btn-small"
-                aria-label="Clear search"
-                onClick={() => {
-                  search.onQuery('')
-                  search.inputRef.current?.focus()
-                }}
-              >
-                <Icon name="x" size={13} />
-              </button>
-            ) : (
-              <kbd className="search-key" aria-hidden="true">
-                Ctrl F
-              </kbd>
-            )}
-          </div>
-        )}
+        {search && <SearchBox search={search} />}
       </div>
 
       <div className="titlebar-end" data-tauri-drag-region>
