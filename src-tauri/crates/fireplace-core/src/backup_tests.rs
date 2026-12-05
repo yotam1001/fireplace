@@ -1727,6 +1727,10 @@ fn pinned_backups_survive_retention_and_keep_their_pin_on_the_way_up() {
     assert!(!up.pending && up.pinned && up.label == "Queued");
 }
 
+fn first_id(ctx: &BackupContext, g: &Game) -> String {
+    list_backups(ctx, g).0.last().unwrap().id.clone()
+}
+
 fn ctx_with<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, retention: usize) -> BackupContext<'a> {
     ctx(f, provider, None, retention)
 }
@@ -1927,15 +1931,18 @@ fn consecutive_backups_say_what_changed() {
     fs::remove_file(f.saves.join("slot3.sav")).unwrap();
     let third = create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap().backup.unwrap();
     let changes = backup_changes(&ctx, &g, 0);
-    assert_eq!(changes, [
-        BackupChange { id: third.id.clone(), added: 0, changed: 0, removed: 1 },
-        BackupChange { id: second.id.clone(), added: 2, changed: 1, removed: 0 },
+    let files: Vec<(String, Option<FileChanges>)> = changes.iter().map(|c| (c.id.clone(), c.files)).collect();
+    assert_eq!(files, [
+        (third.id.clone(), Some(FileChanges { added: 0, changed: 0, removed: 1 })),
+        (second.id.clone(), Some(FileChanges { added: 2, changed: 1, removed: 0 })),
+        (first_id(&ctx, &g), None),
     ]);
     // Without the lists on this PC, only as many are fetched as allowed.
     let fresh = Caches::new(&f.home.join("cache2"));
     let cold = cached_ctx(&f, &provider, None, &fresh, &views);
-    assert_eq!(backup_changes(&cold, &g, 2).len(), 1, "two lists fetched: one pair");
-    assert_eq!(backup_changes(&cold, &g, 1).len(), 2, "the rest is fetched now; those two are kept");
+    let some = backup_changes(&cold, &g, 2);
+    assert_eq!(some.iter().filter(|c| c.files.is_some()).count(), 1, "two lists fetched: one pair");
+    assert_eq!(backup_changes(&cold, &g, 1).len(), 3, "the rest is fetched now; those two are kept");
 }
 
 #[test]
@@ -2028,7 +2035,7 @@ fn manifests_say_which_pc_made_them_and_older_ones_still_read() {
     let mut old = m.clone();
     old.machine = None;
     let text = old.to_json().unwrap();
-    assert!(!text.contains("machine"));
+    assert!(!text.contains("\"pc\""));
     assert!(snapshot::parse_snapshot(&text).is_ok());
     let mut bad = m.clone();
     bad.machine = Some(machine("../../x", "y"));

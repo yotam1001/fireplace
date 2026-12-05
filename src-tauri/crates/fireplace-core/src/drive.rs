@@ -16,7 +16,7 @@ use url::form_urlencoded;
 use crate::error::{Error, Result};
 use crate::fsutil::random_hex;
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
-use crate::model::{BackupKind, MachineTag};
+use crate::model::BackupKind;
 use crate::oauth::DriveAuth;
 use crate::provider::{check_backup_file_name, check_blob_name, check_game_key, is_backup_file_name, BackupMeta, BackupNote, BackupProvider, StoredBackup, StoredBlob};
 use crate::snapshot::{is_blob_name, is_snapshot_name, BLOBS_DIR};
@@ -223,7 +223,9 @@ fn parse_meta(file: &Value) -> BackupMeta {
         added_bytes: number("addedBytes"),
         pinned: text("pinned") == "1",
         label: crate::provider::clean_label(text("label")).unwrap_or_default(),
-        machine: MachineTag::sanitized(text("machine"), text("machineName")),
+        // Which PC made it is in the backup's own list of files, not repeated here:
+        // every listing would carry it.
+        machine: None,
     }
 }
 
@@ -811,16 +813,10 @@ impl BackupProvider for DriveProvider {
             "fileCount": meta.file_count.to_string(),
             "totalBytes": meta.total_bytes.to_string(),
         });
+        // (The file name already says which format it is.)
         if is_snapshot_name(file_name) {
-            properties["format"] = json!("snapshot");
             properties["storedBytes"] = json!(meta.stored_bytes.to_string());
             properties["addedBytes"] = json!(meta.added_bytes.to_string());
-        }
-        if let Some(machine) = &meta.machine {
-            properties["machine"] = json!(machine.id);
-            if !machine.name.is_empty() {
-                properties["machineName"] = json!(machine.name);
-            }
         }
         if meta.pinned {
             properties["pinned"] = json!("1");

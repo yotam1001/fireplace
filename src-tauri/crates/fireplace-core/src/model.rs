@@ -274,16 +274,21 @@ pub struct Settings {
     /// update check is made unless the user asks for one.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
-    /// Back up a running game's saves during long sessions (off by default).
-    #[serde(default)]
+    /// Back up a running game's saves during long sessions (off by default). Left out
+    /// of what is sent while it has its default value (the interface knows the default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_backups: bool,
     /// Minutes between backups during a session, when `session_backups` is on.
-    #[serde(default = "default_session_minutes")]
+    #[serde(default = "default_session_minutes", skip_serializing_if = "is_default_session_minutes")]
     pub session_backup_minutes: u32,
 }
 
 fn default_session_minutes() -> u32 {
     30
+}
+
+fn is_default_session_minutes(m: &u32) -> bool {
+    *m == default_session_minutes()
 }
 
 fn default_true() -> bool {

@@ -100,7 +100,7 @@ fn backup_lands_in_gamesaves_game_folder_with_listing_metadata() {
     assert_eq!(file.app_properties["hash"], serde_json::json!(backup.hash));
     assert_eq!(file.app_properties["kind"], "manual");
     assert_eq!(file.app_properties["fileCount"], "2");
-    assert_eq!(file.app_properties["format"], "snapshot");
+    assert!(file.app_properties.get("format").is_none(), "the name says it is a snapshot");
     // The file contents live in blobs beside it, one per distinct content.
     let blobs = blob_files(&r);
     assert_eq!(blobs.len(), 2);
@@ -920,7 +920,7 @@ fn pins_labels_and_the_pc_travel_with_the_backup_in_drive() {
     let props = &r.fake.files().into_iter().find(|f| f.id == first.id).unwrap().app_properties;
     assert_eq!(props["pinned"], "1");
     assert_eq!(props["label"], "Before the boss");
-    assert_eq!(props["machine"], "aaaa-1111");
+    assert!(props.get("pc").is_none(), "the PC is in the backup's list of files, not in every listing");
     for i in 1..=3 {
         write(&r.saves.join("slot1.sav"), format!("level {}", i + 1).as_bytes());
         create_backup(&ctx, &g, BackupKind::Manual, t(i)).unwrap();
@@ -930,7 +930,8 @@ fn pins_labels_and_the_pc_travel_with_the_backup_in_drive() {
     assert_eq!(list.len(), 3, "two by retention and the pinned one");
     let pinned = list.iter().find(|b| b.id == first.id).unwrap();
     assert!(pinned.pinned && pinned.label == "Before the boss");
-    assert_eq!(pinned.machine.as_ref().unwrap().id, "aaaa-1111");
+    let changes = crate::backup::backup_changes(&ctx, &g, 10);
+    assert_eq!(changes.iter().find(|c| c.id == first.id).unwrap().machine.as_ref().unwrap().id, "aaaa-1111");
     // Unpinning removes the properties again.
     crate::backup::set_backup_note(&ctx, &g, &first.id, false, "").unwrap();
     let props = &r.fake.files().into_iter().find(|f| f.id == first.id).unwrap().app_properties;

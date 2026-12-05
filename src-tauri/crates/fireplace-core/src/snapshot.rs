@@ -81,7 +81,7 @@ pub struct SnapshotManifest {
     #[serde(default)]
     pub added_bytes: u64,
     /// The PC that made it. Absent in backups made before this was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "pc", skip_serializing_if = "Option::is_none")]
     pub machine: Option<MachineTag>,
     pub files: Vec<SnapshotFile>,
 }
@@ -299,12 +299,25 @@ impl ManifestCache {
         (hash.is_empty() || manifest.base.hash == hash).then_some(manifest)
     }
 
-    /// Keep a copy of a stored manifest. Best effort.
+    /// Keep a copy of a stored manifest. Best effort. The copy is another name for the
+    /// same file where the volume allows (no bytes move: a manifest is never written to
+    /// again once stored, only replaced), else a copy; either way it replaces any older
+    /// copy in one step.
     pub fn put(&self, game_key: &str, id: &str, file_name: &str, manifest: &Path) {
-        if let Some(path) = self.path(game_key, id, file_name) {
-            if let Ok(bytes) = fs::read(manifest) {
-                let _ = crate::fsutil::write_atomic(&path, &bytes);
+        let Some(path) = self.path(game_key, id, file_name) else { return };
+        let Some(dir) = path.parent() else { return };
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let linked = dir.join(format!(".link-{}", random_hex(6)));
+        if fs::hard_link(manifest, &linked).is_ok() {
+            if fs::rename(&linked, &path).is_err() {
+                let _ = fs::remove_file(&linked);
             }
+            return;
+        }
+        if let Ok(bytes) = fs::read(manifest) {
+            let _ = crate::fsutil::write_atomic(&path, &bytes);
         }
     }
 
@@ -508,6 +521,28 @@ mod tests {
         bytes[at] ^= 0x55;
         fs::write(blobs.join(&w.hash), bytes).unwrap();
         assert!(verify_blob(&blobs.join(&w.hash), &w.hash).is_err());
+    }
+
+    #[test]
+    fn a_cached_manifest_is_another_name_that_later_writes_do_not_reach() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ManifestCache::new(dir.path().join("cache"));
+        let m = manifest(vec![file("a.sav", 'a')]);
+        let src = dir.path().join("m.json");
+        fs::write(&src, m.to_json().unwrap()).unwrap();
+        let name = "20260102T030405Z_manual_abcdef12.snapshot.json";
+        cache.put("Game", "id1", name, &src);
+        assert_eq!(cache.get("Game", "id1", name, &m.base.hash), Some(m.clone()));
+        // The source is replaced (as stored manifests are rewritten), then removed.
+        let other = manifest(vec![file("b.sav", 'b')]);
+        crate::fsutil::write_atomic(&src, other.to_json().unwrap().as_bytes()).unwrap();
+        fs::remove_file(&src).unwrap();
+        assert_eq!(cache.get("Game", "id1", name, ""), Some(m.clone()));
+        // A newer copy replaces it; nothing temporary is left.
+        fs::write(&src, other.to_json().unwrap()).unwrap();
+        cache.put("Game", "id1", name, &src);
+        assert_eq!(cache.get("Game", "id1", name, ""), Some(other));
+        assert_eq!(fs::read_dir(dir.path().join("cache").join("Game")).unwrap().count(), 1);
     }
 
     #[test]

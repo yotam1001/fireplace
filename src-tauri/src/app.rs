@@ -157,6 +157,9 @@ pub trait AppHooks: Send + Sync {
     fn exiting_when_idle(&self) -> bool;
 }
 
+/// Said when a game set up from its backups alone (no executable yet) is played.
+pub const EXE_NOT_SET: &str = "This game's executable is not set yet. Choose it with Edit, then play.";
+
 /// How often, at most, progress is sent to the interface for one operation.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// Above this much waiting on this PC with nowhere to send it, the user is warned.
@@ -229,6 +232,10 @@ pub struct AppCtx {
     /// "bytes moved" measurements; see [`AppCtx::record_event`].
     #[cfg(test)]
     ipc_events: Mutex<BTreeMap<String, (u64, u64)>>,
+    /// This PC, as written into every new backup (`<data>\machine.json`).
+    machine: fireplace_core::model::MachineTag,
+    /// How often backups during long sessions are looked at (shortened by tests).
+    session_timing: Mutex<saves::SessionTiming>,
 }
 
 /// Marks a game busy for the duration of a backup's zip phase, a restore or a delete.
@@ -343,6 +350,12 @@ impl BackupProvider for Observed<'_> {
     fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()> {
         self.see(self.inner.remove_blob(game_key, blob))
     }
+    fn set_note(&self, game_key: &str, id: &str, note: &fireplace_core::provider::BackupNote) -> Result<()> {
+        self.see(self.inner.set_note(game_key, id, note))
+    }
+    fn list_game_keys(&self) -> Result<Vec<String>> {
+        self.see(self.inner.list_game_keys())
+    }
 }
 
 fn clean_scratch(dir: &Path) {
@@ -394,6 +407,7 @@ impl AppCtx {
     pub fn new(data_dir: PathBuf, known: KnownDirs, http: Arc<dyn HttpClient>, secrets: Arc<dyn SecretStore>) -> Self {
         let _ = fs::create_dir_all(&data_dir);
         clean_scratch(&data_dir.join("work"));
+        let data_dir_for_machine = data_dir.clone();
         AppCtx {
             library: Mutex::new(LibraryStore::load(data_dir.join("library.json"), known.clone())),
             settings: Mutex::new(SettingsStore::load(data_dir.join("settings.json"))),
@@ -440,6 +454,8 @@ impl AppCtx {
             unlocked_seen: Mutex::new(Vec::new()),
             #[cfg(test)]
             ipc_events: Mutex::new(BTreeMap::new()),
+            machine: saves::load_machine(&data_dir_for_machine),
+            session_timing: Mutex::new(saves::SessionTiming::default()),
         }
     }
 
@@ -703,6 +719,7 @@ impl AppCtx {
             progress: Some(&report),
             caches: Some(&self.caches),
             views: Some(&self.views),
+            machine: Some(&self.machine),
         };
         let result = f(&ctx);
         self.queue_changed();
@@ -989,6 +1006,9 @@ impl AppCtx {
     /// Start a game with its own settings, or with one of its launch profiles (by id).
     pub fn launch_game_with(self: &Arc<Self>, id: &str, profile: Option<&str>) -> Result<()> {
         let game = self.game(id)?;
+        if game.exe_path.is_empty() && profile.is_none() {
+            return Err(Error::validation(EXE_NOT_SET));
+        }
         let spec = fireplace_core::launching::launch_spec(&game, profile)?;
         self.launch_target(&spec.exe_path)?;
         if game.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
@@ -1044,6 +1064,7 @@ impl AppCtx {
         // shares nothing with this thread but a stop flag.
         let exited = Arc::new(AtomicBool::new(false));
         self.watch_unlocks(id, exited.clone());
+        self.watch_session(id, exited.clone());
         let ctx = Arc::clone(self);
         let id = id.to_string();
         std::thread::spawn(move || {
@@ -1411,7 +1432,7 @@ impl AppCtx {
     fn backup_claimed(self: &Arc<Self>, id: &str, kind: BackupKind, claimed: Option<Busy<'_>>) -> Result<BackupOutcome> {
         const RUNNING: &str = "Close the game before backing up its saves, so the backup is not taken half-way through a save.";
         let game = self.game(id)?;
-        if kind != BackupKind::Auto {
+        if kind != BackupKind::Auto && kind != BackupKind::Session {
             // Refused before anything is asked of the destination, and without touching the game's status.
             let refusal = Self::refusal(&self.activity.lock().unwrap(), id, RUNNING);
             if let Some(refused) = refusal {
@@ -1445,6 +1466,12 @@ impl AppCtx {
                         }
                         (busy, list(&self.game(id)?))
                     }
+                    // Taken while the game runs, by the session timer: never waits, and
+                    // never holds up anything else (it simply tries again next time).
+                    BackupKind::Session => {
+                        let busy = self.begin(id).inspect_err(|_| refused = true)?;
+                        (busy, list(&self.game(id)?))
+                    }
                     _ => {
                         // Asked before the game is held (the claim re-checks that it is closed).
                         let remote = list(&game);
@@ -1469,6 +1496,11 @@ impl AppCtx {
         if refused {
             return result;
         }
+        // A backup during play that did not happen (nothing changed, or the game was
+        // writing) says nothing new about the saves: the status stays as it was.
+        if kind == BackupKind::Session && matches!(&result, Ok(o) if o.state == BackupState::Skipped) {
+            return result;
+        }
         let recorded = match &result {
             Ok(outcome) => status(outcome.state, outcome.message.clone(), outcome.queue_reason),
             Err(e) => status(BackupState::Error, e.to_string(), None),
@@ -1479,7 +1511,10 @@ impl AppCtx {
             // A manual backup is a good moment to retry whatever is waiting.
             self.flush_in_background();
         }
-        result
+        result.map(|mut outcome| {
+            outcome.backup = outcome.backup.map(|b| self.for_ui(b));
+            outcome
+        })
     }
 
     /// The game's backups. What the destination listed in the last few minutes is shown
@@ -1499,10 +1534,17 @@ impl AppCtx {
         // "Nothing is set up yet" is a state the interface already shows calmly, not a
         // failure to list: there is simply no destination to list.
         let error = error.filter(|e| !e.is_not_set_up()).map(|e| e.to_string());
+        let backups = backups.into_iter().map(|b| self.for_ui(b)).collect();
         Ok(BackupList { backups, error, storage_bytes })
     }
 
     pub fn restore_backup(self: &Arc<Self>, id: &str, backup_id: &str, confirmed: bool) -> Result<RestoreOutcome> {
+        self.restore_with(id, backup_id, None, confirmed)
+    }
+
+    /// A whole restore, or (with `picks`) only the chosen files of the backup. Both are
+    /// held, checked and recorded the same way.
+    pub(crate) fn restore_with(self: &Arc<Self>, id: &str, backup_id: &str, picks: Option<&[backup::RestorePick]>, confirmed: bool) -> Result<RestoreOutcome> {
         if !confirmed {
             return Err(Error::validation("Restoring overwrites the current saves and must be confirmed."));
         }
@@ -1524,7 +1566,10 @@ impl AppCtx {
             // Checked every time, not only at startup: an earlier restore that was cut
             // short is undone (or found to be beyond undoing) before another begins.
             self.settle_restores(&game, false)?;
-            let restored = self.with_ctx(Some((id, "restore")), |ctx| backup::restore_backup(ctx, &game, backup_id, Utc::now()));
+            let restored = self.with_ctx(Some((id, "restore")), |ctx| match picks {
+                Some(picks) => backup::restore_files(ctx, &game, backup_id, picks, Utc::now()),
+                None => backup::restore_backup(ctx, &game, backup_id, Utc::now()),
+            });
             if restored.is_err() && game.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
                 // The swap failed part-way and could not be undone on the spot. The
                 // game is now held; the notice is where the user finds the way out.
@@ -1542,12 +1587,15 @@ impl AppCtx {
         };
         // The game's status now describes where its saves stand after the restore.
         let state = if outcome.safety_state == BackupState::Queued { BackupState::Queued } else { BackupState::Ok };
-        let recorded = status(state, format!("Restored a backup. {}", outcome.safety_message), outcome.safety_queue_reason);
+        let what = if picks.is_some() { "Restored files from a backup." } else { "Restored a backup." };
+        let recorded = status(state, format!("{what} {}", outcome.safety_message), outcome.safety_queue_reason);
         let _ = self.library.lock().unwrap().set_backup_status(id, recorded);
         self.emit();
         if state == BackupState::Queued {
             self.flush_in_background();
         }
+        let mut outcome = outcome;
+        outcome.safety_backup = outcome.safety_backup.map(|b| self.for_ui(b));
         Ok(outcome)
     }
 
@@ -2278,6 +2326,8 @@ pub mod deltas;
 #[path = "app_import.rs"]
 pub mod import;
 
+#[path = "app_saves.rs"]
+pub(crate) mod saves;
 #[path = "app_launch.rs"]
 pub mod launching;
 

@@ -407,3 +407,75 @@ pub async fn refresh_backups(app: AppHandle, id: String) -> CmdResult<BackupList
     check_id(&id)?;
     run(&app, move |c| c.refresh_backups(&id)).await
 }
+
+// ---- v0.2 batch E: save protection ----------------------------------------------------
+
+#[tauri::command]
+pub async fn set_backup_note(app: AppHandle, id: String, backup_id: String, pinned: bool, label: String) -> CmdResult<fireplace_core::model::BackupSummary> {
+    check_id(&id)?;
+    check_text(&backup_id, 300, "backup id")?;
+    check_text(&label, 200, "label")?;
+    run(&app, move |c| c.set_backup_note(&id, &backup_id, pinned, &label)).await
+}
+
+#[tauri::command]
+pub async fn backup_contents(app: AppHandle, id: String, backup_id: String) -> CmdResult<fireplace_core::backup::BackupContents> {
+    check_id(&id)?;
+    check_text(&backup_id, 300, "backup id")?;
+    run(&app, move |c| c.backup_contents(&id, &backup_id)).await
+}
+
+#[tauri::command]
+pub async fn restore_files(app: AppHandle, id: String, backup_id: String, picks: Vec<fireplace_core::backup::RestorePick>, confirmed: bool) -> CmdResult<RestoreOutcome> {
+    check_id(&id)?;
+    check_text(&backup_id, 300, "backup id")?;
+    if picks.len() > 10_000 {
+        return Err("Too many files chosen.".into());
+    }
+    for p in &picks {
+        check_text(&p.path, 1024, "file")?;
+    }
+    run(&app, move |c| c.restore_files(&id, &backup_id, &picks, confirmed)).await
+}
+
+#[tauri::command]
+pub async fn export_backup(app: AppHandle, id: String, backup_id: String, dest: String, format: fireplace_core::backup::ExportFormat) -> CmdResult<fireplace_core::backup::ExportOutcome> {
+    check_id(&id)?;
+    check_text(&backup_id, 300, "backup id")?;
+    check_text(&dest, 1024, "folder")?;
+    run(&app, move |c| c.export_backup(&id, &backup_id, &dest, format)).await
+}
+
+#[tauri::command]
+pub async fn backup_changes(app: AppHandle, id: String) -> CmdResult<Vec<fireplace_core::backup::BackupChange>> {
+    check_id(&id)?;
+    run(&app, move |c| c.backup_changes(&id)).await
+}
+
+#[tauri::command]
+pub async fn save_folder_stats(app: AppHandle, id: String) -> CmdResult<Vec<crate::app::saves::FolderStats>> {
+    check_id(&id)?;
+    run(&app, move |c| c.save_folder_stats(&id)).await
+}
+
+#[tauri::command]
+pub async fn find_restorable_games(app: AppHandle) -> CmdResult<Vec<fireplace_core::backup::RestorableGame>> {
+    run(&app, |c| c.find_restorable_games()).await
+}
+
+#[tauri::command]
+pub async fn adopt_game(app: AppHandle, input: crate::app::saves::AdoptInput) -> CmdResult<Game> {
+    check_text(&input.backup_key, 200, "backup folder")?;
+    check_text(&input.name, 200, "name")?;
+    check_text(&input.exe_path, 1024, "executable")?;
+    for f in &input.folders {
+        check_text(f, 1024, "folder")?;
+    }
+    run(&app, move |c| c.adopt_game(&input)).await
+}
+
+#[tauri::command]
+pub async fn check_newer_save(app: AppHandle, id: String) -> CmdResult<Option<crate::app::saves::NewerSave>> {
+    check_id(&id)?;
+    run(&app, move |c| c.check_newer_save(&id)).await
+}

@@ -182,6 +182,15 @@ pub fn run() {
             commands::log_client_error,
             commands::open_help_link,
             commands::refresh_backups,
+            commands::set_backup_note,
+            commands::backup_contents,
+            commands::restore_files,
+            commands::export_backup,
+            commands::backup_changes,
+            commands::save_folder_stats,
+            commands::find_restorable_games,
+            commands::adopt_game,
+            commands::check_newer_save,
         ])
         .run(context)
         .expect("error while running Fireplace");

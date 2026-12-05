@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use super::*;
 use crate::library::slugify_key;
+use crate::model::MachineTag;
 use crate::provider::{clean_label, BackupNote};
 use crate::snapshot::read_snapshot;
 
@@ -165,6 +166,17 @@ pub fn backup_contents(ctx: &BackupContext, game: &Game, backup_id: &str) -> Res
 #[serde(rename_all = "camelCase")]
 pub struct BackupChange {
     pub id: String,
+    /// What changed since the backup before it; `None` when there is none to compare
+    /// with (the oldest kept, or one after an old zip backup).
+    pub files: Option<FileChanges>,
+    /// The PC that made it, as its list of files says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineTag>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChanges {
     /// Files in this backup that were not in the one before it.
     pub added: u32,
     /// Files in both, with different content.
@@ -173,7 +185,7 @@ pub struct BackupChange {
     pub removed: u32,
 }
 
-fn diff(newer: &SnapshotManifest, older: &SnapshotManifest) -> (u32, u32, u32) {
+fn diff(newer: &SnapshotManifest, older: &SnapshotManifest) -> FileChanges {
     let before: HashMap<(u32, String), &str> = older.files.iter().map(|f| ((f.source, f.path.to_lowercase()), f.sha256.as_str())).collect();
     let mut seen = 0u32;
     let (mut added, mut changed) = (0u32, 0u32);
@@ -188,13 +200,13 @@ fn diff(newer: &SnapshotManifest, older: &SnapshotManifest) -> (u32, u32, u32) {
             None => added += 1,
         }
     }
-    (added, changed, before.len() as u32 - seen)
+    FileChanges { added, changed, removed: before.len() as u32 - seen }
 }
 
-/// For each incremental backup of the game, what changed since the backup before it.
-/// Lists of files are taken from this PC where it has them; at most `max_fetch` are
-/// downloaded (each is kept afterwards, so they are fetched once ever). A backup whose
-/// predecessor is an old zip, or whose list could not be had, is left out.
+/// For each incremental backup of the game, what changed since the backup before it,
+/// and which PC made it. Lists of files are taken from this PC where it has them; at
+/// most `max_fetch` are downloaded (each is kept afterwards, so they are fetched once
+/// ever). A backup whose list could not be had is left out.
 pub fn backup_changes(ctx: &BackupContext, game: &Game, max_fetch: usize) -> Vec<BackupChange> {
     let key = game.backup_key.as_str();
     let mut all = listing(ctx, key).map(|v| v.backups).unwrap_or_default();
@@ -222,15 +234,10 @@ pub fn backup_changes(ctx: &BackupContext, game: &Game, max_fetch: usize) -> Vec
         m
     };
     let mut out = Vec::new();
-    for pair in all.windows(2) {
-        let (newer, older) = (&pair[0], &pair[1]);
-        if !newer.is_snapshot() || !older.is_snapshot() {
-            continue;
-        }
-        if let (Some(n), Some(o)) = (get(newer), get(older)) {
-            let (added, changed, removed) = diff(&n, &o);
-            out.push(BackupChange { id: newer.id.clone(), added, changed, removed });
-        }
+    for (i, newer) in all.iter().enumerate() {
+        let Some(n) = get(newer) else { continue };
+        let files = all.get(i + 1).and_then(&mut get).map(|o| diff(&n, &o));
+        out.push(BackupChange { id: newer.id.clone(), files, machine: n.machine.clone() });
     }
     out
 }
@@ -455,8 +462,12 @@ pub fn restorable_games(ctx: &BackupContext, taken: &[String], limit: usize) -> 
             Err(_) => continue,
         };
         newest_first(&mut list);
-        let latest = list.iter().find(|b| !b.meta.kind.is_safety_like()).unwrap_or(&list[0]).clone();
-        let described = list.iter().find(|b| b.is_snapshot()).and_then(|b| manifest_of(ctx, key, b, &scratch.0).ok());
+        let mut latest = list.iter().find(|b| !b.meta.kind.is_safety_like()).unwrap_or(&list[0]).clone();
+        let first_snapshot = if latest.is_snapshot() { Some(&latest) } else { list.iter().find(|b| b.is_snapshot()) };
+        let described = first_snapshot.and_then(|b| manifest_of(ctx, key, b, &scratch.0).ok());
+        if latest.is_snapshot() {
+            latest.meta.machine = described.as_ref().and_then(|m| m.machine.clone());
+        }
         let (name, folders) = match described {
             Some(m) => (
                 if m.base.game_name.trim().is_empty() { key.clone() } else { m.base.game_name.clone() },
@@ -530,14 +541,18 @@ pub fn newer_from_elsewhere(ctx: &BackupContext, game: &Game, this_machine: &str
     }
     let mut list: Vec<StoredBackup> = backups.iter().filter(|b| !b.meta.kind.is_safety_like()).cloned().collect();
     newest_first(&mut list);
-    let Some(newest) = list.first() else { return Ok(None) };
-    let Some(machine) = &newest.meta.machine else { return Ok(None) };
-    if machine.id == this_machine {
-        return Ok(None);
-    }
+    let Some(newest) = list.first_mut() else { return Ok(None) };
     let Ok(made) = DateTime::parse_from_rfc3339(&newest.meta.created_at) else { return Ok(None) };
     let made: SystemTime = made.with_timezone(&Utc).into();
     if saves_last_changed(game).is_some_and(|here| here >= made) {
+        return Ok(None);
+    }
+    // Which PC made it is in its list of files (kept on this PC once seen).
+    if newest.meta.machine.is_none() && newest.is_snapshot() {
+        newest.meta.machine = manifest_of(ctx, &game.backup_key, newest, &ctx.work_dir.join("browse")).ok().and_then(|m| m.machine);
+    }
+    let Some(machine) = &newest.meta.machine else { return Ok(None) };
+    if machine.id == this_machine {
         return Ok(None);
     }
     // Restored here already (a restore keeps the files' times), or the same saves anyway.
