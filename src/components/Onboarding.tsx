@@ -92,7 +92,7 @@ export function Onboarding({ state, onAddExe, onScan, onFinish }: Props) {
               </div>
             )}
             <p className="muted small welcome-privacy">
-              <Icon name="lock" size={13} /> Saves go only where you choose: your own Google Drive or a folder you pick. Fireplace has no server of its own and sends nothing anywhere else.
+              <Icon name="lock" size={13} /> Your saves go only where you choose: your own Google Drive or a folder you pick. Fireplace has no server of its own.
             </p>
           </div>
         </li>

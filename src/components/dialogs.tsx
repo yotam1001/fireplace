@@ -632,7 +632,7 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
                     </div>
                     <div className="input-row">
                       <input type="text" aria-label="Profile arguments" className="mono" placeholder="Arguments" value={p.args} onChange={(e) => set({ args: e.target.value })} maxLength={2000} spellCheck={false} disabled={busy} />
-                      <input type="text" aria-label="Profile working directory" className="mono" placeholder="Working directory: the executable's folder" value={p.cwd} onChange={(e) => set({ cwd: e.target.value })} spellCheck={false} disabled={busy} />
+                      <input type="text" aria-label="Profile working directory" className="mono" placeholder="Working directory (optional)" value={p.cwd} onChange={(e) => set({ cwd: e.target.value })} spellCheck={false} disabled={busy} />
                     </div>
                   </div>
                 )

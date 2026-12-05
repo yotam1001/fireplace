@@ -224,10 +224,10 @@
   border-bottom-left-radius: 4px;
 }
 .play-caret > .icon {
-  transform: rotate(90deg);
+  transition: transform 160ms var(--ease-out);
 }
 .play-split > .menu-wrap.is-open > .play-caret > .icon {
-  transform: rotate(-90deg);
+  transform: rotate(180deg);
 }
 
 /* ---- Saves page: not set up -------------------------------------------------------------- */

@@ -90,6 +90,16 @@ pub fn name_match_score(folder_name: &str, game_names: &[String]) -> i32 {
     best
 }
 
+/// Folders in the usual locations that belong to Windows, vendors or tools, never to one
+/// game, whatever a game's name happens to contain.
+fn is_generic_dir(name: &str) -> bool {
+    const GENERIC: [&str; 24] = [
+        "microsoft", "windows", "packages", "programs", "temp", "tmp", "google", "mozilla", "nvidia", "nvidia corporation", "amd", "intel",
+        "apple", "adobe", "steam", "unity", "unrealengine", "crashdumps", "d3dscache", "comms", "publishers", "virtualstore", "connecteddevicesplatform", "cache",
+    ];
+    GENERIC.contains(&name.to_ascii_lowercase().as_str())
+}
+
 fn is_save_dir_name(name: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -147,8 +157,11 @@ fn emulator_folder_state(dir: &Path) -> Option<bool> {
     any.then_some(saves)
 }
 
+/// Name matches: the folder is called like the game (100), or contains its name (80):
+/// likely. The game's name merely containing the folder's ("playtest", "Windows"), or a
+/// few shared words: possible.
 fn confidence_for_name(score: i32) -> Confidence {
-    if score >= 70 {
+    if score >= 75 {
         Confidence::Medium
     } else {
         Confidence::Low
@@ -209,6 +222,9 @@ pub fn suggest_save_folders(input: &SuggestInput) -> Vec<SaveSuggestion> {
     for root in input.roots {
         let root_dir = Path::new(&root.dir);
         for child in child_dirs(root_dir) {
+            if is_generic_dir(&child) {
+                continue;
+            }
             let full = root_dir.join(&child);
             let score = name_match_score(&child, &names);
             if score > 0 {
@@ -223,7 +239,7 @@ pub fn suggest_save_folders(input: &SuggestInput) -> Vec<SaveSuggestion> {
                 continue;
             }
             // Publisher\Game layout, e.g. AppData\LocalLow\<Studio>\<Game>
-            for grand in child_dirs(&full) {
+            for grand in child_dirs(&full).into_iter().filter(|g| !is_generic_dir(g)) {
                 let s = name_match_score(&grand, &names);
                 if s > 0 {
                     push(paths::normalize(&path_string(&full.join(&grand))), &root.label, s - 5, SuggestionKind::Name, confidence_for_name(s - 5));
@@ -328,6 +344,23 @@ mod tests {
         assert!(!has("Unrelated") && !has("Something Else"), "{found:?}");
         assert!(out[0].path.ends_with("Saved\\SaveGames"), "best first: {found:?}");
         assert_eq!(out.iter().find(|s| s.path.ends_with("Saves")).unwrap().origin, "Game folder");
+    }
+
+    #[test]
+    fn generic_folders_are_never_suggested_and_weak_matches_are_only_possible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let known = KnownDirs { user_profile: Some(path_string(&home)), local_app_data: Some(path_string(&home.join("AppData/Local"))), documents: Some(path_string(&home.join("Documents"))), ..Default::default() };
+        for d in ["AppData/Local/Microsoft/Windows", "Documents/playtest", "AppData/Local/ScissorFighter"] {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let exe = path_string(&tmp.path().join("g").join("ScissorFighter-playtest-10").join("schema-engine-windows.exe"));
+        let roots = default_search_roots(&known);
+        let out = suggest_save_folders(&SuggestInput { name: "ScissorFighter", exe_path: &exe, roots: &roots, existing: &[], known: &known, limit: 8, app_id: None });
+        let found: Vec<(String, Confidence)> = out.iter().map(|s| (s.display_path.clone(), s.confidence)).collect();
+        assert!(!found.iter().any(|(p, _)| p.contains("Microsoft")), "{found:?}");
+        assert_eq!(out.iter().find(|s| s.path.ends_with("playtest")).map(|s| s.confidence), Some(Confidence::Low), "{found:?}");
+        assert_eq!(out.iter().find(|s| s.path.ends_with("ScissorFighter")).map(|s| s.confidence), Some(Confidence::Medium), "{found:?}");
     }
 
     #[test]

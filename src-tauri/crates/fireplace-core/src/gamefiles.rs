@@ -247,9 +247,22 @@ fn app_id_in(dir: &Path) -> Option<DetectedApp> {
     None
 }
 
-/// Folders below `start`, breadth first, within the depth and entry budget. Links and
-/// junctions are never entered; installer and runtime folders are skipped.
-fn folders_below(start: &Path) -> Vec<PathBuf> {
+/// Folders an engine keeps the real binary (and the emulator files beside it) in, below
+/// the folder a stub executable starts from: `<Game>\<Game>\Binaries\Win64`, `bin\x64`.
+const ENGINE_DIRS: [&str; 14] =
+    ["binaries", "bin", "bin64", "bin_x64", "win64", "win32", "x64", "x86", "x86_64", "game", "release", "shipping", "windows", "windowsnoeditor"];
+
+fn alnum_lower(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// Folders below `start` where a game's own binary may live, breadth first, within the
+/// depth and entry budget: engine folders, and a folder named like the executable
+/// (Unreal's `<Game>.exe` beside `<Game>\`). Nothing else is entered, so a program
+/// sitting in a folder of games never picks up a neighbouring game's id. Links and
+/// junctions are never entered.
+fn folders_below(start: &Path, exe_stem: &str) -> Vec<PathBuf> {
+    let stem = alnum_lower(exe_stem);
     let mut out = Vec::new();
     let mut level = vec![start.to_path_buf()];
     let mut budget = MAX_ENTRIES;
@@ -268,7 +281,9 @@ fn folders_below(start: &Path) -> Vec<PathBuf> {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || name.eq_ignore_ascii_case("steam_settings") || is_excluded_dir(&name) {
+                let lower = name.to_ascii_lowercase();
+                let wanted = ENGINE_DIRS.contains(&lower.as_str()) || (!stem.is_empty() && alnum_lower(&name) == stem);
+                if !wanted || is_excluded_dir(&name) {
                     continue;
                 }
                 children.push(entry.path());
@@ -306,7 +321,8 @@ pub fn detect_app_id(exe_path: &Path, root: Option<&Path>) -> Option<DetectedApp
         }
     }
     let start = root.unwrap_or(exe_dir);
-    folders_below(start).iter().find_map(|d| app_id_in(d))
+    let stem = exe_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    folders_below(start, &stem).iter().find_map(|d| app_id_in(d))
 }
 
 /// The folder an emulator was told to keep saves in, inside the game's folder
@@ -468,6 +484,17 @@ mod tests {
         put(&d.join("Baz.exe"), "");
         assert_eq!(detect_app_id(&d.join("Baz.exe"), Some(&d)), None);
 
+        // A program lying in a folder of games does not take a neighbouring game's id.
+        let library = tmp.path().join("a").join("b").join("Downloads");
+        put(&library.join("tool.exe"), "");
+        put(&library.join("Some Game/steam_appid.txt"), "3312030");
+        put(&library.join("Other/bin/steam_appid.txt"), "893720");
+        assert_eq!(detect_app_id(&library.join("tool.exe"), Some(&library)), None);
+        assert_eq!(detect_app_id(&library.join("tool.exe"), None), None);
+        // But an engine folder of the program's own is looked in.
+        put(&library.join("bin/steam_appid.txt"), "1145360");
+        assert_eq!(detect_app_id(&library.join("tool.exe"), None).map(|d| d.app_id), Some(1145360));
+
         // Too large to be a configuration file.
         let e = tmp.path().join("Big");
         put(&e.join("steam_appid.txt"), &format!("12345\n{}", " ".repeat(MAX_ID_FILE_BYTES as usize)));
@@ -493,7 +520,8 @@ mod tests {
         let stub_dir = game.join("linked");
         assert_eq!(app_id_in(&stub_dir).map(|d| d.app_id), Some(220), "read directly it is there");
         assert_eq!(detect_app_id(&stub_dir.join("x.exe"), Some(&game)).map(|d| d.app_id), Some(220), "an exe the user picked inside it is the user's choice");
-        assert!(folders_below(&game).is_empty());
+        assert!(folders_below(&game, "Game").is_empty());
+        assert!(folders_below(&game, "linked").is_empty(), "not even when named like the exe");
     }
 
     #[test]

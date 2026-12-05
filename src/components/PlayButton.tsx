@@ -27,7 +27,7 @@ export function PlayButton(props: { game: Game; running: boolean; launching: boo
   return (
     <div className="play-split">
       {main}
-      <Menu className="btn-play play-caret" label={<Icon name="chevron" size={18} />} ariaLabel="Choose how to start the game" title="Launch profiles" place="below-end" items={items} disabled={blocked} />
+      <Menu className="btn-play play-caret" label={<Icon name="chevron" size={18} />} ariaLabel="Choose how to start the game" title="Launch profiles" place="below-start" items={items} disabled={blocked} />
     </div>
   )
 }
