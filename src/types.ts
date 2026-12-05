@@ -230,9 +230,10 @@ export interface Notice {
   /**
    * restoreRecovered: an interrupted restore was undone. restoreLeftovers: it was not undone (the saves had
    * changed, or the user gave up on it); the older files were set aside. restoreRecoveryFailed: it could not
-   * be undone yet and the game is held (offer `api.abandonInterruptedRestore`).
+   * be undone yet and the game is held (offer `api.abandonInterruptedRestore`). newerSaveHeld: a game's shortcut
+   * did not start it because a newer save is on another PC (offer Play, which asks about that save).
    */
-  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed' | 'sessionBackupFailed' | 'queuedBackupIncomplete' | 'queuedBackupHeld' | 'cleanupBlocked' | 'savesSpotted' | 'shortcutFailed'
+  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed' | 'sessionBackupFailed' | 'queuedBackupIncomplete' | 'queuedBackupHeld' | 'cleanupBlocked' | 'savesSpotted' | 'shortcutFailed' | 'newerSaveHeld'
   gameId: string | null
   message: string
   /** A technical detail shown smaller, under the message (a file's path, say). */

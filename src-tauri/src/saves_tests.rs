@@ -169,9 +169,22 @@ fn a_newer_save_from_another_pc_is_offered_before_play_and_never_restored_by_its
     assert!(!newer.machine_name.is_empty());
     assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1", "nothing restored by itself");
 
+    // A shortcut start is held back the same way: not started, and the window asks.
+    use crate::app::launching::{ShortcutStart, NEWER_SAVE_HELD};
+    assert_eq!(r.ctx.play_from_shortcut(&r.id), ShortcutStart::HeldForNewerSave);
+    assert!(!r.running());
+    let held = r.ctx.snapshot().notices.into_iter().find(|n| n.kind == NEWER_SAVE_HELD).expect("the user is told");
+    assert_eq!(held.game_id.as_deref(), Some(r.id.as_str()));
+    assert!(held.message.contains(&newer.machine_name), "{}", held.message);
+    assert_eq!(fs::read(r.saves.join("slot1.sav")).unwrap(), b"level 1");
+
     // Restore it first: then nothing more to offer.
     r.ctx.restore_backup(&r.id, &newer.backup.id, true).unwrap();
     assert!(r.ctx.check_newer_save(&r.id).unwrap().is_none());
+    // The shortcut starts it now, and the held notice is settled.
+    assert_eq!(r.ctx.play_from_shortcut(&r.id), ShortcutStart::Started);
+    assert!(!r.ctx.snapshot().notices.iter().any(|n| n.kind == NEWER_SAVE_HELD));
+    wait_until("the session to end", || !r.running() && r.ctx.pending_work().is_none());
     // Play anyway and save: the saves here are newer now.
     fs::write(r.saves.join("slot1.sav"), b"level 21 here").unwrap();
     assert!(r.ctx.check_newer_save(&r.id).unwrap().is_none());

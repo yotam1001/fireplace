@@ -213,33 +213,135 @@ impl AppCtx {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    /// A start from a shortcut (`--play <id>`). `false` when the game could not be
-    /// started: a notice then says why, and the caller shows the window.
-    pub fn play_from_shortcut(self: &Arc<Self>, id: &str) -> bool {
+    /// A start from a shortcut (`--play <id>`). Anything but [`ShortcutStart::Started`]
+    /// leaves a notice saying why, and the caller shows the window.
+    pub fn play_from_shortcut(self: &Arc<Self>, id: &str) -> ShortcutStart {
         let started = match self.game(id) {
             Err(_) => Err(Error::validation("That shortcut is for a game that is no longer in your library. You can delete the shortcut.")),
-            Ok(_) => self.launch_game_with(id, None),
+            // As Play in the window does: a newer save made on another PC is offered
+            // first, never played over unasked. No answer in time: start as usual.
+            Ok(game) => match self.check_newer_save(id) {
+                Ok(Some(newer)) => {
+                    self.notify(
+                        NEWER_SAVE_HELD,
+                        Some(id),
+                        format!("{} has a newer save of {}, so the game was not started from its shortcut. Choose whether to restore that save first, then play.", newer.machine_name, game.name),
+                    );
+                    self.emit();
+                    if let Some(app) = self.app.get() {
+                        let _ = app.emit(PLAY_HELD_EVENT, id);
+                    }
+                    return ShortcutStart::HeldForNewerSave;
+                }
+                _ => self.launch_game_with(id, None),
+            },
         };
         match started {
-            Ok(()) => true,
+            Ok(()) => ShortcutStart::Started,
             Err(e) => {
                 let game = self.game(id).ok();
                 self.notify(SHORTCUT_FAILED, game.as_ref().map(|g| g.id.as_str()), e.to_string());
                 self.emit();
-                false
+                ShortcutStart::Failed
             }
         }
     }
 
-    /// Started only to play from a shortcut: once the game's session (and its backup)
-    /// is over, exit, as if the window had been closed. Opening the window cancels it.
-    pub fn exit_after_session(&self) {
-        self.close_requested.store(true, Ordering::SeqCst);
-        self.exit_if_closing();
+    /// Take on a game to play from a shortcut, unless Fireplace is already on its way
+    /// out (`None`: the start that asked then becomes the running copy itself).
+    ///
+    /// The claim counts as pending work until it is done with, so nothing exits under
+    /// it. `exit_after`: Fireplace was started only for this game, so it is set to exit
+    /// once the session is over, as if its window had been closed; this is set before
+    /// anything can open the window, and opening it (see [`Self::reopen`]) cancels that
+    /// for good.
+    pub fn claim_play(self: &Arc<Self>, exit_after: bool) -> Option<PlayClaim> {
+        let _presence = self.presence.lock().unwrap();
+        {
+            let mut activity = self.activity.lock().unwrap();
+            if self.exiting.load(Ordering::SeqCst) {
+                return None;
+            }
+            activity.settling += 1;
+        }
+        if exit_after {
+            self.close_requested.store(true, Ordering::SeqCst);
+        }
+        Some(PlayClaim { ctx: Arc::clone(self), exit_after })
+    }
+
+    /// The window is being opened: stay. `hide_tray` runs in the same step, so a play
+    /// claim deciding about the tray at the same moment sees either before or after.
+    pub fn reopen(&self, hide_tray: impl FnOnce()) {
+        let _presence = self.presence.lock().unwrap();
+        self.cancel_close();
+        hide_tray();
+    }
+
+    /// Run `f` (the window being closed) with the window's presence held still.
+    pub fn with_presence<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _presence = self.presence.lock().unwrap();
+        f()
+    }
+
+    /// Fireplace is about to exit: no more plays are taken on. False if it is not, since
+    /// work came in meanwhile.
+    pub(crate) fn begin_exit(&self) -> bool {
+        let activity = self.activity.lock().unwrap();
+        if self.pending_in(&activity).is_some() {
+            return false;
+        }
+        self.exiting.store(true, Ordering::SeqCst);
+        true
+    }
+}
+
+/// How a start from a shortcut went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutStart {
+    Started,
+    /// Not started: a newer save is on another PC, and the user chooses in the window.
+    HeldForNewerSave,
+    Failed,
+}
+
+/// A game taken on to play from a shortcut (see [`AppCtx::claim_play`]).
+pub struct PlayClaim {
+    ctx: Arc<AppCtx>,
+    exit_after: bool,
+}
+
+impl PlayClaim {
+    /// Start the game. Started and still set to exit afterwards: `show_tray` (the icon
+    /// that keeps Fireplace reachable meanwhile). Not started: `open_window`, to say why.
+    pub fn play(self, id: &str, show_tray: impl FnOnce(), open_window: impl FnOnce()) -> ShortcutStart {
+        let outcome = self.ctx.play_from_shortcut(id);
+        if outcome == ShortcutStart::Started {
+            let _presence = self.ctx.presence.lock().unwrap();
+            if self.exit_after && self.ctx.closing() {
+                show_tray();
+            }
+        } else {
+            // Opening the window cancels the exit before this claim lets go below.
+            open_window();
+        }
+        outcome
+    }
+}
+
+impl Drop for PlayClaim {
+    fn drop(&mut self) {
+        self.ctx.activity.lock().unwrap().settling -= 1;
+        self.ctx.activity_changed.notify_all();
+        self.ctx.exit_if_closing();
     }
 }
 
 pub(crate) const SHORTCUT_FAILED: &str = "shortcutFailed";
+/// A shortcut's game was not started because a newer save is on another PC.
+pub(crate) const NEWER_SAVE_HELD: &str = "newerSaveHeld";
+/// Tells the window which game's shortcut start is waiting for the user (the game id).
+pub const PLAY_HELD_EVENT: &str = "play-held";
 
 #[cfg(test)]
 mod tests {
@@ -407,7 +509,7 @@ mod tests {
         assert!(shortcuts::same_file(&back.target, &fireplace), "{back:?}");
         assert_eq!(shortcuts::play_request(back.args.split(' ').map(String::from)), Some(rig.id.clone()));
 
-        assert!(rig.ctx.play_from_shortcut(&rig.id));
+        assert_eq!(rig.ctx.play_from_shortcut(&rig.id), ShortcutStart::Started);
         wait_until("the session to end", || !rig.running() && rig.backups().len() == 1);
 
         // No executable any more: the Steam icon, as an .ico Fireplace keeps.
@@ -418,11 +520,90 @@ mod tests {
         assert!(ico.starts_with(rig.ctx.data_dir()) && fs::read(&ico).unwrap().starts_with(&[0, 0, 1, 0]));
 
         rig.ctx.remove_game(&rig.id).unwrap();
-        assert!(!rig.ctx.play_from_shortcut(&rig.id));
+        assert_eq!(rig.ctx.play_from_shortcut(&rig.id), ShortcutStart::Failed);
         let notices = rig.ctx.snapshot().notices;
         assert_eq!(notices.len(), 1);
         assert_eq!((notices[0].kind, notices[0].game_id.as_deref()), (SHORTCUT_FAILED, None));
         assert!(notices[0].message.contains("no longer in your library"), "{}", notices[0].message);
+        assert!(!rig.ctx.data_dir().join("shortcut-icons").join(format!("{}.ico", rig.id)).exists(), "its shortcut icon goes with it");
+    }
+
+    /// What a start from a shortcut did about the tray and the window.
+    #[derive(Default)]
+    struct Shell {
+        tray: AtomicBool,
+        window: AtomicBool,
+    }
+
+    impl Shell {
+        fn play(self: &Arc<Self>, claim: PlayClaim, ctx: &Arc<AppCtx>, id: &str) -> ShortcutStart {
+            let (tray, window, ctx) = (self.clone(), self.clone(), ctx.clone());
+            claim.play(id, move || tray.tray.store(true, Ordering::SeqCst), move || {
+                window.window.store(true, Ordering::SeqCst);
+                ctx.reopen(|| {});
+            })
+        }
+    }
+
+    fn exits(rig: &GameRig) -> usize {
+        rig.ctx.would_exit.load(Ordering::SeqCst)
+    }
+
+    fn wait_for_session(rig: &GameRig) {
+        wait_until("the session and its backup", || !rig.running() && rig.ctx.pending_work().is_none() && rig.ctx.game(&rig.id).unwrap().last_backup.is_some());
+    }
+
+    #[test]
+    fn started_only_for_a_shortcut_fireplace_exits_after_the_session() {
+        let rig = game_rig("Ember Tide", "/c exit", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        let claim = rig.ctx.claim_play(true).unwrap();
+        assert!(rig.ctx.closing(), "set to exit before anything can open the window");
+        // Work that ends meanwhile (an upload, say) does not end Fireplace under the claim.
+        rig.ctx.exit_if_closing();
+        assert_eq!(exits(&rig), 0);
+        let shell = Arc::new(Shell::default());
+        assert_eq!(shell.play(claim, &rig.ctx, &rig.id), ShortcutStart::Started);
+        assert!(shell.tray.load(Ordering::SeqCst) && !shell.window.load(Ordering::SeqCst));
+        wait_for_session(&rig);
+        wait_until("the exit", || exits(&rig) >= 1);
+        // On its way out: a game handed over now is refused, so the start that asked runs it.
+        assert!(rig.ctx.claim_play(false).is_none());
+    }
+
+    #[test]
+    fn opening_the_window_before_or_during_the_session_cancels_the_exit_for_good() {
+        let rig = game_rig("Ember Tide", "/c ping -n 2 127.0.0.1 >nul", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        // Opened (a second start, the tray) before the game was even started.
+        let claim = rig.ctx.claim_play(true).unwrap();
+        rig.ctx.reopen(|| {});
+        let shell = Arc::new(Shell::default());
+        assert_eq!(shell.play(claim, &rig.ctx, &rig.id), ShortcutStart::Started);
+        assert!(!shell.tray.load(Ordering::SeqCst), "no tray icon over an open window");
+        assert!(!rig.ctx.closing());
+        wait_for_session(&rig);
+        assert_eq!(exits(&rig), 0, "the window is open: stay");
+
+        // Opened while the game runs.
+        let claim = rig.ctx.claim_play(true).unwrap();
+        let shell = Arc::new(Shell::default());
+        assert_eq!(shell.play(claim, &rig.ctx, &rig.id), ShortcutStart::Started);
+        assert!(shell.tray.load(Ordering::SeqCst));
+        rig.ctx.reopen(|| {});
+        wait_until("the session", || !rig.running() && rig.ctx.pending_work().is_none());
+        assert_eq!(exits(&rig), 0);
+        assert!(rig.ctx.claim_play(false).is_some(), "still taking games from shortcuts");
+    }
+
+    #[test]
+    fn a_shortcut_start_that_fails_opens_the_window_and_does_not_exit() {
+        let rig = game_rig("Ember Tide", "/c exit", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        let claim = rig.ctx.claim_play(true).unwrap();
+        let shell = Arc::new(Shell::default());
+        assert_eq!(shell.play(claim, &rig.ctx, "no-such-game"), ShortcutStart::Failed);
+        assert!(shell.window.load(Ordering::SeqCst) && !shell.tray.load(Ordering::SeqCst));
+        assert!(!rig.ctx.closing());
+        assert_eq!(exits(&rig), 0, "the window says why: stay");
+        assert!(rig.ctx.pending_work().is_none(), "the claim was let go");
     }
 }
 

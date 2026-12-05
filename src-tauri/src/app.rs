@@ -191,9 +191,15 @@ pub struct AppCtx {
     /// Pop-ups waiting for the window shown over the game (`app_achievements.rs`).
     popups: Mutex<std::collections::VecDeque<achievements::Popup>>,
     popup_seq: std::sync::atomic::AtomicU64,
+    /// The newest pop-up handed to the window so far (changed only with `popups` held).
+    popups_handed: AtomicU64,
     notices: Mutex<Vec<Notice>>,
     /// Set when the window was closed while work was pending: exit once it is done.
     close_requested: AtomicBool,
+    /// Held while the close flag and the tray icon change together (see `app_launch.rs`).
+    presence: Mutex<()>,
+    /// Set once Fireplace has decided to exit: no more plays are taken on from shortcuts.
+    exiting: AtomicBool,
     http: Arc<dyn HttpClient>,
     steam: SteamClient,
     /// Held by the artwork worker while it looks one game up.
@@ -422,12 +428,15 @@ impl AppCtx {
             achievement_pending: AtomicUsize::new(0),
             popups: Mutex::new(std::collections::VecDeque::new()),
             popup_seq: std::sync::atomic::AtomicU64::new(0),
+            popups_handed: AtomicU64::new(0),
             data_dir,
             known,
             activity: Mutex::new(Activity::default()),
             activity_changed: Condvar::new(),
             notices: Mutex::new(Vec::new()),
             close_requested: AtomicBool::new(false),
+            presence: Mutex::new(()),
+            exiting: AtomicBool::new(false),
             steam: SteamClient::new(http.clone()),
             artwork_jobs: Mutex::new(()),
             artwork_files: Mutex::new(()),
@@ -615,7 +624,7 @@ impl AppCtx {
         for game in &mut games {
             game.pending_uploads = stats.get(&game.backup_key).map_or(0, |(count, _)| *count as u32);
         }
-        let library_check = Some(self.watch.view(&games)).filter(|c| !c.is_empty());
+        let library_check = Some(self.watch.view(&games, &settings.watched_folders)).filter(|c| !c.is_empty());
         let queue_warning = (!destination_ready && queue_bytes > self.queue_warning_bytes.load(Ordering::SeqCst)).then(|| {
             format!(
                 "{} of backups are waiting on this PC because {}. They are kept (up to {} per game), but nothing is protected off this PC until they can be sent.",
@@ -994,6 +1003,7 @@ impl AppCtx {
             let _ = fs::remove_file(self.data_dir.join("covers").join(&game.cover_file));
         }
         let _ = fs::remove_file(self.icon_path(id));
+        let _ = fs::remove_file(self.data_dir.join("shortcut-icons").join(format!("{id}.ico")));
         {
             let _one_writer = self.artwork_files.lock().unwrap();
             self.remove_art_files(id);
@@ -1153,6 +1163,8 @@ impl AppCtx {
             last_seen: iso(started_at),
         });
         let _ = self.library.lock().unwrap().set_last_played(id, started_at);
+        // Started after all: a shortcut start held back for a newer save is settled.
+        self.notices.lock().unwrap().retain(|n| !(n.kind == launching::NEWER_SAVE_HELD && n.game_id.as_deref() == Some(id)));
         self.follow(id, process, started_at);
         Ok(())
     }
@@ -1490,11 +1502,16 @@ impl AppCtx {
         // would then see no flag, and the app would sit hidden for ever with nothing
         // left to make it exit.
         self.close_requested.store(true, Ordering::SeqCst);
-        if self.pending_work().is_none() {
+        if self.begin_exit() {
             self.close_requested.store(false, Ordering::SeqCst);
             return true;
         }
         false
+    }
+
+    /// Quit with work pending, knowingly (the tray's "Quit anyway").
+    pub fn quit_anyway(&self) {
+        self.exiting.store(true, Ordering::SeqCst);
     }
 
     /// The window was opened again: stay.
@@ -1503,12 +1520,15 @@ impl AppCtx {
     }
 
     /// True when a close was asked for and the last pending work has just finished.
+    #[cfg(test)]
     pub fn ready_to_exit(&self) -> bool {
         self.close_requested.load(Ordering::SeqCst) && self.pending_work().is_none()
     }
 
     fn exit_if_closing(&self) {
-        if self.ready_to_exit() {
+        // Decided under the activity lock, so a play handed over from a shortcut is
+        // either taken on before this (and keeps Fireplace running) or refused after.
+        if self.close_requested.load(Ordering::SeqCst) && self.begin_exit() {
             #[cfg(test)]
             self.would_exit.fetch_add(1, Ordering::SeqCst);
             // An update the user asked for "when I'm done" is installed on the way out

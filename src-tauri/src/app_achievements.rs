@@ -334,26 +334,48 @@ impl AppCtx {
 
     fn wake_popups(&self) {
         if let Some(app) = self.app.get() {
-            crate::overlay::wake(app, self.settings().achievement_popup_corner);
+            // The window may be showing one now: it stays where it is.
+            crate::overlay::wake(app, self.settings().achievement_popup_corner, false);
         }
     }
 
+    /// Each says the corner the window really is in, which is where it rises from (the
+    /// setting may have changed since it was queued; the window moves only between pop-ups).
     pub fn take_popups(&self) -> Vec<Popup> {
-        self.popups.lock().unwrap().drain(..).collect()
+        let mut queue = self.popups.lock().unwrap();
+        let mut taken: Vec<Popup> = queue.drain(..).collect();
+        if let Some(corner) = crate::overlay::window_corner() {
+            for popup in &mut taken {
+                popup.corner = corner;
+            }
+        }
+        if let Some(newest) = taken.iter().map(|p| p.id).max() {
+            self.popups_handed.fetch_max(newest, Ordering::SeqCst);
+        }
+        taken
     }
 
-    /// The pop-up window has shown everything it had. It is closed unless more came in
-    /// meanwhile, in which case it is told to take them.
-    pub fn popups_done(&self) {
-        let Some(app) = self.app.get() else { return };
+    /// The pop-up window has shown everything it had, up to pop-up `last_shown`. It is
+    /// closed only if nothing is waiting and nothing newer was handed to it meanwhile (a
+    /// "done" that crossed a take on the way would otherwise close it over a new pop-up).
+    pub fn popups_done(&self, last_shown: u64) {
         let queue = self.popups.lock().unwrap();
-        if queue.is_empty() {
-            // Closed while the queue is held: a pop-up queued from now on finds the
-            // window closing and opens a new one.
-            crate::overlay::close(app);
-        } else {
-            drop(queue);
-            crate::overlay::wake(app, self.settings().achievement_popup_corner);
+        match popups_after(queue.is_empty(), self.popups_handed.load(Ordering::SeqCst), last_shown) {
+            AfterPopups::Close => {
+                // Closed while the queue is held: a pop-up queued from now on finds the
+                // window closing and opens a new one.
+                if let Some(app) = self.app.get() {
+                    crate::overlay::close(app);
+                }
+            }
+            AfterPopups::Keep => {}
+            AfterPopups::Wake => {
+                drop(queue);
+                if let Some(app) = self.app.get() {
+                    // Nothing on screen: the window may move to the chosen corner now.
+                    crate::overlay::wake(app, self.settings().achievement_popup_corner, true);
+                }
+            }
         }
     }
 
@@ -421,6 +443,23 @@ impl AppCtx {
                 }
             }
         });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterPopups {
+    Close,
+    /// It already has newer ones to show, and says "done" again after them.
+    Keep,
+    /// More are waiting: tell it to take them.
+    Wake,
+}
+
+pub(crate) fn popups_after(queue_empty: bool, handed: u64, last_shown: u64) -> AfterPopups {
+    match (queue_empty, handed > last_shown) {
+        (false, _) => AfterPopups::Wake,
+        (true, true) => AfterPopups::Keep,
+        (true, false) => AfterPopups::Close,
     }
 }
 

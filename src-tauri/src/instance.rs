@@ -14,22 +14,41 @@
 //! mistaken for, the real app.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use windows::core::PCWSTR;
-use windows::core::HRESULT;
+use windows::core::{HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0,
+    GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
+    HLOCAL, WAIT_OBJECT_0,
 };
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+    CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcessToken, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+use crate::logging;
+
+/// The longest one side of a hand-over waits for the other to write or read.
+const PIPE_IO_LIMIT: Duration = Duration::from_secs(3);
+/// A start whose game was refused (the running copy is exiting) waits this long for that
+/// copy to go, then runs as the first instance itself.
+const TAKE_OVER_WAIT: Duration = Duration::from_secs(5);
+
+/// What the running copy does with a game handed to it: `None` refuses it (it is
+/// exiting), otherwise the work to run once the start that asked has been answered.
+pub type OnPlay = dyn Fn(String) -> Option<Box<dyn FnOnce() + Send>> + Send + Sync;
 
 /// Held by the one running instance for as long as it lives.
 pub struct Instance {
@@ -119,25 +138,103 @@ fn signal_only(key: &str) -> bool {
     unsafe { SetEvent(HANDLE(event.as_raw_handle())) }.is_ok()
 }
 
-fn pipe_name(key: &str) -> Vec<u16> {
-    wide(&format!(r"\\.\pipe\Fireplace.Play.{key}"))
+/// This Windows user's SID ("S-1-5-21-..."), when Windows says.
+fn user_sid() -> Option<String> {
+    // SAFETY: the token handle is owned and closed on drop; the buffer is u64-aligned,
+    // sized as Windows asked (capped) and outlives the TOKEN_USER read from it; the SID
+    // text Windows allocates is copied and then freed with LocalFree, as documented.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let token = OwnedHandle::from_raw_handle(token.0);
+        let mut len = 0u32;
+        let _ = GetTokenInformation(HANDLE(token.as_raw_handle()), TokenUser, None, 0, &mut len);
+        if len == 0 || len > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        GetTokenInformation(HANDLE(token.as_raw_handle()), TokenUser, Some(buf.as_mut_ptr().cast()), len, &mut len).ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;
+        let out = text.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        out
+    }
 }
 
-/// Hand a game to play to the running instance. False if it cannot be reached.
+/// The pipe's name. Like the `Local\` mutex it is per Windows session, and per user:
+/// another user signed in on this PC (or this user in another session) has their own.
+fn pipe_name(key: &str) -> Vec<u16> {
+    static SCOPE: OnceLock<String> = OnceLock::new();
+    let scope = SCOPE.get_or_init(|| {
+        let mut session = 0u32;
+        // SAFETY: a plain query about this process.
+        let session = if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.is_ok() { session.to_string() } else { "unknown".into() };
+        format!("{}.{session}", user_sid().unwrap_or_else(|| "unknown".into()))
+    });
+    wide(&format!(r"\\.\pipe\Fireplace.Play.{scope}.{key}"))
+}
+
+/// Run one overlapped operation on `handle` (`start` begins it with the OVERLAPPED it is
+/// given) and wait for it at most `limit` (`None`: for ever). The bytes it moved, or
+/// `None` if it failed or ran out of time; a late one is cancelled and waited for, so
+/// whatever buffer `start` handed to Windows is free again when this returns.
+fn overlapped(handle: HANDLE, limit: Option<Duration>, start: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>) -> Option<u32> {
+    // SAFETY: a manual-reset event without a name, owned and closed on drop.
+    let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+    // SAFETY: the call succeeded, so the handle is valid and ours to close.
+    let event = unsafe { OwnedHandle::from_raw_handle(event.0) };
+    let mut ov = OVERLAPPED { hEvent: HANDLE(event.as_raw_handle()), ..Default::default() };
+    match start(&mut ov) {
+        Ok(()) => {}
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
+            let millis = limit.map_or(INFINITE, |t| t.as_millis().min(u128::from(u32::MAX - 1)) as u32);
+            // SAFETY: `ov` and the event live until the operation is over, which the
+            // cancel-then-wait below guarantees before returning.
+            unsafe {
+                if WaitForSingleObject(ov.hEvent, millis) != WAIT_OBJECT_0 {
+                    let _ = CancelIoEx(handle, Some(&ov));
+                    let mut moved = 0u32;
+                    let _ = GetOverlappedResult(handle, &ov, &mut moved, true);
+                    return None;
+                }
+            }
+        }
+        Err(_) => return None,
+    }
+    let mut moved = 0u32;
+    // SAFETY: the operation is over; `ov` is still alive.
+    unsafe { GetOverlappedResult(handle, &ov, &mut moved, false) }.ok()?;
+    Some(moved)
+}
+
+/// Hand a game to play to the running instance. False if it cannot be reached, or
+/// refuses (it is on its way out).
 fn send_play(key: &str, id: &str) -> bool {
     let name = pipe_name(key);
     let message = format!("play {id}");
     // The running instance may still be starting and not listening yet: wait a moment.
     for _ in 0..20 {
         // SAFETY: valid, NUL-terminated name; the handle is closed when dropped.
-        match unsafe { CreateFileW(PCWSTR(name.as_ptr()), FILE_GENERIC_WRITE.0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) } {
+        let opened = unsafe {
+            CreateFileW(PCWSTR(name.as_ptr()), (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
+        };
+        match opened {
             Ok(handle) => {
                 // SAFETY: the call succeeded, so the handle is valid and ours to close.
                 let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
-                let mut written = 0u32;
-                // SAFETY: valid pipe handle; the buffer outlives the call.
-                let sent = unsafe { WriteFile(HANDLE(handle.as_raw_handle()), Some(message.as_bytes()), Some(&mut written), None) };
-                return sent.is_ok() && written as usize == message.len();
+                let raw = HANDLE(handle.as_raw_handle());
+                // SAFETY: valid pipe handle; `message` outlives the operation, which
+                // `overlapped` sees finished (or cancelled) before returning.
+                let sent = overlapped(raw, Some(PIPE_IO_LIMIT), |ov| unsafe { WriteFile(raw, Some(message.as_bytes()), None, Some(ov)) });
+                if sent != Some(message.len() as u32) {
+                    return false;
+                }
+                let mut reply = [0u8; 16];
+                // SAFETY: as above, for `reply`.
+                let got = overlapped(raw, Some(PIPE_IO_LIMIT), |ov| unsafe { ReadFile(raw, Some(&mut reply), None, Some(ov)) });
+                return got.is_some_and(|n| &reply[..n as usize] == b"ok");
             }
             Err(e) if e.code() == HRESULT::from_win32(ERROR_PIPE_BUSY.0) => {
                 // SAFETY: valid, NUL-terminated name.
@@ -150,46 +247,125 @@ fn send_play(key: &str, id: &str) -> bool {
     false
 }
 
-/// Take play requests from later starts, one at a time, for as long as the process lives.
-/// The pipe refuses other machines, and is only made if no other process holds its name.
-fn serve_plays(key: &str, on_play: impl Fn(String)) {
-    let name = pipe_name(key);
-    loop {
-        // SAFETY: valid, NUL-terminated name; the handle is checked, then owned.
-        let pipe = unsafe {
-            CreateNamedPipeW(
-                PCWSTR(name.as_ptr()),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                0,
-                512,
-                0,
-                None,
-            )
-        };
-        if pipe.is_invalid() {
+/// One instance of the play pipe. Only the first may be made while no other process
+/// holds the name, so nobody can sit on it before Fireplace does.
+fn create_pipe(name: &[u16], first: bool) -> Result<OwnedHandle, String> {
+    let open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { FILE_FLAGS_AND_ATTRIBUTES(0) };
+    // SAFETY: valid, NUL-terminated name; the handle is checked, then owned.
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(name.as_ptr()),
+            open_mode,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            64,
+            512,
+            0,
+            None,
+        )
+    };
+    if pipe.is_invalid() {
+        // SAFETY: read right after the failed call.
+        return Err(format!("{:?}", unsafe { GetLastError() }));
+    }
+    // SAFETY: a valid handle, ours to close.
+    Ok(unsafe { OwnedHandle::from_raw_handle(pipe.0) })
+}
+
+/// Answer one start that connected: read its request (for a short while at most), say
+/// whether the game is taken on, wait for it to hang up, then run the work.
+fn answer(pipe: OwnedHandle, on_play: &OnPlay) {
+    let raw = HANDLE(pipe.as_raw_handle());
+    let mut buf = [0u8; 512];
+    // SAFETY: valid pipe handle; `buf` outlives the operation (see `overlapped`).
+    let read = overlapped(raw, Some(PIPE_IO_LIMIT), |ov| unsafe { ReadFile(raw, Some(&mut buf), None, Some(ov)) });
+    let id = read
+        .and_then(|n| std::str::from_utf8(&buf[..n as usize]).ok())
+        .and_then(|text| text.strip_prefix("play "))
+        .filter(|id| crate::shortcuts::is_game_id(id))
+        .map(str::to_string);
+    let work = id.and_then(on_play);
+    let reply: &[u8] = if work.is_some() { b"ok" } else { b"no" };
+    // SAFETY: as above, for `reply`.
+    let _ = overlapped(raw, Some(PIPE_IO_LIMIT), |ov| unsafe { WriteFile(raw, Some(reply), None, Some(ov)) });
+    // The reply must be read before this end goes: disconnecting throws away whatever
+    // the other side has not read yet. It reads, then closes, which ends this read.
+    let mut rest = [0u8; 16];
+    // SAFETY: as above, for `rest`.
+    let _ = overlapped(raw, Some(PIPE_IO_LIMIT), |ov| unsafe { ReadFile(raw, Some(&mut rest), None, Some(ov)) });
+    // SAFETY: valid pipe handle.
+    let _ = unsafe { DisconnectNamedPipe(raw) };
+    drop(pipe);
+    if let Some(work) = work {
+        work();
+    }
+}
+
+/// Wait for a start to connect to `pipe` (for as long as it takes).
+fn wait_for_client(pipe: HANDLE) -> bool {
+    let mut already = false;
+    // SAFETY: valid pipe handle; the OVERLAPPED is owned by `overlapped`, which waits.
+    let connected = overlapped(pipe, None, |ov| {
+        let started = unsafe { ConnectNamedPipe(pipe, Some(ov)) };
+        // A start that connected between the pipe being made and this call. Nothing was
+        // queued, so there is nothing to wait for either.
+        already = started.as_ref().is_err_and(|e| e.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0));
+        started
+    });
+    already || connected.is_some()
+}
+
+/// Take play requests from later starts for as long as the process lives. A new pipe
+/// instance is listening before each request is answered (on a thread of its own), so a
+/// start that connects and says nothing, or a game that takes a while to start, never
+/// keeps the next one waiting. The pipe refuses other machines.
+fn serve_plays(name: Vec<u16>, on_play: Arc<OnPlay>) {
+    let mut next = match create_pipe(&name, true) {
+        Ok(pipe) => pipe,
+        Err(why) => {
+            logging::warn(format!("Games started from shortcuts cannot be handed to this Fireplace: its pipe could not be made ({why})."));
             return;
         }
-        // SAFETY: a valid handle, ours to close.
-        let pipe = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
-        let raw = HANDLE(pipe.as_raw_handle());
-        // SAFETY: valid pipe handle, waited on synchronously.
-        let connected = match unsafe { ConnectNamedPipe(raw, None) } {
-            Ok(()) => true,
-            Err(e) => e.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0),
-        };
-        let mut buf = [0u8; 512];
-        let mut read = 0u32;
-        // SAFETY: valid pipe handle; the buffer and its length are passed together.
-        let got = connected && unsafe { ReadFile(raw, Some(&mut buf), Some(&mut read), None) }.is_ok();
-        // SAFETY: valid pipe handle.
-        let _ = unsafe { DisconnectNamedPipe(raw) };
-        drop(pipe);
-        let text = if got { String::from_utf8_lossy(&buf[..read as usize]).into_owned() } else { String::new() };
-        if let Some(id) = text.strip_prefix("play ").filter(|id| crate::shortcuts::is_game_id(id)) {
-            on_play(id.to_string());
+    };
+    let mut warned = false;
+    loop {
+        let raw = HANDLE(next.as_raw_handle());
+        if !wait_for_client(raw) {
+            // SAFETY: valid pipe handle; ready it for the next start.
+            let _ = unsafe { DisconnectNamedPipe(raw) };
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
         }
+        let replacement = loop {
+            match create_pipe(&name, false) {
+                Ok(pipe) => break pipe,
+                Err(why) => {
+                    if !warned {
+                        logging::warn(format!("Another instance of Fireplace's play pipe could not be made ({why}); trying again."));
+                        warned = true;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        };
+        let connection = std::mem::replace(&mut next, replacement);
+        let on_play = Arc::clone(&on_play);
+        std::thread::spawn(move || answer(connection, &*on_play));
+    }
+}
+
+fn create_mutex(name: &[u16]) -> (Option<OwnedHandle>, Mutex) {
+    // SAFETY: valid, NUL-terminated name. The error code is read immediately after.
+    let (created, already) = unsafe {
+        let created = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
+        let already = GetLastError() == ERROR_ALREADY_EXISTS;
+        (created, already)
+    };
+    match created {
+        // SAFETY: on success the handle is valid and ours to close.
+        Ok(handle) => (Some(unsafe { OwnedHandle::from_raw_handle(handle.0) }), if already { Mutex::Existing } else { Mutex::Created }),
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) => (None, Mutex::Denied),
+        Err(_) => (None, Mutex::Unavailable),
     }
 }
 
@@ -197,20 +373,23 @@ fn serve_plays(key: &str, on_play: impl Fn(String)) {
 /// tell it to show itself. Must be called before any other start-up work.
 pub fn acquire(key: &str, play: Option<&str>) -> Acquired {
     let name = wide(&format!("Local\\Fireplace.Instance.{key}"));
-    // SAFETY: valid, NUL-terminated name. The error code is read immediately after.
-    let (created, already) = unsafe {
-        let created = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
-        let already = GetLastError() == ERROR_ALREADY_EXISTS;
-        (created, already)
-    };
-    let (mutex, state) = match created {
-        // SAFETY: on success the handle is valid and ours to close.
-        Ok(handle) => (Some(unsafe { OwnedHandle::from_raw_handle(handle.0) }), if already { Mutex::Existing } else { Mutex::Created }),
-        Err(e) if e.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) => (None, Mutex::Denied),
-        Err(_) => (None, Mutex::Unavailable),
-    };
+    let (mut mutex, mut state) = create_mutex(&name);
+    let mut handed = false;
+    if let (Mutex::Existing, Some(id)) = (state, play) {
+        handed = send_play(key, id);
+        if !handed {
+            // Refused (that copy is on its way out) or not answering: once it has gone,
+            // this start runs the game itself.
+            let deadline = Instant::now() + TAKE_OVER_WAIT;
+            while state == Mutex::Existing && Instant::now() < deadline {
+                drop(mutex.take());
+                std::thread::sleep(Duration::from_millis(100));
+                (mutex, state) = create_mutex(&name);
+            }
+        }
+    }
     let (show, signalled) = match state {
-        Mutex::Existing if play.is_some_and(|id| send_play(key, id)) => (None, true),
+        Mutex::Existing if handed => (None, true),
         Mutex::Existing => {
             let show = open_show_event(key);
             // SAFETY: valid event handle.
@@ -240,14 +419,19 @@ impl Instance {
     /// Call `on_show` every time another start of the app asks for the window, and
     /// `on_play` with the game id each time one hands over a game, for as long as this
     /// instance lives.
-    pub fn listen(self, on_show: impl Fn() + Send + 'static, on_play: impl Fn(String) + Send + 'static) {
-        let key = self.key.clone();
-        std::thread::spawn(move || serve_plays(&key, on_play));
+    pub fn listen(self, on_show: impl Fn() + Send + 'static, on_play: impl Fn(String) -> Option<Box<dyn FnOnce() + Send>> + Send + Sync + 'static) {
+        self.serve_plays(on_play);
         std::thread::spawn(move || {
             while self.wait_for_show(None) {
                 on_show();
             }
         });
+    }
+
+    fn serve_plays(&self, on_play: impl Fn(String) -> Option<Box<dyn FnOnce() + Send>> + Send + Sync + 'static) {
+        let name = pipe_name(&self.key);
+        let on_play: Arc<OnPlay> = Arc::new(on_play);
+        std::thread::spawn(move || serve_plays(name, on_play));
     }
 }
 
@@ -328,7 +512,7 @@ mod tests {
             move || {
                 let _ = shown.send(());
             },
-            |_| {},
+            |_| None,
         );
         assert!(matches!(acquire(&key, None), Acquired::AlreadyRunning));
         seen.recv_timeout(Duration::from_secs(5)).expect("the window was asked for");
@@ -348,13 +532,14 @@ mod tests {
             },
             move |id| {
                 let _ = played.send(id);
+                Some(Box::new(|| {}) as Box<dyn FnOnce() + Send>)
             },
         );
         assert!(matches!(acquire(&key, Some("abc-123")), Acquired::AlreadyRunning));
         assert_eq!(played_seen.recv_timeout(Duration::from_secs(5)).unwrap(), "abc-123");
         assert!(shown_seen.recv_timeout(Duration::from_millis(200)).is_err(), "no window for a game started from a shortcut");
-        // A malformed id is dropped by the receiving side too.
-        assert!(send_play(&key, "../x"));
+        // A malformed id is refused by the receiving side too.
+        assert!(!send_play(&key, "../x"));
         assert!(send_play(&key, "def"));
         assert_eq!(played_seen.recv_timeout(Duration::from_secs(5)).unwrap(), "def");
         // A plain second start still brings the window up.
@@ -362,5 +547,67 @@ mod tests {
         shown_seen.recv_timeout(Duration::from_secs(5)).expect("the window was asked for");
         // Nobody listening: a request cannot be handed over.
         assert!(!send_play(&unique("nobody"), "abc"));
+    }
+
+    #[test]
+    fn the_pipe_belongs_to_this_user_and_session() {
+        let name = String::from_utf16_lossy(&pipe_name("k"));
+        let mut session = 0u32;
+        // SAFETY: a plain query about this process.
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.unwrap();
+        let sid = user_sid().expect("this user's SID");
+        assert!(sid.starts_with("S-1-"), "{sid}");
+        assert_eq!(name.trim_end_matches(char::from(0)), format!(r"\\.\pipe\Fireplace.Play.{sid}.{session}.k"));
+    }
+
+    #[test]
+    fn a_start_that_says_nothing_does_not_hold_up_the_next_and_work_runs_after_the_answer() {
+        let key = unique("stall");
+        let Acquired::First(first) = acquire(&key, None) else { panic!() };
+        let (played, played_seen) = std::sync::mpsc::channel();
+        first.serve_plays(move |id| {
+            let played = played.clone();
+            Some(Box::new(move || {
+                let _ = played.send(id);
+            }) as Box<dyn FnOnce() + Send>)
+        });
+        // Wait for the pipe, then connect and never write.
+        let name = pipe_name(&key);
+        let silent = (0..50)
+            .find_map(|_| {
+                // SAFETY: valid, NUL-terminated name.
+                let opened = unsafe { CreateFileW(PCWSTR(name.as_ptr()), (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) };
+                // SAFETY: on success the handle is ours.
+                let opened = opened.ok().map(|h| unsafe { OwnedHandle::from_raw_handle(h.0) });
+                if opened.is_none() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                opened
+            })
+            .expect("the pipe is there");
+        let started = Instant::now();
+        assert!(send_play(&key, "next-one"), "answered while the silent start still holds its connection");
+        assert!(started.elapsed() < PIPE_IO_LIMIT, "{:?}", started.elapsed());
+        assert_eq!(played_seen.recv_timeout(Duration::from_secs(5)).unwrap(), "next-one");
+        drop(silent);
+        assert!(send_play(&key, "and-again"));
+        assert_eq!(played_seen.recv_timeout(Duration::from_secs(5)).unwrap(), "and-again");
+    }
+
+    #[test]
+    fn a_game_refused_by_a_copy_on_its_way_out_is_run_by_the_start_that_asked() {
+        let key = unique("exiting");
+        let Acquired::First(first) = acquire(&key, None) else { panic!() };
+        // Exiting: every play is refused.
+        first.serve_plays(|_| None);
+        assert!(!send_play(&key, "abc"));
+        let asking = std::thread::spawn({
+            let key = key.clone();
+            move || matches!(acquire(&key, Some("abc")), Acquired::First(_))
+        });
+        std::thread::sleep(Duration::from_millis(800));
+        // The exiting copy goes.
+        drop(first);
+        assert!(asking.join().unwrap(), "the start that asked takes over");
     }
 }

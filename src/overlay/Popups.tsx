@@ -86,8 +86,16 @@ export function Popups() {
   useEffect(() => {
     if (DEMO_ALL) return
     let alive = true
-    const timers: number[] = []
-    const later = (fn: () => void, ms: number) => timers.push(window.setTimeout(fn, ms))
+    // The last pop-up shown: Rust closes the window only if nothing newer was handed to it since.
+    let lastShown = 0
+    const timers = new Set<number>()
+    const later = (fn: () => void, ms: number) => {
+      const timer = window.setTimeout(() => {
+        timers.delete(timer)
+        fn()
+      }, ms)
+      timers.add(timer)
+    }
 
     const next = () => {
       if (!alive) return
@@ -96,10 +104,11 @@ export function Popups() {
         busy.current = false
         setCurrent(null)
         if (DEMO) later(() => take(demoPopups()), 800)
-        else void api.popupsDone().catch(() => {})
+        else void api.popupsDone(lastShown).catch(() => {})
         return
       }
       busy.current = true
+      lastShown = Math.max(lastShown, popup.id)
       setLeaving(false)
       setCurrent(popup)
       if (popup.sound && !DEMO) void api.playChime(popup.sound).catch(() => {})

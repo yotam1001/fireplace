@@ -120,6 +120,8 @@ pub fn folder(place: Place) -> Result<PathBuf, String> {
         Place::Desktop => &FOLDERID_Desktop,
         Place::StartMenu => &FOLDERID_Programs,
     };
+    // The shell may need COM on the calling thread (a redirected or roaming folder).
+    let _com = Com::init();
     // SAFETY: a valid folder id; the returned string is copied, then freed as documented.
     unsafe {
         let p: PWSTR = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| e.message())?;
@@ -133,11 +135,14 @@ pub fn folder(place: Place) -> Result<PathBuf, String> {
 pub fn file_stem(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cleaned = cleaned.trim_end_matches(['.', ' ']).chars().take(80).collect::<String>();
+    // Cut first, then trimmed: a cut may end on a space or a dot, which Windows drops.
+    let cleaned = cleaned.chars().take(80).collect::<String>().trim_end_matches(['.', ' ']).to_string();
     const RESERVED: [&str; 22] = [
         "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
     ];
-    if cleaned.is_empty() || RESERVED.contains(&cleaned.to_ascii_lowercase().as_str()) {
+    // A device name stays one with anything after a dot ("NUL.txt", "CON.1").
+    let base = cleaned.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    if cleaned.is_empty() || RESERVED.contains(&base.as_str()) {
         "Game".into()
     } else {
         cleaned
@@ -204,6 +209,15 @@ mod tests {
         assert_eq!(file_stem("Dots... "), "Dots");
         assert_eq!(file_stem("CON"), "Game");
         assert_eq!(file_stem("  "), "Game");
+        for device in ["CON.1", "nul.txt", "Com1.Remastered", "LPT9 .x"] {
+            assert_eq!(file_stem(device), "Game", "{device}");
+        }
+        assert_eq!(file_stem("Console"), "Console");
+        // Cut to length, then the trailing space or dot the cut left is dropped.
+        let long = format!("{} {}", "a".repeat(79), "b".repeat(10));
+        assert_eq!(file_stem(&long), "a".repeat(79));
+        let dotted = format!("{}.{}", "c".repeat(79), "d".repeat(10));
+        assert_eq!(file_stem(&dotted), "c".repeat(79));
     }
 
     #[test]
