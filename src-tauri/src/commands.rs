@@ -183,10 +183,10 @@ pub async fn take_popups(app: AppHandle) -> Vec<crate::app::achievements::Popup>
     ctx(&app).take_popups()
 }
 
-/// The pop-up window has nothing left on screen.
+/// The pop-up window has nothing left on screen; `last_shown` is the last pop-up it showed.
 #[tauri::command]
-pub async fn popups_done(app: AppHandle) {
-    ctx(&app).popups_done()
+pub async fn popups_done(app: AppHandle, last_shown: u64) {
+    ctx(&app).popups_done(last_shown)
 }
 
 #[tauri::command]

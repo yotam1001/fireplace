@@ -3,7 +3,10 @@
 //! game's executable is checked to still be there. Nothing is polled in between, and a
 //! finding the user dismissed is not brought up again for the same paths.
 
-use std::collections::BTreeSet;
+use std::os::windows::ffi::OsStrExt;
+
+use windows::core::PCWSTR;
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 
 use super::*;
 
@@ -45,7 +48,8 @@ pub(crate) struct LibraryWatch {
     file: PathBuf,
     found: Mutex<Found>,
     checking: AtomicBool,
-    dismissed: Mutex<BTreeSet<String>>,
+    /// Oldest first, each once.
+    dismissed: Mutex<Vec<String>>,
 }
 
 /// More are not remembered: the oldest go first.
@@ -64,38 +68,75 @@ fn missing_key(id: &str, exe: &str) -> String {
     format!("missing:{id}:{}", paths::compare_key(exe))
 }
 
-/// The drive a path is on is there. An unplugged drive's games are not "missing".
-fn drive_present(path: &str) -> bool {
-    paths::is_drive_path(path) && Path::new(&path[..3]).is_dir()
+/// `GetDriveTypeW`'s answer for a network drive.
+const DRIVE_REMOTE: u32 = 4;
+
+/// A lettered drive's root (`C:\`), when `path` is on one.
+fn drive_root(path: &str) -> Option<String> {
+    let path = paths::normalize(path);
+    paths::is_drive_path(&path).then(|| path.get(..3).map(str::to_string)).flatten()
+}
+
+/// On a network drive or share: whether it is there may say only that the network is
+/// not, right now.
+pub(crate) fn on_network(path: &str) -> bool {
+    let Some(root) = drive_root(path) else { return paths::normalize(path).starts_with("\\\\") };
+    let wide: Vec<u16> = Path::new(&root).as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY: a NUL-terminated root path that outlives the call.
+    unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) == DRIVE_REMOTE }
+}
+
+/// The drive a path is on is a local one, and is there. An unplugged drive's games are
+/// not "missing", and neither are a network drive's.
+fn local_drive_present(path: &str) -> bool {
+    drive_root(path).is_some_and(|root| !on_network(&root) && Path::new(&root).is_dir())
+}
+
+/// Known to be gone: an error (no permission to look, say) is not taken for "missing".
+fn known_missing(exe: &str) -> bool {
+    !exe.is_empty() && local_drive_present(exe) && matches!(Path::new(exe).try_exists(), Ok(false))
+}
+
+/// Lowers the "checking" flag however the check ends.
+struct Checking<'a>(&'a AtomicBool);
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl LibraryWatch {
     pub(crate) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("library-check.json");
         let stored: Stored = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        LibraryWatch { file, found: Mutex::new(Found::default()), checking: AtomicBool::new(false), dismissed: Mutex::new(stored.dismissed.into_iter().collect()) }
+        LibraryWatch { file, found: Mutex::new(Found::default()), checking: AtomicBool::new(false), dismissed: Mutex::new(stored.dismissed) }
     }
 
     fn dismiss(&self, keys: Vec<String>) {
         let mut dismissed = self.dismissed.lock().unwrap();
-        dismissed.extend(keys);
-        while dismissed.len() > MAX_DISMISSED {
-            let first = dismissed.iter().next().cloned().unwrap_or_default();
-            dismissed.remove(&first);
+        for key in keys {
+            // Dismissed again: it moves to the newest end, kept for longest.
+            dismissed.retain(|k| *k != key);
+            dismissed.push(key);
         }
-        if let Ok(json) = serde_json::to_vec(&Stored { dismissed: dismissed.iter().cloned().collect() }) {
+        let excess = dismissed.len().saturating_sub(MAX_DISMISSED);
+        dismissed.drain(..excess);
+        if let Ok(json) = serde_json::to_vec(&Stored { dismissed: dismissed.clone() }) {
             let _ = fireplace_core::fsutil::write_atomic(&self.file, &json);
         }
     }
 
     /// The findings as they stand against the library now: a game added since, or one
     /// whose executable was found or which was removed, drops out at once.
-    pub(crate) fn view(&self, games: &[Game]) -> LibraryCheck {
+    /// A folder no longer watched drops out too.
+    pub(crate) fn view(&self, games: &[Game], watched: &[String]) -> LibraryCheck {
         let Found { new_games, missing } = &*self.found.lock().unwrap();
-        let known: HashSet<String> = games.iter().filter(|g| !g.exe_path.is_empty()).map(|g| paths::compare_key(&g.exe_path)).collect();
+        let known = known_exes(games);
         LibraryCheck {
             new_games: new_games
                 .iter()
+                .filter(|n| watched.iter().any(|w| paths::same_path(w, &n.folder)))
                 .map(|n| NewGames { folder: n.folder.clone(), candidates: n.candidates.iter().filter(|c| !known.contains(&paths::compare_key(&c.exe_path))).cloned().collect() })
                 .filter(|n| !n.candidates.is_empty())
                 .collect(),
@@ -105,52 +146,72 @@ impl LibraryWatch {
     }
 }
 
+/// The library's executables (compare keys).
+fn known_exes(games: &[Game]) -> HashSet<String> {
+    games.iter().filter(|g| !g.exe_path.is_empty()).map(|g| paths::compare_key(&g.exe_path)).collect()
+}
+
 impl AppCtx {
+    fn library_check_view(&self) -> LibraryCheck {
+        let games = self.library.lock().unwrap().list();
+        self.watch.view(&games, &self.settings().watched_folders)
+    }
+
     /// Look through the watched folders and the library's executables. Run at start and
     /// on request; one check at a time.
     pub fn check_library(&self) -> LibraryCheck {
         if self.watch.checking.swap(true, Ordering::SeqCst) {
-            return self.watch.view(&self.library.lock().unwrap().list());
+            return self.library_check_view();
         }
+        let checking = Checking(&self.watch.checking);
         self.emit();
-        let dismissed = self.watch.dismissed.lock().unwrap().clone();
         let mut new_games = Vec::new();
         for folder in self.settings().watched_folders {
-            if !drive_present(&folder) || !Path::new(&folder).is_dir() {
+            if !paths::is_drive_path(&folder) || !Path::new(&folder).is_dir() {
                 continue;
             }
             let Ok(found) = self.scan_folder(&folder) else { continue };
-            let candidates: Vec<ScanCandidate> = found.into_iter().filter(|c| !c.already_in_library && !dismissed.contains(&new_key(&c.exe_path))).collect();
+            let candidates: Vec<ScanCandidate> = found.into_iter().filter(|c| !c.already_in_library).collect();
             if !candidates.is_empty() {
                 new_games.push(NewGames { folder, candidates });
             }
         }
-        let missing: Vec<Missing> = self
-            .library
-            .lock()
-            .unwrap()
-            .list()
-            .into_iter()
-            .filter(|g| !g.exe_path.is_empty() && drive_present(&g.exe_path) && !Path::new(&g.exe_path).exists())
-            .filter(|g| !dismissed.contains(&missing_key(&g.id, &g.exe_path)))
-            .map(|g| (g.id, g.exe_path))
-            .collect();
-        *self.watch.found.lock().unwrap() = Found { new_games, missing };
-        self.watch.checking.store(false, Ordering::SeqCst);
+        // Copied out: the disk is looked at with the library free for everything else.
+        let games: Vec<(String, String)> = self.library.lock().unwrap().list().into_iter().map(|g| (g.id, g.exe_path)).collect();
+        let missing: Vec<Missing> = games.into_iter().filter(|(_, exe)| known_missing(exe)).collect();
+        {
+            // Filtered against what is dismissed now, not at the start: something
+            // dismissed while the folders were being scanned stays dismissed.
+            let dismissed: HashSet<String> = self.watch.dismissed.lock().unwrap().iter().cloned().collect();
+            let mut found = self.watch.found.lock().unwrap();
+            for n in &mut new_games {
+                n.candidates.retain(|c| !dismissed.contains(&new_key(&c.exe_path)));
+            }
+            new_games.retain(|n| !n.candidates.is_empty());
+            let missing = missing.into_iter().filter(|(id, exe)| !dismissed.contains(&missing_key(id, exe))).collect();
+            *found = Found { new_games, missing };
+        }
+        drop(checking);
         self.emit();
-        self.watch.view(&self.library.lock().unwrap().list())
+        self.library_check_view()
     }
 
     /// Do not bring these up again: the new games found in `target` (a watched folder),
     /// or the missing executable of game `target`.
     pub fn dismiss_library_finding(&self, kind: &str, target: &str) -> Result<()> {
+        let known = known_exes(&self.library.lock().unwrap().list());
         let keys = {
             let mut found = self.watch.found.lock().unwrap();
             match kind {
+                // Only what the banner still offers: a game already added from it is not
+                // dismissed along with the rest (were it removed later, it would be offered again).
                 "new" => {
                     let (taken, kept): (Vec<NewGames>, Vec<NewGames>) = found.new_games.drain(..).partition(|n| paths::same_path(&n.folder, target));
                     found.new_games = kept;
-                    taken.iter().flat_map(|n| n.candidates.iter().map(|c| new_key(&c.exe_path))).collect::<Vec<_>>()
+                    taken
+                        .iter()
+                        .flat_map(|n| n.candidates.iter().filter(|c| !known.contains(&paths::compare_key(&c.exe_path))).map(|c| new_key(&c.exe_path)))
+                        .collect::<Vec<_>>()
                 }
                 "missing" => {
                     let (taken, kept): (Vec<Missing>, Vec<Missing>) = found.missing.drain(..).partition(|(id, _)| id == target);
@@ -232,5 +293,56 @@ mod tests {
         assert_eq!(rig.ctx.check_library().missing.len(), 1);
         rig.ctx.remove_game(&rig.id).unwrap();
         assert!(rig.ctx.snapshot().library_check.is_none());
+    }
+
+    #[test]
+    fn an_unwatched_folder_drops_out_and_an_added_game_is_not_dismissed_with_the_rest() {
+        let rig = game_rig("Ember Tide", "/c exit", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        let watched = rig.tmp.path().join("library");
+        touch_exe(&watched.join("Moss Harbor"), "MossHarbor.exe");
+        touch_exe(&watched.join("Cinder Road"), "CinderRoad.exe");
+        let watch = |folders: Vec<String>| rig.ctx.update_settings(&SettingsPatch { watched_folders: Some(folders), ..Default::default() }).unwrap();
+        watch(vec![text(&watched)]);
+        let check = rig.ctx.check_library();
+        assert_eq!(check.new_games[0].candidates.len(), 2);
+        assert!(!rig.ctx.snapshot().library_check.unwrap().checking, "the flag is down once the check is over");
+
+        // No longer watched: its findings go at once, without a new check.
+        watch(Vec::new());
+        assert!(rig.ctx.snapshot().library_check.is_none());
+        watch(vec![text(&watched)]);
+        assert_eq!(rig.ctx.snapshot().library_check.unwrap().new_games[0].candidates.len(), 2);
+
+        // One is added from the banner, the rest dismissed. Removed again later, the added
+        // one is offered again: it was never among those dismissed.
+        let moss = check.new_games[0].candidates.iter().find(|c| c.name == "Moss Harbor").unwrap().exe_path.clone();
+        let added = rig.ctx.add_game(&GameInput { name: "Moss Harbor".into(), exe_path: moss, ..Default::default() }).unwrap();
+        rig.ctx.dismiss_library_finding("new", &text(&watched)).unwrap();
+        rig.ctx.remove_game(&added.id).unwrap();
+        let names: Vec<String> = rig.ctx.check_library().new_games.iter().flat_map(|n| n.candidates.iter().map(|c| c.name.clone())).collect();
+        assert_eq!(names, ["Moss Harbor"]);
+    }
+
+    #[test]
+    fn dismissals_are_forgotten_oldest_first_and_odd_paths_are_never_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let watch = LibraryWatch::load(tmp.path());
+        watch.dismiss(vec!["new:z-oldest".into()]);
+        watch.dismiss((0..MAX_DISMISSED).map(|i| format!("new:a{i:05}")).collect());
+        watch.dismiss(vec!["new:a00001".into()]);
+        let kept = watch.dismissed.lock().unwrap().clone();
+        assert_eq!(kept.len(), MAX_DISMISSED);
+        assert!(!kept.contains(&"new:z-oldest".to_string()), "the oldest goes, not the last in sort order");
+        assert_eq!(kept.last().map(String::as_str), Some("new:a00001"), "dismissed again: newest");
+        assert_eq!(LibraryWatch::load(tmp.path()).dismissed.lock().unwrap().clone(), kept);
+
+        assert_eq!(drive_root("  c:/Games/x  ").as_deref(), Some("c:\\"));
+        for odd in ["", "é", r"ü:\x", "C:", r"\\server\share\game.exe", r"relative\game.exe"] {
+            assert!(!known_missing(odd), "{odd:?}");
+        }
+        assert!(on_network(r"\\server\share\game.exe"));
+        assert!(!on_network(&std::env::var("SystemRoot").unwrap()));
+        let gone = tmp.path().join("gone.exe");
+        assert!(known_missing(&text(&gone)));
     }
 }

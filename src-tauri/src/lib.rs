@@ -127,27 +127,29 @@ pub fn run() {
             ctx.startup();
             ctx.spawn_upload_worker();
             tray::build(app.handle(), ctx.clone())?;
+            // Started only to play a game: set to exit after its session, and counted as
+            // work in hand, before anything (a second start, the tray) can open the window.
+            let first_play = play.clone().and_then(|id| ctx.claim_play(true).map(|claim| (id, claim)));
             // A second start of the app does what the tray's "Open Fireplace" does; one
-            // from a game's shortcut starts the game, and opens the window only on failure.
+            // from a game's shortcut starts the game, and opens the window only if it
+            // was not started. A play is refused once Fireplace is exiting: the start
+            // that asked then waits for this copy to go and runs the game itself.
             let (handle, for_show) = (app.handle().clone(), ctx.clone());
             let (play_handle, for_play) = (app.handle().clone(), ctx.clone());
             instance.listen(
                 move || tray::open_window(&handle, &for_show),
                 move |id| {
-                    if !for_play.play_from_shortcut(&id) {
-                        tray::open_window(&play_handle, &for_play);
-                    }
+                    let claim = for_play.claim_play(false)?;
+                    let (handle, ctx) = (play_handle.clone(), for_play.clone());
+                    Some(Box::new(move || {
+                        claim.play(&id, || {}, || tray::open_window(&handle, &ctx));
+                    }) as Box<dyn FnOnce() + Send>)
                 },
             );
-            if let Some(id) = play.clone() {
+            if let Some((id, claim)) = first_play {
                 let (handle, ctx) = (app.handle().clone(), ctx.clone());
                 std::thread::spawn(move || {
-                    if ctx.play_from_shortcut(&id) {
-                        tray::set_visible(&handle, true);
-                        ctx.exit_after_session();
-                    } else {
-                        tray::open_window(&handle, &ctx);
-                    }
+                    claim.play(&id, || tray::set_visible(&handle, true), || tray::open_window(&handle, &ctx));
                 });
             }
             // New games in watched folders, and executables gone missing: looked for once
@@ -173,11 +175,16 @@ pub fn run() {
                 // A game is running, or a backup is under way: closing now would lose
                 // that session's playtime and its exit backup. Stay alive out of sight
                 // instead, and exit once that work is done.
-                if !ctx.request_close() {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    tray::set_visible(window.app_handle(), true);
-                } else {
+                let closing_now = ctx.with_presence(|| {
+                    let now = ctx.request_close();
+                    if !now {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        tray::set_visible(window.app_handle(), true);
+                    }
+                    now
+                });
+                if closing_now {
                     // Closing with nothing pending. If the user had asked to "update when
                     // I'm done", this is that moment: install (it ends the process) and
                     // leave the app closed afterwards.

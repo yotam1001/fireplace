@@ -8,13 +8,16 @@ use serde::Deserialize;
 use super::*;
 
 pub(crate) const NOTICE_KIND: &str = "savesSpotted";
+/// The longest the end of a session waits for the first look (which has its own, shorter,
+/// limit; a drive that stops answering mid-read could still hold it up).
+const FIRST_LOOK_WAIT: Duration = Duration::from_secs(5);
 
 /// The first looks under way, and what was found per game until it is used or turned
 /// down (kept in `<data>\spotted-saves.json`, so the game page still offers it after a
 /// restart).
 pub(crate) struct Spots {
     file: PathBuf,
-    watching: Mutex<HashMap<String, std::thread::JoinHandle<Snapshot>>>,
+    watching: Mutex<HashMap<String, mpsc::Receiver<Snapshot>>>,
     found: Mutex<BTreeMap<String, Vec<SaveSuggestion>>>,
 }
 
@@ -43,8 +46,11 @@ pub struct UseSpotted {
 }
 
 impl AppCtx {
+    /// Network drives are left out: reading them may be slow, or hang, while the game runs.
     fn spot_roots(&self, game: &Game) -> Vec<WatchRoot> {
-        spotted::watch_roots(&self.known, paths::parent_dir(&game.exe_path).as_deref())
+        let mut roots = spotted::watch_roots(&self.known, paths::parent_dir(&game.exe_path).as_deref());
+        roots.retain(|r| !super::watch::on_network(&r.dir.to_string_lossy()));
+        roots
     }
 
     /// As a game with no save folder starts: the first look, on a thread of its own, so
@@ -54,8 +60,11 @@ impl AppCtx {
             return;
         }
         let roots = self.spot_roots(game);
-        let look = std::thread::spawn(move || Snapshot::take(&roots));
-        self.spots.watching.lock().unwrap().insert(game.id.clone(), look);
+        let (look, taken) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = look.send(Snapshot::take(&roots));
+        });
+        self.spots.watching.lock().unwrap().insert(game.id.clone(), taken);
     }
 
     /// The game did not start after all.
@@ -66,8 +75,7 @@ impl AppCtx {
     /// As the game's session ends: compare, and offer what the session wrote.
     pub(crate) fn spot_saves(&self, id: &str, started_at: DateTime<Utc>) {
         let Some(look) = self.spots.watching.lock().unwrap().remove(id) else { return };
-        // The first look has its own time limit, so this wait is short.
-        let Ok(before) = look.join() else { return };
+        let Ok(before) = look.recv_timeout(FIRST_LOOK_WAIT) else { return };
         let Ok(game) = self.game(id) else { return };
         if !game.save_folders.is_empty() {
             return;
@@ -185,6 +193,18 @@ mod tests {
         rig.ctx.launch_game(&rig.id).unwrap();
         assert!(rig.ctx.spots.watching.lock().unwrap().is_empty());
         wait_until("the session to end", || !rig.running() && rig.backups().len() == 1);
+        assert!(rig.ctx.snapshot().spotted_saves.is_empty());
+    }
+
+    #[test]
+    fn a_first_look_stuck_on_a_slow_drive_does_not_hold_up_the_end_of_the_session() {
+        let rig = rig();
+        // A first look that never comes back.
+        let (_never, stuck) = mpsc::channel();
+        rig.ctx.spots.watching.lock().unwrap().insert(rig.id.clone(), stuck);
+        let started = Instant::now();
+        rig.ctx.spot_saves(&rig.id, Utc::now());
+        assert!(started.elapsed() < FIRST_LOOK_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
         assert!(rig.ctx.snapshot().spotted_saves.is_empty());
     }
 }

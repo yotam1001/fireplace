@@ -22,19 +22,22 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
 /// Bring the window back: used by the tray icon and by a second start of the app.
 pub fn open_window(app: &AppHandle, ctx: &AppCtx) {
     // Opening the window again means "stay": do not exit when the game ends.
-    ctx.cancel_close();
+    ctx.reopen(|| set_visible(app, false));
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    set_visible(app, false);
     ctx.emit();
 }
 
-fn quit(app: &AppHandle, ctx: &AppCtx) {
+fn quit(app: &AppHandle, ctx: Arc<AppCtx>) {
+    if ctx.begin_exit() {
+        app.exit(0);
+        return;
+    }
     match ctx.pending_work() {
-        None => app.exit(0),
+        None => quit(app, ctx),
         // Quitting now is allowed, but only knowingly.
         Some(pending) => {
             let app_for_answer = app.clone();
@@ -47,6 +50,7 @@ fn quit(app: &AppHandle, ctx: &AppCtx) {
                 .buttons(MessageDialogButtons::OkCancelCustom("Quit anyway".into(), "Keep running".into()))
                 .show(move |quit_anyway| {
                     if quit_anyway {
+                        ctx.quit_anyway();
                         app_for_answer.exit(0);
                     }
                 });
@@ -65,7 +69,7 @@ pub fn build(app: &AppHandle, ctx: Arc<AppCtx>) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => open_window(app, &for_menu),
-            "quit" => quit(app, &for_menu),
+            "quit" => quit(app, for_menu.clone()),
             _ => {}
         })
         .on_tray_icon_event(move |tray, event| {

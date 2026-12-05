@@ -97,12 +97,21 @@ impl Budget {
     }
 
     fn take(&mut self) -> bool {
-        if self.entries == 0 || Instant::now() >= self.deadline {
-            self.entries = 0;
+        if self.spent() {
             return false;
         }
         self.entries -= 1;
         true
+    }
+
+    /// Out of entries or out of time. Checked before every folder is opened as well as
+    /// for every entry: opening one on a slow drive can take a while by itself.
+    fn spent(&mut self) -> bool {
+        if self.entries == 0 || Instant::now() >= self.deadline {
+            self.entries = 0;
+            return true;
+        }
+        false
     }
 }
 
@@ -120,6 +129,9 @@ struct Listing {
 fn walk(root: &WatchRoot, skip: &HashSet<String>, budget: &mut Budget, mut each: impl FnMut(&Listing)) {
     let mut queue = VecDeque::from([(root.dir.clone(), 0u8)]);
     while let Some((dir, level)) = queue.pop_front() {
+        if budget.spent() {
+            return;
+        }
         let Ok(read) = fs::read_dir(&dir) else { continue };
         let mut listing = Listing { dir, level, subdirs: Vec::new(), files: Vec::new(), complete: true };
         for entry in read.flatten() {
@@ -152,6 +164,12 @@ fn walk(root: &WatchRoot, skip: &HashSet<String>, budget: &mut Budget, mut each:
     }
 }
 
+/// The user's Downloads, Desktop and Documents folders.
+fn everyday_folders(known: &KnownDirs) -> Vec<String> {
+    let home = known.user_profile.iter().flat_map(|h| [paths::join(h, "Downloads"), paths::join(h, "Desktop")]);
+    known.documents.iter().cloned().chain(home).collect()
+}
+
 fn other_roots(roots: &[WatchRoot], i: usize) -> HashSet<String> {
     roots.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, r)| compare_key(&path_string(&r.dir))).collect()
 }
@@ -174,6 +192,9 @@ impl Snapshot {
         let mut snap = Snapshot::default();
         let mut budget = Budget::new(entries, time);
         for (i, root) in roots.iter().enumerate() {
+            if budget.spent() {
+                break;
+            }
             walk(root, &other_roots(roots, i), &mut budget, |l| {
                 let key = compare_key(&path_string(&l.dir));
                 for d in &l.subdirs {
@@ -240,6 +261,9 @@ pub fn spot_within(input: &SpotInput, entries: usize, time: Duration) -> Vec<Sav
     // (root index, candidate path, its level, evidence)
     let mut found: Vec<(usize, String, u8, Evidence)> = Vec::new();
     for (i, root) in input.roots.iter().enumerate() {
+        if budget.spent() {
+            break;
+        }
         let root_text = path_string(&root.dir);
         walk(root, &other_roots(input.roots, i), &mut budget, |l| {
             if l.level == 0 {
@@ -281,6 +305,9 @@ pub fn spot_within(input: &SpotInput, entries: usize, time: Duration) -> Vec<Sav
 
     let exe_dir = input.roots.iter().find(|r| r.kind == SuggestionKind::GameFolder).map(|r| path_string(&r.dir));
     let tokens = input.known.token_env(exe_dir.as_deref());
+    // A game run from Downloads, the Desktop or Documents: its "game folder" holds
+    // whatever else the user keeps there, so only a folder named for the game counts.
+    let everyday_game_dir = exe_dir.as_deref().is_some_and(|dir| everyday_folders(input.known).iter().any(|f| paths::is_inside(f, dir)));
     let mut scored: Vec<(i32, u8, SaveSuggestion)> = found
         .into_iter()
         .filter_map(|(i, path, level, e)| {
@@ -288,6 +315,9 @@ pub fn spot_within(input: &SpotInput, entries: usize, time: Duration) -> Vec<Sav
             let below = path_string(Path::new(&path).strip_prefix(&root.dir).ok()?);
             let segments: Vec<&str> = below.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
             let name = segments.iter().map(|s| name_match_score(s, input.names)).max().unwrap_or(0);
+            if root.kind == SuggestionKind::GameFolder && everyday_game_dir && name == 0 && name_match_score(&paths::file_name(&path_string(&root.dir)), input.names) == 0 {
+                return None;
+            }
             let mut score = name * 6 / 10;
             score += if e.saves { 30 } else { 0 };
             score += if segments.iter().any(|s| is_save_dir_name(s)) { 15 } else { 0 };
@@ -471,5 +501,38 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         // A folder that was never read in full is not taken for new.
         assert!(!before.is_new(&path_string(&r.home.join("Documents/Project 299/src"))));
+        // Out of time before the first folder: not one is opened.
+        assert_eq!(Snapshot::take_within(&roots, usize::MAX, Duration::ZERO).folders_seen(), 0);
+    }
+
+    #[test]
+    fn a_game_run_from_downloads_is_offered_only_folders_named_for_it() {
+        let r = rig();
+        let downloads = r.home.join("Downloads");
+        let names = vec!["Lantern Hollow".to_string()];
+        let spot_in = |game_dir: &Path, before: &Snapshot, since| {
+            let roots = watch_roots(&r.known, Some(&path_string(game_dir)));
+            spot(&SpotInput { roots: &roots, before, since, names: &names, known: &r.known, taken: &[] })
+        };
+        // The executable sits loose in Downloads: other downloads are not its saves.
+        fs::create_dir_all(&downloads).unwrap();
+        let roots = watch_roots(&r.known, Some(&path_string(&downloads)));
+        let before = Snapshot::take(&roots);
+        let since = SystemTime::now();
+        r.write("Downloads/Some Archive/data.sav", "x");
+        assert!(spot_in(&downloads, &before, since).is_empty());
+        r.write("Downloads/Lantern Hollow Saves/slot.sav", "s");
+        let out = spot_in(&downloads, &before, since);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].path.ends_with("Lantern Hollow Saves"), "{out:?}");
+
+        // In a folder of its own there: that folder's name is the game's.
+        let own = downloads.join("Lantern Hollow");
+        fs::create_dir_all(&own).unwrap();
+        let roots = watch_roots(&r.known, Some(&path_string(&own)));
+        let before = Snapshot::take(&roots);
+        let since = SystemTime::now();
+        r.write("Downloads/Lantern Hollow/saves/quick.sav", "s");
+        assert!(spot_in(&own, &before, since).iter().any(|s| s.path.ends_with(r"Lantern Hollow\saves")));
     }
 }

@@ -4,7 +4,7 @@ import { api, errorText } from './api'
 import { pruneCoverCache } from './components/Cover'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { AddGameDialog, ScanDialog } from './components/dialogs'
-import { GameActionsProvider } from './components/GameActions'
+import { GameActionsProvider, useGameActions } from './components/GameActions'
 import { GameDetail, type GameTab } from './components/GameDetail'
 import { Library } from './components/Library'
 import { LibraryFindings } from './components/LibraryFindings'
@@ -332,6 +332,17 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
   // A new version of Fireplace, downloaded and verified. Not during first run, and never more than this one calm line.
   const updateStatus = useUpdateStatus()
   const update = !welcome && showUpdateNotice(updateStatus, prefs.updateDismissed)
+  // A shortcut start held back for a newer save on another PC: open the game and ask, as Play does.
+  const actions = useGameActions()
+  const live = useRef({ onOpen, play: actions.play })
+  live.current = { onOpen, play: actions.play }
+  useEffect(() => {
+    const stop = api.onPlayHeld((id) => {
+      live.current.onOpen(id)
+      live.current.play(id)
+    })
+    return () => void stop.then((f) => f())
+  }, [])
   const notices = state.notices ?? []
   if (notices.length === 0 && !update) return null
   return (
@@ -351,6 +362,11 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
             <div className="notice-action">
               {n.kind === 'restoreRecoveryFailed' && n.gameId && <AbandonRestore gameId={n.gameId} />}
               {n.kind === 'savesSpotted' && game && <SpottedNoticeActions game={game} state={state} />}
+              {n.kind === 'newerSaveHeld' && game && (
+                <button className="btn btn-small btn-primary" onClick={() => actions.play(game.id)}>
+                  Play…
+                </button>
+              )}
               {game && (
                 <button className="btn btn-small" onClick={() => onOpen(game.id)}>
                   Open

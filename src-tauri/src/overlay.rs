@@ -30,13 +30,23 @@ static MAKING: Mutex<()> = Mutex::new(());
 /// Set from the moment the window is told to close until a new one may be made: a
 /// window on its way out would never show what it is told about.
 static CLOSING: AtomicBool = AtomicBool::new(false);
+/// The corner the window is in, while there is one.
+static CORNER: Mutex<Option<PopupCorner>> = Mutex::new(None);
 
-/// Make sure the pop-up window is there, in `corner` of the game's screen, and knows
-/// that pop-ups are waiting.
-pub fn wake(app: &AppHandle, corner: PopupCorner) {
+/// The corner the pop-up window sits in, if it is open.
+pub fn window_corner() -> Option<PopupCorner> {
+    *CORNER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Make sure the pop-up window is there and knows that pop-ups are waiting. A new
+/// window goes in `corner` of the game's screen; an open one moves there only when
+/// `reposition` says nothing is on screen (moving it under a toast would jump it).
+pub fn wake(app: &AppHandle, corner: PopupCorner, reposition: bool) {
     if !CLOSING.load(Ordering::SeqCst) {
         if let Some(window) = app.get_webview_window(LABEL) {
-            place(app, &window, corner);
+            if reposition {
+                place(app, &window, corner);
+            }
             raise(&window);
             let _ = app.emit_to(LABEL, WAKE_EVENT, ());
             return;
@@ -54,9 +64,11 @@ pub fn wake(app: &AppHandle, corner: PopupCorner) {
             CLOSING.store(false, Ordering::SeqCst);
         }
         if let Some(window) = app.get_webview_window(LABEL) {
-            let _ = app.emit_to(LABEL, WAKE_EVENT, ());
-            place(&app, &window, corner);
+            if reposition {
+                place(&app, &window, corner);
+            }
             raise(&window);
+            let _ = app.emit_to(LABEL, WAKE_EVENT, ());
             return;
         }
         if let Err(e) = open(&app, corner) {
@@ -72,6 +84,8 @@ pub fn close(app: &AppHandle) {
         CLOSING.store(true, Ordering::SeqCst);
         if window.destroy().is_err() {
             CLOSING.store(false, Ordering::SeqCst);
+        } else {
+            *CORNER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 }
@@ -116,8 +130,14 @@ fn place(app: &AppHandle, window: &WebviewWindow, corner: PopupCorner) {
     let area = monitor.work_area();
     let size = PhysicalSize::new((WIDTH * scale).round() as u32, (HEIGHT * scale).round() as u32);
     let (x, y) = corner_origin((area.position.x, area.position.y), (area.size.width, area.size.height), (size.width, size.height), corner);
+    // Moved onto the target screen first, then sized, then put in place again. Sized
+    // first, a move across screens of different scaling would rescale the new size a
+    // second time, and the window would end up too big or small and off its corner.
+    let at = PhysicalPosition::new(x, y);
+    let _ = window.set_position(at);
     let _ = window.set_size(size);
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let _ = window.set_position(at);
+    *CORNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(corner);
 }
 
 /// Where a window of `size` goes to sit flush in `corner` of a work area.

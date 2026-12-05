@@ -17,6 +17,8 @@ export const api = {
   /** Progress of backups, restores and uploads (at most ~10 events a second per operation). */
   onProgress: (handler: (progress: Progress) => void) => listen<Progress>('progress', (e) => handler(e.payload)),
   dismissNotice: (id: string) => invoke<void>('dismiss_notice', { id }),
+  /** A game's shortcut did not start it because a newer save is on another PC; the window asks what to do. */
+  onPlayHeld: (handler: (gameId: string) => void) => listen<string>('play-held', (e) => handler(e.payload)),
   /**
    * Give up on undoing an interrupted restore that keeps failing (notice kind `restoreRecoveryFailed`): the
    * saves stay as they are now and the restore's leftovers are set aside, not deleted. Resolves with the
@@ -53,8 +55,8 @@ export const api = {
   refreshAchievements: (gameId: string) => invoke<AchievementList>('refresh_achievements', { gameId }),
   /** The pop-up window takes what is waiting for it. */
   takePopups: () => invoke<AchievementPopup[]>('take_popups'),
-  /** The pop-up window has nothing left on screen (it is closed unless more came). */
-  popupsDone: () => invoke<void>('popups_done'),
+  /** The pop-up window has nothing left on screen after pop-up `lastShown` (it is closed unless more came). */
+  popupsDone: (lastShown: number) => invoke<void>('popups_done', { lastShown }),
   /** Play an achievement chime (nothing when sound is off in Settings). */
   playChime: (chime: Chime) => invoke<void>('play_chime', { chime }),
   /** Show example pop-ups in the corner of the screen. */

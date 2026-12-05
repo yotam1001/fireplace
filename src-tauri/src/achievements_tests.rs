@@ -422,6 +422,26 @@ fn a_game_is_only_complete_against_steams_full_list_and_pop_ups_follow_the_setti
 }
 
 #[test]
+fn the_popup_window_closes_only_once_it_has_shown_all_it_was_handed() {
+    use achievements::{popups_after, AfterPopups};
+    let r = rig();
+    r.ctx.preview_popups().unwrap();
+    let first = r.ctx.take_popups();
+    let newest = first.iter().map(|p| p.id).max().unwrap();
+    assert_eq!(r.ctx.popups_handed.load(Ordering::SeqCst), newest);
+    assert_eq!(popups_after(true, newest, newest), AfterPopups::Close, "all shown, nothing waiting");
+    // Another arrives and is taken while the window is saying "done" about the first lot.
+    r.ctx.preview_popups().unwrap();
+    let second = r.ctx.take_popups();
+    let handed = r.ctx.popups_handed.load(Ordering::SeqCst);
+    assert!(second.iter().all(|p| p.id > newest) && handed > newest);
+    assert_eq!(popups_after(true, handed, newest), AfterPopups::Keep, "the late done must not close it over the new one");
+    assert_eq!(popups_after(true, handed, handed), AfterPopups::Close);
+    r.ctx.preview_popups().unwrap();
+    assert_eq!(popups_after(r.ctx.popups.lock().unwrap().is_empty(), handed, handed), AfterPopups::Wake);
+}
+
+#[test]
 fn a_running_game_is_watched_until_it_exits_and_sessions_are_kept() {
     let r = rig();
     r.steam.on("GetGameAchievements", 200, steam_answer());
