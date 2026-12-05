@@ -5,7 +5,7 @@ use super::*;
 use fireplace_core::achievements::{unlock_locations, UnlockLocation, UnlockWatcher};
 use fireplace_core::artwork::testing::MockSteam;
 use fireplace_core::artwork::is_allowed_url;
-use fireplace_core::model::AchievementSummary;
+use fireplace_core::model::{AchievementSummary, PopupCorner};
 use fireplace_core::oauth::MemorySecretStore;
 use std::io::Cursor;
 
@@ -341,15 +341,20 @@ fn pop_ups_announce_unlocks_progress_and_a_finished_game_and_the_badge_is_kept()
     r.put(1, APP, r#"{"CH1": {"earned": true, "earned_time": 1782649458}, "CH2": {"earned": false, "progress": 1, "max_progress": 4}}"#);
     r.ctx.get_achievements(&game.id).unwrap();
     let mut watcher = UnlockWatcher::start(r.locations(), APP);
-    let kinds = |p: &[achievements::Popup]| p.iter().map(|p| (p.kind, p.achievement.as_ref().map(|a| a.id.clone()), p.unlocked, p.total, p.sound)).collect::<Vec<_>>();
+    let kinds = |p: &[achievements::Popup]| p.iter().map(|p| (p.kind, p.achievement.as_ref().map(|a| a.id.clone()), p.sound)).collect::<Vec<_>>();
 
     // A step of progress: shown, without a chime.
     std::thread::sleep(Duration::from_millis(20));
     r.put(1, APP, r#"{"CH1": {"earned": true, "earned_time": 1782649458}, "CH2": {"earned": false, "progress": 2, "max_progress": 4}}"#);
     r.ctx.watch_step(&game.id, APP, &mut watcher);
     let popups = r.ctx.take_popups();
-    assert_eq!(kinds(&popups), vec![(achievements::PopupKind::Progress, Some("CH2".into()), 1, 3, None)]);
-    assert_eq!(popups[0].game_name, "Glimmerwood");
+    assert_eq!(kinds(&popups), vec![(achievements::PopupKind::Progress, Some("CH2".into()), None)]);
+    assert_eq!((popups[0].game_name.as_str(), popups[0].corner), ("Glimmerwood", PopupCorner::BottomRight));
+    // What the window gets: the toast's few facts, no counts.
+    let sent = serde_json::to_value(&popups[0]).unwrap();
+    let keys: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["achievement", "appId", "corner", "gameId", "gameName", "id", "kind", "sound"]);
+    assert_eq!(sent["corner"], "bottomRight");
     assert_eq!(popups[0].achievement.as_ref().unwrap().progress.as_ref().map(|p| (p.current, p.max)), Some((2, 4)));
     assert!(r.ctx.take_popups().is_empty(), "taken once");
 
@@ -360,9 +365,9 @@ fn pop_ups_announce_unlocks_progress_and_a_finished_game_and_the_badge_is_kept()
     assert_eq!(
         kinds(&r.ctx.take_popups()),
         vec![
-            (achievements::PopupKind::Unlock, Some("CH2".into()), 3, 3, Some(achievements::Chime::Unlock)),
-            (achievements::PopupKind::Unlock, Some("SECRET".into()), 3, 3, Some(achievements::Chime::Rare)),
-            (achievements::PopupKind::Complete, None, 3, 3, Some(achievements::Chime::Complete)),
+            (achievements::PopupKind::Unlock, Some("CH2".into()), Some(achievements::Chime::Unlock)),
+            (achievements::PopupKind::Unlock, Some("SECRET".into()), Some(achievements::Chime::Rare)),
+            (achievements::PopupKind::Complete, None, Some(achievements::Chime::Complete)),
         ]
     );
     let badge = r.ctx.game(&game.id).unwrap().achievements.unwrap();
@@ -400,11 +405,11 @@ fn a_game_is_only_complete_against_steams_full_list_and_pop_ups_follow_the_setti
     r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}}"#);
     r.ctx.watch_step(&game.id, 777, &mut watcher);
     let popups = r.ctx.take_popups();
-    assert_eq!(popups.iter().map(|p| (p.kind, p.total)).collect::<Vec<_>>(), vec![(achievements::PopupKind::Unlock, 0), (achievements::PopupKind::Unlock, 0)], "no count and no 'all done' without Steam's list");
+    assert_eq!(popups.iter().map(|p| p.kind).collect::<Vec<_>>(), vec![achievements::PopupKind::Unlock, achievements::PopupKind::Unlock], "no 'all done' without Steam's list");
     assert_eq!(r.ctx.game(&game.id).unwrap().achievements.unwrap().completed_at, None);
 
-    // Sound off: the pop-up comes without a chime. Pop-ups off: nothing is queued
-    // (the main window's own toast takes over), but the unlock is still reported.
+    // Sound off: the pop-up comes without a chime. Pop-ups off: nothing is queued,
+    // but the unlock is still reported (an open Achievements tab takes it in).
     r.ctx.update_settings(&SettingsPatch { achievement_sound: Some(false), ..Default::default() }).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}, "C": {"earned": true}}"#);
@@ -429,9 +434,12 @@ fn a_game_is_only_complete_against_steams_full_list_and_pop_ups_follow_the_setti
     r.ctx.watch_step(&game.id, 777, &mut watcher);
     assert!(r.ctx.take_popups().is_empty());
 
-    // The example in Settings: an unlock and a finished game (progress is off).
+    // The example in Settings: an unlock and a finished game (progress is off), in the
+    // chosen corner.
+    r.ctx.update_settings(&SettingsPatch { achievement_popup_corner: Some(PopupCorner::TopLeft), ..Default::default() }).unwrap();
     r.ctx.preview_popups().unwrap();
-    assert_eq!(r.ctx.take_popups().iter().map(|p| p.kind).collect::<Vec<_>>(), vec![achievements::PopupKind::Unlock, achievements::PopupKind::Complete]);
+    let shown = r.ctx.take_popups().iter().map(|p| (p.kind, p.corner)).collect::<Vec<_>>();
+    assert_eq!(shown, vec![(achievements::PopupKind::Unlock, PopupCorner::TopLeft), (achievements::PopupKind::Complete, PopupCorner::TopLeft)]);
 }
 
 #[test]

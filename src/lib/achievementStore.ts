@@ -2,9 +2,8 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { api, errorText } from '../api'
 import type { Achievement, AchievementList, AchievementUnlocked } from '../types'
 
-// What is known about each game's achievements, and the queue of unlocks waiting to be announced.
-// Both live outside React so the `achievement-unlocked` event can update an open game page and
-// raise a toast from one place.
+// What is known about each game's achievements. It lives outside React so the
+// `achievement-unlocked` event can update an open game page from one place.
 
 interface Entry {
   list: AchievementList | null
@@ -60,50 +59,17 @@ export function useAchievementList(gameId: string, enabled: boolean, stamp: stri
   return { list: entry?.list ?? null, loading: entry ? entry.loading : enabled, failed: entry?.failed ?? null }
 }
 
-// ---- unlocks ---------------------------------------------------------------------------
-
-interface Unlock {
-  key: number
-  gameId: string
-  achievement: Achievement
-}
-
-let queue: Unlock[] = []
-let nextKey = 1
-/** False while the pop-ups over the game announce unlocks: the window's own toast then stays quiet. */
-let toasts = true
-
-export function setUnlockToasts(on: boolean): void {
-  if (toasts === on) return
-  toasts = on
-  if (!on && queue.length > 0) {
-    queue = []
-    changed()
-  }
-}
-
-/** Called for every `achievement-unlocked` event. */
+/**
+ * Called for every `achievement-unlocked` event: an open Achievements tab or Overview shows the
+ * unlock straight away, without waiting for the next fetch. (The pop-up over the game announces
+ * it; the window itself shows no toast.)
+ */
 export function recordUnlock(event: AchievementUnlocked): void {
-  const unlocked: Achievement = { ...event.achievement, unlocked: true, unlockedAt: event.achievement.unlockedAt ?? new Date().toISOString() }
-  // An open page shows it straight away, without waiting for the next fetch.
   const entry = entries.get(event.gameId)
-  if (entry?.list) {
-    const known = entry.list.items.some((a) => a.id === unlocked.id)
-    const items = known ? entry.list.items.map((a) => (a.id === unlocked.id ? { ...a, ...unlocked } : a)) : [...entry.list.items, unlocked]
-    entries.set(event.gameId, { ...entry, list: { ...entry.list, items } })
-  }
-  // The same achievement is never announced twice in a row.
-  if (toasts && !queue.some((u) => u.gameId === event.gameId && u.achievement.id === unlocked.id)) queue = [...queue, { key: nextKey++, gameId: event.gameId, achievement: unlocked }]
+  if (!entry?.list) return
+  const unlocked: Achievement = { ...event.achievement, unlocked: true, unlockedAt: event.achievement.unlockedAt ?? new Date().toISOString() }
+  const known = entry.list.items.some((a) => a.id === unlocked.id)
+  const items = known ? entry.list.items.map((a) => (a.id === unlocked.id ? { ...a, ...unlocked } : a)) : [...entry.list.items, unlocked]
+  entries.set(event.gameId, { ...entry, list: { ...entry.list, items } })
   changed()
-}
-
-export function dismissUnlock(key: number): void {
-  queue = queue.filter((u) => u.key !== key)
-  changed()
-}
-
-/** The unlocks waiting to be shown, oldest first. Only the first is on screen at a time. */
-export function useUnlockQueue(): readonly Unlock[] {
-  useSyncExternalStore(subscribe, () => version)
-  return queue
 }

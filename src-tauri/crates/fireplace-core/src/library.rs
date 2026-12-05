@@ -215,6 +215,9 @@ pub fn apply_settings_patch(current: &Settings, patch: &SettingsPatch) -> Result
     if let Some(v) = patch.achievement_sound {
         next.achievement_sound = v;
     }
+    if let Some(v) = patch.achievement_popup_corner {
+        next.achievement_popup_corner = v;
+    }
     if let Some(v) = patch.session_backups {
         next.session_backups = v;
     }
@@ -702,7 +705,7 @@ fn normalize_game(mut g: Game) -> Option<Game> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BackupState, Destination};
+    use crate::model::{BackupState, Destination, PopupCorner};
     use crate::paths::test_dirs;
 
     fn store(dir: &Path) -> LibraryStore {
@@ -1057,6 +1060,18 @@ mod tests {
         let off = SettingsStore::load(&file).get();
         assert!(!off.achievement_popups && !off.achievement_sound && off.achievement_progress);
         s.update(&SettingsPatch { achievement_popups: Some(true), achievement_sound: Some(true), ..Default::default() }).unwrap();
+
+        assert_eq!(s.get().achievement_popup_corner, PopupCorner::BottomRight, "pop-ups start bottom right");
+        assert!(!serde_json::to_string(&s.get()).unwrap().contains("achievementPopupCorner"), "left out while the default");
+        s.update(&SettingsPatch { achievement_popup_corner: Some(PopupCorner::TopLeft), ..Default::default() }).unwrap();
+        assert_eq!(SettingsStore::load(&file).get().achievement_popup_corner, PopupCorner::TopLeft);
+        let patch = |json: &str| serde_json::from_str::<SettingsPatch>(json);
+        assert_eq!(patch(r#"{"achievementPopupCorner":"bottomLeft"}"#).unwrap().achievement_popup_corner, Some(PopupCorner::BottomLeft));
+        assert!(patch(r#"{"achievementPopupCorner":"middle"}"#).is_err(), "only the four corners");
+        std::fs::write(&file, r#"{"achievementPopupCorner":"middle","retention":4}"#).unwrap();
+        let stored = SettingsStore::load(&file).get();
+        assert_eq!((stored.achievement_popup_corner, stored.retention), (PopupCorner::BottomRight, 4), "a bad stored corner falls back to the default");
+        s = SettingsStore::load(&file);
 
         assert!(s.update(&SettingsPatch { retention: Some(0), ..Default::default() }).is_err());
         assert!(s.update(&SettingsPatch { local_folder: Some("relative".into()), ..Default::default() }).is_err());

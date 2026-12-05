@@ -1,66 +1,53 @@
 import type { Achievement, AchievementSummary } from '../types'
 
-// Pure helpers for achievements: ordering, filtering and the words used to describe them.
-
-export type AchievementFilter = 'all' | 'unlocked' | 'locked'
-export type AchievementSort = 'recent' | 'rarest' | 'name'
-
-export const ACHIEVEMENT_SORT_LABEL: Record<AchievementSort, string> = {
-  recent: 'Latest unlocks first',
-  rarest: 'Rarest first',
-  name: 'Name'
-}
-
-/** 0–1, or null when there is nothing to complete. */
-export function completion(summary: AchievementSummary | null | undefined): number | null {
-  if (!summary || summary.total <= 0) return null
-  return Math.min(1, Math.max(0, summary.unlocked / summary.total))
-}
-
-export function countsOf(items: readonly Achievement[]): { total: number; unlocked: number } {
-  return { total: items.length, unlocked: items.filter((a) => a.unlocked).length }
-}
+// Pure helpers for achievements: Steam's ordering, the headline and the words used to describe them.
 
 const byName = (a: Achievement, b: Achievement) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
 const time = (a: Achievement) => (a.unlockedAt ? Date.parse(a.unlockedAt) || 0 : 0)
-const progressOf = (a: Achievement) => (a.progress && a.progress.max > 0 ? Math.min(1, a.progress.current / a.progress.max) : 0)
+/** Most players first; achievements Steam gave no figure for go last. */
+const byCommon = (a: Achievement, b: Achievement) => (b.globalPercent ?? -1) - (a.globalPercent ?? -1) || byName(a, b)
 
-export function sortAchievements(items: readonly Achievement[], sort: AchievementSort): Achievement[] {
-  const out = [...items]
-  switch (sort) {
-    case 'name':
-      return out.sort(byName)
-    case 'rarest':
-      // Rarest first; achievements Steam gave no figure for go last.
-      return out.sort((a, b) => {
-        if (a.globalPercent === null || b.globalPercent === null) return (a.globalPercent === null ? 1 : 0) - (b.globalPercent === null ? 1 : 0) || byName(a, b)
-        return a.globalPercent - b.globalPercent || byName(a, b)
-      })
-    case 'recent':
-      // Unlocked ones newest first. Then the locked ones, closest to done first: furthest along,
-      // then the ones most players get. Hidden locked ones sink to the end.
-      return out.sort((a, b) => {
-        if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1
-        if (a.unlocked) return time(b) - time(a) || byName(a, b)
-        if (a.hidden !== b.hidden) return a.hidden ? 1 : -1
-        return progressOf(b) - progressOf(a) || (b.globalPercent ?? -1) - (a.globalPercent ?? -1) || byName(a, b)
-      })
-  }
+export interface AchievementGroups {
+  /** Newest first; ones without a recorded time come after those with one. */
+  unlocked: Achievement[]
+  /** Locked and not hidden, the ones most players have first. */
+  locked: Achievement[]
+  /** Locked and hidden: collapsed into one row until revealed. Same order as `locked`. */
+  hidden: Achievement[]
 }
 
-export function filterAchievements(items: readonly Achievement[], filter: AchievementFilter): Achievement[] {
-  if (filter === 'unlocked') return items.filter((a) => a.unlocked)
-  if (filter === 'locked') return items.filter((a) => !a.unlocked)
-  return [...items]
+/** The Achievements tab's order, as on Steam. */
+export function groupAchievements(items: readonly Achievement[]): AchievementGroups {
+  const unlocked = items.filter((a) => a.unlocked).sort((a, b) => time(b) - time(a) || byName(a, b))
+  const locked = items.filter((a) => !a.unlocked).sort(byCommon)
+  return { unlocked, locked: locked.filter((a) => !a.hidden), hidden: locked.filter((a) => a.hidden) }
 }
 
-/** The most recently earned, newest first. Ones without a recorded time come after those with one. */
-export function latestUnlocks(items: readonly Achievement[], count: number): Achievement[] {
-  return items
-    .filter((a) => a.unlocked)
-    .sort((a, b) => time(b) - time(a) || byName(a, b))
-    .slice(0, count)
+export interface Headline {
+  unlocked: number
+  total: number
+  /** Whole percent, rounded down: 100 only when every one is earned. */
+  percent: number
+  /** The 100% badge is kept but the unlock files are not on this PC now (a reinstall, another PC). */
+  earnedBefore: boolean
 }
+
+/**
+ * "You've unlocked X/Y (Z%)". `summary` is the game's cached summary: when its badge is kept but
+ * the files are gone, the line says Y/Y instead of contradicting the badge.
+ */
+export function headline(counts: { unlocked: number; total: number }, summary: AchievementSummary | null | undefined): Headline {
+  const earnedBefore = Boolean(summary?.completedAt) && summary?.total === counts.total && counts.unlocked < counts.total
+  const unlocked = earnedBefore ? counts.total : counts.unlocked
+  const percent = counts.total > 0 ? Math.floor((unlocked / counts.total) * 100) : 0
+  return { unlocked, total: counts.total, percent, earnedBefore }
+}
+
+export function headlineText(h: Headline): string {
+  return `You’ve unlocked ${h.unlocked}/${h.total} (${h.percent}%)`
+}
+
+export const EARNED_BEFORE = 'Earned before; the achievement files aren’t on this PC now.'
 
 /** Under one player in ten: worth a little emphasis. */
 export function isRare(percent: number | null): boolean {
@@ -74,7 +61,12 @@ export function rarityLabel(percent: number | null): string | null {
   return `${percent < 10 ? percent.toFixed(1) : Math.round(percent)}% of players`
 }
 
-/** A locked, hidden achievement keeps its secret until the user asks. */
-export function isMasked(a: Achievement, revealed: boolean): boolean {
-  return a.hidden && !a.unlocked && !revealed
+/** "Unlocked 3 Dec 2026 @ 9:41 pm", in local time. */
+export function unlockedLine(a: Achievement): string {
+  if (!a.unlockedAt) return 'Unlocked'
+  const at = new Date(a.unlockedAt)
+  if (Number.isNaN(at.getTime())) return 'Unlocked'
+  const date = at.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+  const clock = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  return `Unlocked ${date} @ ${clock}`
 }

@@ -6,7 +6,8 @@ import { destinationUsable, saveHealth, uploadingIds } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import { useNow } from '../lib/virtual'
 import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion } from '../types'
-import { AchievementsCard, AchievementsPanel } from './Achievements'
+import { AchievementsBlock, AchievementsPanel } from './Achievements'
+import { EARNED_BEFORE, headline } from '../lib/achievements'
 import { ActivityCard, ActivityPanel } from './Activity'
 import { Backdrop, Cover, GameTitle, useTint } from './Cover'
 import { ConfirmDialog } from './dialogs'
@@ -69,22 +70,27 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   const [op, setOp] = useState<Op | null>(null)
   const [folderError, setFolderError] = useState<string | null>(null)
   const wantsRestore = useRef(restoreOnOpen)
-  const [tab, setTab] = useState<GameTab>(restoreOnOpen ? 'saves' : (tabRequest?.tab ?? 'overview'))
+  // No achievements tab (or card, or bar stat) while achievements are off.
+  const achievementsOn = state.settings.achievements !== false
+  const shownAchievements = game.achievements ? headline(game.achievements, game.achievements) : null
+  const tabs = achievementsOn ? TABS : TABS.filter(([key]) => key !== 'achievements')
+  const [chosenTab, setTab] = useState<GameTab>(restoreOnOpen ? 'saves' : (tabRequest?.tab ?? 'overview'))
+  const tab = tabs.some(([key]) => key === chosenTab) ? chosenTab : 'overview'
   useEffect(() => {
     if (tabRequest) setTab(tabRequest.tab)
   }, [tabRequest?.n]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Tabs are one tab stop; the arrow keys move between them and show the one they land on.
   const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const at = TABS.findIndex(([key]) => key === tab)
+    const at = tabs.findIndex(([key]) => key === tab)
     let next = at
-    if (e.key === 'ArrowRight') next = (at + 1) % TABS.length
-    else if (e.key === 'ArrowLeft') next = (at - 1 + TABS.length) % TABS.length
+    if (e.key === 'ArrowRight') next = (at + 1) % tabs.length
+    else if (e.key === 'ArrowLeft') next = (at - 1 + tabs.length) % tabs.length
     else if (e.key === 'Home') next = 0
-    else if (e.key === 'End') next = TABS.length - 1
+    else if (e.key === 'End') next = tabs.length - 1
     else return
     e.preventDefault()
-    const key = (TABS[next] as [GameTab, string])[0]
+    const key = (tabs[next] as [GameTab, string])[0]
     setTab(key)
     e.currentTarget.querySelector<HTMLElement>(`#tab-${key}`)?.focus()
   }
@@ -275,14 +281,14 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             <dd>{game.playtimeSeconds >= 60 ? formatPlaytime(game.playtimeSeconds) : game.playtimeSeconds > 0 ? 'Under a minute' : 'None yet'}</dd>
           </div>
           {/* Shown exactly when the Achievements card shows them: the setting is on and there are some. */}
-          {state.settings.achievements !== false && game.achievements && game.achievements.total > 0 && (
+          {achievementsOn && shownAchievements && shownAchievements.total > 0 && (
             <div>
               <dt>Achievements</dt>
               <dd>
-                <button className="fact-link" onClick={() => setTab('achievements')} title="Show the achievements">
-                  {game.achievements.unlocked}/{game.achievements.total}
+                <button className="fact-link" onClick={() => setTab('achievements')} title={shownAchievements.earnedBefore ? EARNED_BEFORE : 'Show the achievements'}>
+                  {shownAchievements.unlocked}/{shownAchievements.total}
                   <span className="fact-meter" aria-hidden="true">
-                    <span style={{ width: `${(game.achievements.unlocked / game.achievements.total) * 100}%` }} />
+                    <span style={{ width: `${shownAchievements.percent}%` }} />
                   </span>
                 </button>
               </dd>
@@ -344,7 +350,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
       </div>
 
       <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey}>
-        {TABS.map(([key, label]) => (
+        {tabs.map(([key, label]) => (
           <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
             {label}
             {/* A dot only when the saves need something; the achievement count is already in the action bar. */}
@@ -382,7 +388,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             </p>
           )}
 
-          <AchievementsCard game={game} state={state} />
+          {achievementsOn && <AchievementsBlock game={game} onView={() => setTab('achievements')} />}
           <ActivityCard game={game} running={running} />
 
         </div>
@@ -590,7 +596,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
 
       {tab === 'achievements' && (
         <div className="game-tab tabpanel" role="tabpanel" id="panel-achievements" aria-labelledby="tab-achievements">
-          <AchievementsPanel game={game} state={state} onOpenSettings={onOpenSettings} />
+          <AchievementsPanel game={game} state={state} />
         </div>
       )}
 

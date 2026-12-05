@@ -8,7 +8,7 @@
 use std::sync::mpsc;
 
 use fireplace_core::achievements::{self, SteamAchievement, UnlockWatcher};
-use fireplace_core::model::{Achievement, AchievementList, AchievementSummary};
+use fireplace_core::model::{Achievement, AchievementList, AchievementSummary, PopupCorner};
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -59,7 +59,9 @@ pub enum Chime {
     Complete,
 }
 
-/// One pop-up for the window shown over the game.
+/// One pop-up for the window shown over the game: a compact toast with the icon, what
+/// happened and the achievement's name (its progress for a progress pop-up). Counts and
+/// descriptions are left to the Achievements tab.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Popup {
@@ -71,10 +73,8 @@ pub struct Popup {
     pub app_id: Option<u32>,
     /// The achievement (none for "every achievement earned").
     pub achievement: Option<Achievement>,
-    /// How many of the game's achievements are earned, of how many (0 of 0 when
-    /// Steam's list is not known).
-    pub unlocked: u32,
-    pub total: u32,
+    /// The corner it rises from (or drops from, at the top).
+    pub corner: PopupCorner,
     /// The chime to play as it appears; none when sound is off.
     pub sound: Option<Chime>,
 }
@@ -279,46 +279,49 @@ impl AppCtx {
             }
         }
         let completed = self.set_achievement_summary(game_id, &items, list_known);
-        let counts = if list_known { (items.iter().filter(|a| a.unlocked).count() as u32, items.len() as u32) } else { (0, 0) };
         for achievement in earned {
             let sound = if achievement.global_percent.is_some_and(|p| p < RARE_PERCENT) { Chime::Rare } else { Chime::Unlock };
-            self.announce(PopupKind::Unlock, game_id, Some(achievement), counts, Some(sound));
+            self.announce(PopupKind::Unlock, game_id, Some(achievement), Some(sound));
         }
         if self.settings().achievement_progress {
             for id in progressed {
                 if let Some(achievement) = find(&id).filter(|a| !a.unlocked && a.progress.is_some()) {
-                    self.announce(PopupKind::Progress, game_id, Some(achievement), counts, None);
+                    self.announce(PopupKind::Progress, game_id, Some(achievement), None);
                 }
             }
         }
         // Only an unlock seen just now completes a game: one that was already complete
         // the first time it was looked at is shown with its badge, not announced.
         if completed && !new.is_empty() {
-            self.announce(PopupKind::Complete, game_id, None, counts, Some(Chime::Complete));
+            self.announce(PopupKind::Complete, game_id, None, Some(Chime::Complete));
         }
     }
 
     // ---- pop-ups over the game ---------------------------------------------------
 
-    /// Queue a pop-up and make sure the pop-up window is there to show it. Does nothing
-    /// when pop-ups are off (the main window then shows its own toast for unlocks).
-    fn announce(&self, kind: PopupKind, game_id: &str, achievement: Option<Achievement>, (unlocked, total): (u32, u32), sound: Option<Chime>) {
+    fn popup(&self, kind: PopupKind, game: Option<&Game>, achievement: Option<Achievement>, sound: Option<Chime>) -> Popup {
         let settings = self.settings();
-        if !settings.achievement_popups {
+        Popup {
+            id: self.popup_seq.fetch_add(1, Ordering::SeqCst) + 1,
+            kind,
+            game_id: game.map(|g| g.id.clone()).unwrap_or_default(),
+            game_name: game.map_or_else(|| "Fireplace".into(), |g| g.name.clone()),
+            app_id: game.and_then(Self::app_id_of),
+            achievement,
+            corner: settings.achievement_popup_corner,
+            sound: sound.filter(|_| settings.achievement_sound),
+        }
+    }
+
+    /// Queue a pop-up and make sure the pop-up window is there to show it. Does nothing
+    /// when pop-ups are off: nothing is shown or heard for the unlock then, though an
+    /// open Achievements tab still takes it in.
+    fn announce(&self, kind: PopupKind, game_id: &str, achievement: Option<Achievement>, sound: Option<Chime>) {
+        if !self.settings().achievement_popups {
             return;
         }
         let game = self.game(game_id).ok();
-        let popup = Popup {
-            id: self.popup_seq.fetch_add(1, Ordering::SeqCst) + 1,
-            kind,
-            game_id: game_id.to_string(),
-            game_name: game.as_ref().map(|g| g.name.clone()).unwrap_or_default(),
-            app_id: game.as_ref().and_then(Self::app_id_of),
-            achievement,
-            unlocked,
-            total,
-            sound: sound.filter(|_| settings.achievement_sound),
-        };
+        let popup = self.popup(kind, game.as_ref(), achievement, sound);
         {
             let mut queue = self.popups.lock().unwrap();
             // A flood (a game granting dozens at once) is cut short rather than shown for minutes.
@@ -332,7 +335,7 @@ impl AppCtx {
 
     fn wake_popups(&self) {
         if let Some(app) = self.app.get() {
-            crate::overlay::wake(app);
+            crate::overlay::wake(app, self.settings().achievement_popup_corner);
         }
     }
 
@@ -352,11 +355,11 @@ impl AppCtx {
             crate::overlay::close(app);
         } else {
             drop(queue);
-            crate::overlay::wake(app);
+            crate::overlay::wake(app, self.settings().achievement_popup_corner);
         }
     }
 
-    /// Play the chime for a pop-up (or the main window's toast), unless sound is off.
+    /// Play a pop-up's chime as it appears (only the pop-up window asks), unless sound is off.
     pub fn play_chime(&self, chime: Chime) {
         if self.settings().achievement_sound && self.app.get().is_some() {
             crate::chime::play(chime);
@@ -364,7 +367,7 @@ impl AppCtx {
     }
 
     /// Settings' "Show an example": what an unlock, a step of progress and a finished
-    /// game look like, in the corner of the screen.
+    /// game look like, in the chosen corner of the screen.
     pub fn preview_popups(&self) -> Result<()> {
         if !self.settings().achievement_popups {
             return Err(Error::validation("Pop-ups are switched off."));
@@ -379,23 +382,12 @@ impl AppCtx {
             global_percent: Some(if unlocked { 4.2 } else { 31.0 }),
             progress: progress.map(|(current, max)| fireplace_core::model::AchievementProgress { current, max }),
         };
-        let settings = self.settings();
         let push = |kind, achievement, sound: Option<Chime>| {
-            let popup = Popup {
-                id: self.popup_seq.fetch_add(1, Ordering::SeqCst) + 1,
-                kind,
-                game_id: String::new(),
-                game_name: "Fireplace".into(),
-                app_id: None,
-                achievement,
-                unlocked: if kind == PopupKind::Complete { 24 } else { 17 },
-                total: 24,
-                sound: sound.filter(|_| settings.achievement_sound),
-            };
+            let popup = self.popup(kind, None, achievement, sound);
             self.popups.lock().unwrap().push_back(popup);
         };
         push(PopupKind::Unlock, Some(sample("PREVIEW_UNLOCK", "Kindling", "This is how an unlock looks over your game.", true, None)), Some(Chime::Rare));
-        if settings.achievement_progress {
+        if self.settings().achievement_progress {
             push(PopupKind::Progress, Some(sample("PREVIEW_PROGRESS", "Long Night", "Play for 10 hours.", false, Some((5, 10)))), None);
         }
         push(PopupKind::Complete, None, Some(Chime::Complete));

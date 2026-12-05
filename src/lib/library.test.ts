@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
 import { activitySummary, attentionCount, rowAlert, savesSummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
-import { completion, filterAchievements, isMasked, latestUnlocks, rarityLabel, sortAchievements } from './achievements'
+import { groupAchievements, headline, headlineText, isRare, rarityLabel, unlockedLine } from './achievements'
 import { dailyTotals, formatDuration, playedSessions, summarizeActivity, timeAxis } from './sessions'
 import type { Achievement } from '../types'
 import type { AppState, Game } from '../types'
@@ -177,29 +177,33 @@ describe('achievements', () => {
     ach({ id: 'secret', name: 'Secret', hidden: true, globalPercent: 0.04 }),
     ach({ id: 'unknown', name: 'Unknown' })
   ]
-  it('puts the latest unlocks first, then the locked ones closest to done, hidden last', () => {
-    expect(sortAchievements(items, 'recent').map((a) => a.id)).toEqual(['new', 'old', 'notime', 'near', 'common', 'unknown', 'secret'])
+  it('orders as Steam does: unlocked newest first, then locked by global rate, hidden ones apart', () => {
+    const groups = groupAchievements([...items, ach({ id: 'secret2', name: 'Secret 2', hidden: true, globalPercent: 12 }), ach({ id: 'found', name: 'Found', hidden: true, unlocked: true, unlockedAt: '2026-02-01T00:00:00Z' })])
+    expect(groups.unlocked.map((a) => a.id)).toEqual(['new', 'found', 'old', 'notime'])
+    // Most players first, whatever the progress; no figure goes last.
+    expect(groups.locked.map((a) => a.id)).toEqual(['common', 'near', 'unknown'])
+    expect(groups.hidden.map((a) => a.id)).toEqual(['secret2', 'secret'])
   })
-  it('sorts by rarity with unknown figures last, and by name', () => {
-    expect(sortAchievements(items, 'rarest').map((a) => a.id)).toEqual(['secret', 'new', 'near', 'notime', 'old', 'common', 'unknown'])
-    expect(sortAchievements(items, 'name')[0]?.id).toBe('common')
+  it('says how many are unlocked, rounding down, and keeps a kept badge from contradicting the count', () => {
+    expect(headline({ unlocked: 3, total: 7 }, null)).toEqual({ unlocked: 3, total: 7, percent: 42, earnedBefore: false })
+    expect(headlineText(headline({ unlocked: 199, total: 200 }, null))).toBe('You’ve unlocked 199/200 (99%)')
+    expect(headline({ unlocked: 0, total: 0 }, null).percent).toBe(0)
+    // The badge is kept but the unlock files are gone: Y/Y, earned before.
+    const badge = { total: 15, unlocked: 0, updatedAt: '', completedAt: '2026-03-01T00:00:00Z' }
+    expect(headline({ unlocked: 0, total: 15 }, badge)).toEqual({ unlocked: 15, total: 15, percent: 100, earnedBefore: true })
+    // New achievements were added since (the backend then drops the badge): the real count.
+    expect(headline({ unlocked: 15, total: 16 }, badge).earnedBefore).toBe(false)
+    expect(headline({ unlocked: 15, total: 15 }, badge)).toEqual({ unlocked: 15, total: 15, percent: 100, earnedBefore: false })
   })
-  it('filters, picks the latest unlocks and masks hidden locked ones', () => {
-    expect(filterAchievements(items, 'unlocked')).toHaveLength(3)
-    expect(filterAchievements(items, 'locked')).toHaveLength(4)
-    expect(latestUnlocks(items, 2).map((a) => a.id)).toEqual(['new', 'old'])
-    expect(isMasked(items[5] as Achievement, false)).toBe(true)
-    expect(isMasked(items[5] as Achievement, true)).toBe(false)
-    expect(isMasked(ach({ hidden: true, unlocked: true }), false)).toBe(false)
-  })
-  it('describes rarity and completion', () => {
+  it('describes rarity and when one was unlocked', () => {
     expect(rarityLabel(3.44)).toBe('3.4% of players')
     expect(rarityLabel(41.6)).toBe('42% of players')
     expect(rarityLabel(0.04)).toBe('Under 0.1% of players')
     expect(rarityLabel(null)).toBeNull()
-    expect(completion({ total: 32, unlocked: 12, updatedAt: '' })).toBeCloseTo(0.375)
-    expect(completion(null)).toBeNull()
-    expect(completion({ total: 0, unlocked: 0, updatedAt: '' })).toBeNull()
+    expect(isRare(9.9)).toBe(true)
+    expect(isRare(10)).toBe(false)
+    expect(unlockedLine(ach({ unlocked: true }))).toBe('Unlocked')
+    expect(unlockedLine(ach({ unlocked: true, unlockedAt: '2026-03-01T21:41:00' }))).toMatch(/^Unlocked .*2026 @ .*41/)
   })
   it('sorts the library by share complete, games without data last', () => {
     const half = game({ id: 'half', name: 'Half', achievements: { total: 10, unlocked: 5, updatedAt: '' } })

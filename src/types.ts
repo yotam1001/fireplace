@@ -92,14 +92,13 @@ export interface AchievementPopup {
   appId: number | null
   /** Null for "every achievement earned". */
   achievement: Achievement | null
-  /** Earned, of how many; 0 of 0 when Steam's list is not known. */
-  unlocked: number
-  total: number
+  corner: PopupCorner
   /** The chime to play as it appears; null when sound is off. */
   sound: Chime | null
 }
 
 export type Chime = 'unlock' | 'rare' | 'complete'
+export type PopupCorner = 'bottomRight' | 'bottomLeft' | 'topRight' | 'topLeft'
 
 /** Payload of the `achievement-unlocked` event. */
 export interface AchievementUnlocked {
@@ -160,6 +159,8 @@ export interface Settings {
   achievementProgress?: boolean
   /** Play a chime with each unlock. Default true (left out while true). */
   achievementSound?: boolean
+  /** The screen corner pop-ups appear in. Default bottomRight (left out while the default). */
+  achievementPopupCorner?: PopupCorner
   /** Back up a running game's saves during long sessions. Default false. */
   sessionBackups: boolean
   /** Minutes between those backups (10-240). Default 30. */

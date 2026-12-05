@@ -8,6 +8,7 @@
 //   games=0                                         start with an empty library (first run)
 //   games=600                                       a generated library of that many games (performance work)
 //   achievements=off                                start with achievements turned off in Settings
+//   badge=gone                                      games with every achievement keep the 100% badge, but their unlock files are gone
 //   notice=1                                        start with a one-time notice showing
 //   pending=<n>                                     backups waiting to upload (default: 2)
 //   chrome=native                                   pretend Windows still draws its own title bar
@@ -188,10 +189,15 @@ export function installMockBackend(): void {
 
   // Achievements: generated once per game, then changed in place as "unlocks" happen.
   const achievementLists = new Map<string, AchievementList>()
+  const badgeKept = new Set<string>()
   const achievementsOf = (g: MockGame): AchievementList => {
     let list = achievementLists.get(g.id)
     if (!list) {
       list = mockAchievements(g.artwork?.name ?? g.name, Boolean(g.artwork), g.artwork?.appId ?? null)
+      if (params.get('badge') === 'gone' && list.items.length > 0 && list.items.every((a) => a.unlocked)) {
+        badgeKept.add(g.id)
+        list = { ...list, source: null, items: list.items.map((a) => ({ ...a, unlocked: false, unlockedAt: null })) }
+      }
       achievementLists.set(g.id, list)
     }
     return list
@@ -199,7 +205,7 @@ export function installMockBackend(): void {
   const summarize = (g: MockGame) => {
     const list = settings.achievements ? achievementsOf(g) : null
     const unlocked = list ? list.items.filter((a) => a.unlocked).length : 0
-    g.achievements = list && list.items.length > 0 ? { total: list.items.length, unlocked, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), ...(unlocked === list.items.length ? { completedAt: new Date(Date.now() - 9 * 86_400_000).toISOString() } : {}) } : null
+    g.achievements = list && list.items.length > 0 ? { total: list.items.length, unlocked, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), ...(unlocked === list.items.length || badgeKept.has(g.id) ? { completedAt: new Date(Date.now() - 9 * 86_400_000).toISOString() } : {}) } : null
   }
   // Earn the next locked achievement of a running game and announce it, as the real app does.
   const unlockNext = (g: MockGame) => {
