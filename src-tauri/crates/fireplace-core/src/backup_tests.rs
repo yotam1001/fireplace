@@ -2577,11 +2577,11 @@ fn blobs_left_for_being_new_are_collected_once_they_are_old_enough() {
     assert!(dest_blobs(&f).contains_key(&level1));
     let now = SystemTime::now();
     let day = std::time::Duration::from_secs(25 * 60 * 60);
-    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", now).unwrap(), None, "not due yet");
+    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", now, &[]).unwrap(), None, "not due yet");
     assert_eq!(caches.cleanup.due_keys(now + day), ["Test Game"], "come back to once it is old enough");
     // A day on (the next backup, round of uploads or start), with no backup pruned meanwhile.
     age_dest_blobs(&f, "Test Game");
-    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", now + day).unwrap(), Some(1));
+    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", now + day, &[]).unwrap(), Some(1));
     assert!(!dest_blobs(&f).contains_key(&level1));
     assert!(caches.cleanup.due_keys(now + 1000 * day).is_empty(), "nothing left for later");
     set_blob_grace_for_this_thread(std::time::Duration::ZERO);
@@ -2608,11 +2608,11 @@ fn a_cleanup_stopped_by_an_unreadable_backup_file_names_it_once() {
     assert!(matches!(&err, Error::UnreadableBackup(p) if *p == named) && err.to_string().contains(&named), "{err}");
     // Tried again later: not named again.
     let later = SystemTime::now() + std::time::Duration::from_secs(2 * 60 * 60);
-    assert!(collect_garbage_if_due(&ctx, "Test Game", later).is_err());
+    assert!(collect_garbage_if_due(&ctx, "Test Game", later, &[]).is_err());
     assert!(caches.cleanup.take_new_blocks().is_empty());
     // Removed by the user: the next try goes through.
     fs::remove_file(f.dest.join("Test Game").join(damaged)).unwrap();
-    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", later).unwrap(), Some(1));
+    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", later, &[]).unwrap(), Some(1));
 }
 
 #[test]
@@ -2642,4 +2642,223 @@ fn restore_refuses_when_a_replaced_file_was_rewritten_while_the_safety_backup_re
     assert!(matches!(&err, Err(Error::Other(m)) if m.contains("changed while the restore was being prepared")), "{err:?}");
     assert_eq!(fs::read(&slot).unwrap(), b"level 9", "what the game wrote is not replaced by a restore whose safety backup never read it");
     assert!(no_staging_left(&f.saves));
+}
+
+/// A destination whose listings lag behind, like Drive's can: the next listing (for a
+/// clean-up) leaves out the newest backup file, once.
+struct LagsOnce {
+    inner: LocalFolderProvider,
+    hide_newest_once: AtomicBool,
+}
+
+impl LagsOnce {
+    fn hide(&self, list: &mut Vec<StoredBackup>) {
+        if self.hide_newest_once.swap(false, Ordering::SeqCst) {
+            newest_first(list);
+            list.remove(0);
+        }
+    }
+}
+
+impl BackupProvider for LagsOnce {
+    fn label(&self) -> &'static str {
+        "Google Drive"
+    }
+    fn list(&self, k: &str) -> Result<Vec<StoredBackup>> {
+        self.inner.list(k)
+    }
+    fn list_for_cleanup(&self, k: &str) -> Result<(Vec<StoredBackup>, BTreeSet<String>)> {
+        let (mut list, unlisted) = self.inner.list_for_cleanup(k)?;
+        self.hide(&mut list);
+        Ok((list, unlisted))
+    }
+    fn upload(&self, k: &str, n: &str, z: &Path, m: &BackupMeta) -> Result<StoredBackup> {
+        self.inner.upload(k, n, z, m)
+    }
+    fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
+        self.inner.download(k, id, d)
+    }
+    fn remove(&self, k: &str, id: &str) -> Result<()> {
+        self.inner.remove(k, id)
+    }
+    fn list_blobs(&self, k: &str) -> Result<Vec<StoredBlob>> {
+        self.inner.list_blobs(k)
+    }
+    fn upload_blob(&self, k: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
+        self.inner.upload_blob(k, hash, path)
+    }
+    fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
+        self.inner.download_blob(k, b, d)
+    }
+    fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
+        self.inner.remove_blob(k, b)
+    }
+}
+
+/// B1 holds "level 1"; deleting it leaves its blob (too new), marked due. A day later the
+/// saves are back at "level 1": B2 counts on that old orphan blob instead of sending it
+/// again. The clean-up that is due runs right after B2 goes up, and the destination's
+/// listing does not show B2 yet.
+/// Its own folder name: the clean-up generation is kept per game, across tests.
+const KEY: &str = "Lagging Listing Game";
+
+fn key_blobs(f: &Fixture) -> BTreeMap<String, u64> {
+    snapshot::list_blob_dir(&f.dest.join(KEY).join(BLOBS_DIR)).unwrap()
+}
+
+fn lagging_cleanup_setup(f: &Fixture, provider: &LagsOnce, ctx: &BackupContext, queue: &PendingQueue, caches: &Caches) -> (String, Vec<StoredBackup>) {
+    let mut g = game(&[&f.saves]);
+    g.backup_key = KEY.into();
+    let first = create_backup(ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let level1 = manifest_of_key(f, KEY, &first).files.iter().find(|x| x.path == "slot1.sav").unwrap().sha256.clone();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    create_backup(ctx, &g, BackupKind::Manual, t(1)).unwrap();
+    delete_backup(ctx, &g, &first.id).unwrap();
+    assert!(key_blobs(f).contains_key(&level1), "too new to collect yet");
+    age_dest_blobs(f, KEY);
+    write(&f.saves.join("slot1.sav"), b"level 1");
+    let Prepared::Queued(queued) = prepare_backup(ctx, &g, BackupKind::Manual, t(2), remote_view(provider, KEY)).unwrap() else { panic!() };
+    assert!(queue.blobs_dir(KEY).unwrap().read_dir().map_or(true, |mut d| d.next().is_none()), "B2 counts on the stored blob");
+    let (outcome, known) = send_queued_known(ctx, KEY, queued).unwrap();
+    assert_eq!(outcome.state, BackupState::Ok);
+    let later = SystemTime::now() + std::time::Duration::from_secs(25 * 60 * 60);
+    assert!(caches.cleanup.due(KEY, later));
+    provider.hide_newest_once.store(true, Ordering::SeqCst);
+    (level1, known)
+}
+
+#[test]
+fn a_due_cleanup_right_after_an_upload_keeps_the_blobs_an_unlisted_new_backup_needs() {
+    set_blob_grace_for_this_thread(BLOB_GRACE);
+    let later = SystemTime::now() + std::time::Duration::from_secs(25 * 60 * 60);
+    // Given what the upload knows is stored.
+    {
+        let f = fixture();
+        let provider = LagsOnce { inner: LocalFolderProvider::new(&f.dest).unwrap(), hide_newest_once: AtomicBool::new(false) };
+        let queue = PendingQueue::new(f.home.join("queue"));
+        let caches = Caches::new(&f.home.join("cache"));
+        let ctx = BackupContext { queue: Some(&queue), ..ctx(&f, &provider, None, 10) };
+        let ctx = BackupContext { caches: Some(&caches), ..ctx };
+        let (level1, known) = lagging_cleanup_setup(&f, &provider, &ctx, &queue, &caches);
+        collect_garbage_if_due(&ctx, KEY, later, &known).unwrap();
+        assert!(key_blobs(&f).contains_key(&level1), "the blob the new backup counts on survives");
+    }
+    // Given nothing but the listing the upload left behind.
+    {
+        let f = fixture();
+        let provider = LagsOnce { inner: LocalFolderProvider::new(&f.dest).unwrap(), hide_newest_once: AtomicBool::new(false) };
+        let queue = PendingQueue::new(f.home.join("queue"));
+        let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+        let ctx = BackupContext { queue: Some(&queue), ..cached_ctx(&f, &provider, None, &caches, &views) };
+        let (level1, _) = lagging_cleanup_setup(&f, &provider, &ctx, &queue, &caches);
+        collect_garbage_if_due(&ctx, KEY, later, &[]).unwrap();
+        assert!(key_blobs(&f).contains_key(&level1), "the remembered listing counts too");
+        // A delete right after, with the listing still behind: the same.
+        let mut g = game(&[&f.saves]);
+        g.backup_key = KEY.into();
+        let (list, _) = list_backups(&ctx, &g);
+        let level2 = list.iter().find(|b| b.created_at == iso(t(1))).unwrap().id.clone();
+        provider.hide_newest_once.store(true, Ordering::SeqCst);
+        delete_backup(&ctx, &g, &level2).unwrap();
+        assert!(key_blobs(&f).contains_key(&level1), "nor does a delete's clean-up drop it");
+    }
+    set_blob_grace_for_this_thread(std::time::Duration::ZERO);
+}
+
+#[test]
+fn incomplete_queued_backups_take_no_part_in_retention() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    provider.offline.store(true, Ordering::SeqCst);
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &provider, Some(&queue), 2);
+    let g = game(&[&f.saves]);
+    let healthy = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let mut broken = Vec::new();
+    for i in 1..4 {
+        write(&f.saves.join("slot1.sav"), format!("level {}", i + 10).as_bytes());
+        let b = create_backup(&ctx, &g, BackupKind::Manual, t(i)).unwrap().backup.unwrap();
+        if i < 3 {
+            queue.mark_incomplete("Test Game", &b.file_name).unwrap();
+            broken.push(b.file_name);
+        }
+    }
+    let names: Vec<String> = queue.list("Test Game").unwrap().into_iter().map(|b| b.file_name).collect();
+    assert!(names.contains(&healthy.file_name), "a healthy waiting backup is not pushed out by incomplete ones: {names:?}");
+    for b in &broken {
+        assert!(names.contains(b), "an incomplete backup is never pruned: {names:?}");
+    }
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(queue.count(), 2, "two healthy backups wait");
+}
+
+#[test]
+fn an_old_zip_restore_refuses_when_a_replaced_file_was_rewritten_while_the_safety_backup_read_it() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let g = game(&[&f.saves]);
+    let zip = legacy_zip_backup(&f, &provider, &g, t(0));
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let slot = f.saves.join("slot1.sav");
+    let poked = AtomicBool::new(false);
+    let poke = |p: Progress| {
+        if p.stage == Stage::Zipping && p.done > 0 && p.done == p.total && !poked.swap(true, Ordering::SeqCst) {
+            let was = fs::metadata(&slot).unwrap().modified().unwrap();
+            fs::write(&slot, b"level 9").unwrap();
+            fs::OpenOptions::new().write(true).open(&slot).unwrap().set_times(fs::FileTimes::new().set_modified(was)).unwrap();
+        }
+    };
+    let ctx = BackupContext { progress: Some(&poke), ..ctx(&f, &provider, None, 10) };
+    let err = restore_backup(&ctx, &g, &zip.id, t(2));
+    assert!(poked.load(Ordering::SeqCst));
+    assert!(matches!(&err, Err(Error::Other(m)) if m.contains("changed while the restore was being prepared")), "{err:?}");
+    assert_eq!(fs::read(&slot).unwrap(), b"level 9", "what the game wrote is not replaced");
+    assert!(no_staging_left(&f.saves));
+}
+
+/// [`stale_queued_backup`], put right: the queued backup is kept as incomplete.
+fn incomplete_queued_backup(key: &str) -> (Fixture, Flaky, PendingQueue, Game, String) {
+    let (f, provider, queue, g, name) = stale_queued_backup(key);
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+    assert_eq!(repair_queued(&ctx, &g, t(2)).unwrap().incomplete.len(), 1);
+    (f, provider, queue, g, name)
+}
+
+#[test]
+fn an_incomplete_backup_is_refused_whole_before_any_safety_backup() {
+    let key = "Refused Whole Game";
+    let (f, provider, queue, g, name) = incomplete_queued_backup(key);
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+    write(&f.saves.join("slot1.sav"), b"level 5, never backed up");
+    let (queued, stored) = (queue.list(key).unwrap().len(), provider.list(key).unwrap().len());
+    let id = format!("{PENDING_PREFIX}{name}");
+    let err = restore_backup(&ctx, &g, &id, t(3)).unwrap_err().to_string();
+    assert!(err.contains("Browse files") && err.contains("Nothing was changed"), "{err}");
+    assert_eq!((queue.list(key).unwrap().len(), provider.list(key).unwrap().len()), (queued, stored), "no safety backup was taken");
+    // Choosing a file it no longer has: the same.
+    let err = restore_files(&ctx, &g, &id, &[RestorePick { source: 0, path: "profile/settings.ini".into() }], t(4)).unwrap_err().to_string();
+    assert!(err.contains("missing from this incomplete backup"), "{err}");
+    assert_eq!((queue.list(key).unwrap().len(), provider.list(key).unwrap().len()), (queued, stored));
+    // A file it does have restores.
+    restore_files(&ctx, &g, &id, &[RestorePick { source: 0, path: "slot1.sav".into() }], t(5)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
+}
+
+#[test]
+fn an_incomplete_backup_exports_every_file_it_still_has() {
+    let key = "Export Incomplete Game";
+    let (f, provider, queue, g, name) = incomplete_queued_backup(key);
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+    let id = format!("{PENDING_PREFIX}{name}");
+    let contents = backup_contents(&ctx, &g, &id).unwrap();
+    assert_eq!(contents.files.iter().map(|c| (c.path.as_str(), c.missing)).collect::<Vec<_>>(), [("profile/settings.ini", true), ("slot1.sav", false)]);
+    let into = export_dir(&f);
+    let folder = export_backup(&ctx, &g, &id, &into, ExportFormat::Folder).unwrap();
+    assert_eq!(folder.files, 1);
+    assert_eq!(fs::read(Path::new(&folder.path).join("slot1.sav")).unwrap(), b"level 2");
+    assert!(!Path::new(&folder.path).join("profile").exists());
+    let zipped = export_backup(&ctx, &g, &id, &into, ExportFormat::Zip).unwrap();
+    assert_eq!(zipped.files, 1);
+    let archive = zip::ZipArchive::new(fs::File::open(&zipped.path).unwrap()).unwrap();
+    assert_eq!(archive.len(), 1);
 }

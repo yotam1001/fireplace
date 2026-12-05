@@ -72,13 +72,15 @@ impl CleanupMarks {
         Self::write(&path, &Mark { due_after: next.map(format), blocked: None });
     }
 
-    /// A clean-up could not finish: try again from `retry`. `blocked` names the file that
-    /// stopped it, if one did; a file not named before is kept for [`take_new_blocks`](Self::take_new_blocks).
-    pub fn failed(&self, key: &str, retry: SystemTime, blocked: Option<&str>) {
+    /// A clean-up could not finish (at `now`): try again from `retry`. `blocked` names the
+    /// file that stopped it, if one did; a file not named before is kept for
+    /// [`take_new_blocks`](Self::take_new_blocks). An earlier time already marked stands
+    /// only while it is still to come: one that has passed is what just failed.
+    pub fn failed(&self, key: &str, now: SystemTime, retry: SystemTime, blocked: Option<&str>) {
         let Some(path) = self.path(key) else { return };
         let mark = Self::read(&path);
         let due = match mark.due_after.as_deref().and_then(parse) {
-            Some(earlier) if earlier < retry => earlier,
+            Some(earlier) if earlier > now && earlier < retry => earlier,
             _ => retry,
         };
         if let Some(file) = blocked {
@@ -127,16 +129,29 @@ mod tests {
         marks.done("Game", Some(now + Duration::from_secs(3600)));
         assert!(!marks.due("Game", now));
         assert_eq!(marks.due_keys(now + Duration::from_secs(3601)), ["Game"]);
-        marks.failed("Game", now + Duration::from_secs(7200), Some("Game/a.snapshot.json"));
+        marks.failed("Game", now, now + Duration::from_secs(7200), Some("Game/a.snapshot.json"));
         assert!(marks.due("Game", now + Duration::from_secs(3601)), "the earlier time stands");
-        marks.failed("Game", now, Some("Game/a.snapshot.json"));
+        marks.failed("Game", now, now, Some("Game/a.snapshot.json"));
         assert_eq!(marks.take_new_blocks(), [("Game".to_string(), "Game/a.snapshot.json".to_string())], "told once");
         // A new start knows the file already.
         let again = CleanupMarks::new(dir.path().join("cleanup"));
-        again.failed("Game", now, Some("Game/a.snapshot.json"));
+        again.failed("Game", now, now, Some("Game/a.snapshot.json"));
         assert!(again.take_new_blocks().is_empty());
         again.done("Game", None);
         assert!(!again.due("Game", now + Duration::from_secs(1_000_000)), "nothing left: no mark");
         assert!(fs::read_dir(dir.path().join("cleanup")).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_failed_cleanup_past_its_due_time_waits_for_the_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = CleanupMarks::new(dir.path().join("cleanup"));
+        let now = SystemTime::now();
+        // Due an hour ago; it runs now and is stopped by an unreadable file.
+        marks.done("Game", Some(now - Duration::from_secs(3600)));
+        assert!(marks.due("Game", now));
+        marks.failed("Game", now, now + Duration::from_secs(3600), Some("Game/a.snapshot.json"));
+        assert!(!marks.due("Game", now + Duration::from_secs(60)), "not tried again every tick");
+        assert!(marks.due("Game", now + Duration::from_secs(3600)), "tried again at the retry time");
     }
 }

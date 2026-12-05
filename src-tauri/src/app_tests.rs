@@ -1723,3 +1723,63 @@ fn a_backup_file_that_stops_the_cleanup_is_named_once() {
     r.ctx.delete_backup(&r.id, &second.id).unwrap();
     assert!(notices_of(&r, "cleanupBlocked").is_empty());
 }
+
+#[test]
+fn an_incomplete_waiting_backup_is_never_reported_as_waiting_or_uploaded() {
+    // Deleting the healthy one leaves only an incomplete one: nothing is "waiting".
+    let r = rig("/c exit");
+    let healthy = r.ctx.backup(&r.id, BackupKind::Auto).unwrap().backup.unwrap();
+    r.save("level 2");
+    let broken = r.ctx.backup(&r.id, BackupKind::Auto).unwrap().backup.unwrap();
+    let key = r.game().backup_key;
+    r.ctx.queue.mark_incomplete(&key, &broken.file_name).unwrap();
+    r.ctx.delete_backup(&r.id, &healthy.id).unwrap();
+    assert_eq!(r.status(), None, "not 'waiting to upload': {:?}", r.status());
+
+    // A round of uploads that sends nothing (the only waiting backup turned out
+    // incomplete) does not say it was uploaded.
+    let r = rig("/c exit");
+    let queued = r.ctx.backup(&r.id, BackupKind::Auto).unwrap().backup.unwrap();
+    assert_eq!(r.status().unwrap().state, BackupState::Queued);
+    r.ctx.queue.mark_incomplete(&r.game().backup_key, &queued.file_name).unwrap();
+    r.use_local_folder();
+    wait_until("a round of uploads", || r.ctx.flush_uploads().unwrap().error.is_none());
+    let status = r.status();
+    assert!(status.as_ref().is_none_or(|s| s.message != "The queued backup has been uploaded."), "{status:?}");
+    assert_eq!(status, None, "no healthy backup anywhere");
+}
+
+#[test]
+fn a_drive_destination_is_told_apart_by_folder_case_and_oauth_client() {
+    let drive = |client: &str, email: &str, folder: &str| Settings {
+        destination: Destination::Gdrive,
+        gdrive_client_id: client.into(),
+        gdrive_account_email: email.into(),
+        gdrive_root_folder: folder.into(),
+        ..Default::default()
+    };
+    let id = |s: &Settings| AppCtx::destination_identity(s).unwrap();
+    let base = id(&drive("client-a", "Me@Example.com", "Fireplace Backups"));
+    assert_eq!(base, id(&drive("client-a", "me@example.com", "Fireplace Backups")), "an email address is not told apart by case");
+    assert_ne!(base, id(&drive("client-a", "me@example.com", "fireplace backups")), "Drive folder names are case-sensitive");
+    assert_ne!(base, id(&drive("client-b", "me@example.com", "Fireplace Backups")), "another OAuth client sees other files");
+    // What an earlier build recorded never matches: such a backup is held, not judged lost.
+    assert_ne!(base, "drive:me@example.com:fireplace backups");
+}
+
+#[test]
+fn a_backup_lists_the_backup_folder_again_when_it_is_renamed_before_the_claim() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    // Right before the backup claims the game, its backups move to another folder name.
+    let (ctx, id) = (Arc::downgrade(&r.ctx), r.id.clone());
+    *r.ctx.before_claim.lock().unwrap() = Some(Box::new(move || {
+        let patch = GamePatch { backup_key: Some("Moved Key".into()), ..Default::default() };
+        ctx.upgrade().unwrap().update_game(&id, &patch).unwrap();
+    }));
+    let out = r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    assert_eq!(out.state, BackupState::Ok, "the new folder holds nothing yet, so this is no 'nothing changed': {}", out.message);
+    let stored = fs::read_dir(r.dest.join("Moved Key")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".snapshot.json")).count();
+    assert_eq!(stored, 1);
+}

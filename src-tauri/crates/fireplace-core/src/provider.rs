@@ -671,6 +671,17 @@ impl PendingQueue {
                 }
             }
         }
+        // Markers left beside a backup that is gone (a delete cut short, or an older
+        // version that did not remove them).
+        if let Ok(read) = fs::read_dir(&dir) {
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let of = name.strip_suffix(INCOMPLETE_SUFFIX).or_else(|| name.strip_suffix(DESTINATION_SUFFIX));
+                if of.is_some_and(|b| is_backup_file_name(b) && !dir.join(b).is_file()) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         let _ = fs::remove_dir(&blobs);
         let _ = fs::remove_dir(&dir);
         Ok(())
@@ -739,18 +750,21 @@ impl PendingQueue {
         for key in self.game_keys() {
             let Ok(read) = fs::read_dir(self.root.join(&key)) else { continue };
             let (mut count, mut bytes) = (0usize, 0u64);
-            let mut incomplete = 0usize;
+            let mut files = std::collections::BTreeSet::new();
+            let mut incomplete = std::collections::BTreeSet::new();
             for entry in read.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if is_backup_file_name(&name) {
                     count += 1;
                     bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                } else if name.strip_suffix(INCOMPLETE_SUFFIX).is_some_and(is_backup_file_name) {
-                    incomplete += 1;
+                    files.insert(name);
+                } else if let Some(of) = name.strip_suffix(INCOMPLETE_SUFFIX).filter(|b| is_backup_file_name(b)) {
+                    incomplete.insert(of.to_string());
                 }
             }
-            // Backups that will never be sent are not waiting for anything.
-            let count = count.saturating_sub(incomplete);
+            // Backups that will never be sent are not waiting for anything. A marker
+            // whose backup is gone stands for nothing.
+            let count = count - incomplete.intersection(&files).count();
             if count > 0 {
                 bytes += list_blob_dir(&self.root.join(&key).join(BLOBS_DIR)).map(|b| b.values().sum()).unwrap_or(0);
                 out.insert(key, (count, bytes));
@@ -791,6 +805,28 @@ impl PendingQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markers_whose_backup_is_gone_count_for_nothing_and_are_tidied() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = PendingQueue::new(dir.path().join("queue"));
+        let (a, b) = ("20260102T030405Z_manual_ab12cd34.zip", "20260102T030406Z_manual_ab12cd35.zip");
+        let game = dir.path().join("queue").join("Game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(a), b"zip").unwrap();
+        // `b` is gone; its markers were left behind.
+        fs::write(game.join(format!("{b}{INCOMPLETE_SUFFIX}")), b"").unwrap();
+        fs::write(game.join(format!("{b}{DESTINATION_SUFFIX}")), b"folder:x").unwrap();
+        assert_eq!(queue.stats().get("Game").map(|s| s.0), Some(1), "the healthy backup still counts as waiting");
+        queue.collect_garbage("Game").unwrap();
+        assert!(!game.join(format!("{b}{INCOMPLETE_SUFFIX}")).exists() && !game.join(format!("{b}{DESTINATION_SUFFIX}")).exists());
+        queue.mark_incomplete("Game", a).unwrap();
+        queue.set_destination("Game", a, "folder:x").unwrap();
+        queue.collect_garbage("Game").unwrap();
+        assert!(game.join(format!("{a}{INCOMPLETE_SUFFIX}")).is_file(), "a live backup's markers stay");
+        assert_eq!(queue.destination("Game", a).as_deref(), Some("folder:x"));
+        assert!(queue.stats().is_empty(), "an incomplete backup is not waiting");
+    }
 
     #[test]
     fn backup_file_names_are_strict() {

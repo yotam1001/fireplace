@@ -716,18 +716,26 @@ impl AppCtx {
         }
     }
 
-    /// Which destination is set: its kind and place (the folder; the Google account and
-    /// Drive folder). Recorded with queued backups, so that one is never judged by what a
-    /// different destination holds. `None` when nothing is set up, or it is not known.
-    fn destination_identity(settings: &Settings) -> Option<String> {
+    /// Which destination is set: its kind and place (the folder; the Google account, the
+    /// OAuth client and the Drive folder). Recorded with queued backups, so that one is
+    /// never judged by what a different destination holds. `None` when nothing is set up,
+    /// or it is not known.
+    ///
+    /// Folder paths are compared without case (Windows paths are), Drive folder names
+    /// with it (Drive's are not). The client id is part of it: with the `drive.file`
+    /// scope each OAuth client sees only the files it made, so another client id is
+    /// another destination. Queued backups recorded in an earlier form of this (without
+    /// the client id) never match, so they are held, never judged lost.
+    pub(crate) fn destination_identity(settings: &Settings) -> Option<String> {
         match settings.destination {
             Destination::Local if !settings.local_folder.trim().is_empty() => {
                 Some(format!("folder:{}", settings.local_folder.trim().trim_end_matches(['\\', '/']).to_lowercase()))
             }
             Destination::Gdrive if !settings.gdrive_account_email.trim().is_empty() => Some(format!(
-                "drive:{}:{}",
+                "drive2:{}:{}:{}",
+                settings.gdrive_client_id.trim(),
                 settings.gdrive_account_email.trim().to_lowercase(),
-                settings.gdrive_root_folder.trim().to_lowercase()
+                settings.gdrive_root_folder.trim()
             )),
             _ => None,
         }
@@ -1250,7 +1258,7 @@ impl AppCtx {
         self.spawn_media_upgrade();
         // Clean-ups left for later (blobs too new to delete then) that are due by now.
         let ctx = Arc::clone(self);
-        std::thread::spawn(move || ctx.run_due_cleanups());
+        std::thread::spawn(move || ctx.run_due_cleanups(&[]));
         self.emit();
     }
 
@@ -1549,22 +1557,31 @@ impl AppCtx {
                                 skipped_links: Vec::new(),
                             });
                         }
-                        (busy, list(&self.game(id)?))
+                        let game = self.game(id)?;
+                        (busy, (list(&game), game.backup_key))
                     }
                     // Taken while the game runs, by the session timer: never waits, and
                     // never holds up anything else (it simply tries again next time).
                     BackupKind::Session => {
                         let busy = self.begin(id).inspect_err(|_| refused = true)?;
-                        (busy, list(&self.game(id)?))
+                        let game = self.game(id)?;
+                        (busy, (list(&game), game.backup_key))
                     }
                     _ => {
                         // Asked before the game is held (the claim re-checks that it is closed).
-                        let remote = list(&game);
+                        let remote = (list(&game), game.backup_key.clone());
+                        self.before_claim();
                         (self.begin_while_closed(id, RUNNING).inspect_err(|_| refused = true)?, remote)
                     }
                 };
                 // Read after the wait: the save folders may have been edited in the meantime.
                 let game = self.game(id)?;
+                // A listing of another backup folder (the game's was renamed meanwhile)
+                // says nothing about this one: list it again.
+                let remote = match remote {
+                    (_, listed) if listed != game.backup_key => list(&game),
+                    (remote, _) => remote,
+                };
                 self.settle_restores(&game, false)?;
                 let prepared = backup::prepare_backup(ctx, &game, kind, Utc::now(), remote)?;
                 self.queue_changed();
@@ -1574,17 +1591,20 @@ impl AppCtx {
                 Prepared::Skipped(outcome) => {
                     if self.caches.cleanup.due(&key, SystemTime::now()) {
                         let _uploading = self.begin_upload(id);
-                        self.cleanup_if_due(ctx, &key);
+                        self.cleanup_if_due(ctx, &key, &[]);
                     }
                     Ok(outcome)
                 }
                 Prepared::Queued(queued) => {
                     let _uploading = self.begin_upload(id);
-                    let sent = backup::send_queued(ctx, &key, queued);
-                    if sent.as_ref().is_ok_and(|o| o.state == BackupState::Ok) {
-                        self.cleanup_if_due(ctx, &key);
+                    let (outcome, known) = backup::send_queued_known(ctx, &key, queued)?;
+                    // The backup just sent may not be listed yet: the clean-up counts it as
+                    // stored, and is left for next time if it is somehow not among `known`.
+                    let sent = outcome.backup.as_ref().map(|b| b.id.as_str());
+                    if outcome.state == BackupState::Ok && sent.is_some_and(|id| known.iter().any(|b| b.id == id)) {
+                        self.cleanup_if_due(ctx, &key, &known);
                     }
-                    sent
+                    Ok(outcome)
                 }
             }
         });
@@ -1745,7 +1765,8 @@ impl AppCtx {
     /// the newest remaining backup, or none.
     fn refresh_status_from(&self, game: &Game, (backups, error): (Vec<BackupSummary>, Option<Error>)) {
         let previous = self.game(&game.id).ok().and_then(|g| g.last_backup);
-        let next = match backups.first() {
+        // A backup kept as incomplete is not waiting for anything, nor does it hold the saves.
+        let next = match backups.iter().find(|b| !b.incomplete) {
             Some(newest) if newest.pending => {
                 let reason = previous.as_ref().and_then(|p| p.queue_reason).or(Some(match &error {
                     Some(e) if e.is_not_set_up() => QueueReason::NotSetUp,
@@ -1859,6 +1880,7 @@ impl AppCtx {
             report.failures.extend(again.failures);
             report.uploaded += again.uploaded;
             report.uploaded_keys.extend(again.uploaded_keys);
+            report.stored.extend(again.stored);
             report.remaining = again.remaining;
             report.needs_reconnect |= again.needs_reconnect;
             report.error = report.failures.first().map(|f| f.message.clone());
@@ -1888,7 +1910,17 @@ impl AppCtx {
                 let was_waiting = current.as_ref().is_some_and(|s| matches!(s.state, BackupState::Queued));
                 let went_up = report.uploaded_keys.contains(&game.backup_key);
                 let none_left = !self.queue_stats().contains_key(&game.backup_key);
-                ((was_waiting || went_up) && none_left).then(|| status(BackupState::Ok, "The queued backup has been uploaded.", None))
+                if went_up && none_left {
+                    Some(status(BackupState::Ok, "The queued backup has been uploaded.", None))
+                } else if was_waiting && none_left {
+                    // Nothing went up, yet nothing waits any more (what waited was found
+                    // incomplete, or was deleted): say how things really stand.
+                    let listed = self.with_ctx(None, |ctx| backup::list_backups(ctx, game));
+                    self.refresh_status_from(game, listed);
+                    None
+                } else {
+                    None
+                }
             };
             if let Some(next) = next {
                 // Do not rewrite an identical status every round.
@@ -1898,7 +1930,7 @@ impl AppCtx {
             }
         }
         self.emit();
-        self.run_due_cleanups();
+        self.run_due_cleanups(&report.stored);
         Ok(report)
     }
 
@@ -1955,7 +1987,9 @@ impl AppCtx {
     /// Run every clean-up of stored files that was left for later and is due now (see
     /// [`backup::collect_garbage_if_due`]): at start, after each round of uploads, and
     /// now and then. A game that is busy or uploading right now is left for next time.
-    pub(crate) fn run_due_cleanups(&self) {
+    /// `stored`: `(game key, backup)` known to be stored though perhaps not listed yet
+    /// (what the same operation has just uploaded), counted as needing their blobs.
+    pub(crate) fn run_due_cleanups(&self, stored: &[(String, StoredBackup)]) {
         if !Self::destination_ready(&self.settings(), &self.drive_status()) {
             return;
         }
@@ -1974,13 +2008,15 @@ impl AppCtx {
                 // A game since removed: its stored files are still cleaned up.
                 None => None,
             };
-            self.with_ctx(None, |ctx| self.cleanup_if_due(ctx, &key));
+            let also: Vec<StoredBackup> = stored.iter().filter(|(k, _)| *k == key).map(|(_, b)| b.clone()).collect();
+            self.with_ctx(None, |ctx| self.cleanup_if_due(ctx, &key, &also));
         }
     }
 
-    /// One game's clean-up, if it is due. Call with the game's upload slot held.
-    fn cleanup_if_due(&self, ctx: &BackupContext, key: &str) {
-        if let Err(e) = backup::collect_garbage_if_due(ctx, key, SystemTime::now()) {
+    /// One game's clean-up, if it is due. Call with the game's upload slot held. `also`:
+    /// backups known to be stored, listed yet or not.
+    fn cleanup_if_due(&self, ctx: &BackupContext, key: &str, also: &[StoredBackup]) {
+        if let Err(e) = backup::collect_garbage_if_due(ctx, key, SystemTime::now(), also) {
             crate::logging::warn(format!("A clean-up of stored files for {key} did not finish: {e}"));
         }
     }
@@ -2003,7 +2039,7 @@ impl AppCtx {
                     // Runs the clean-ups that are due as well.
                     let _ = ctx.flush_uploads();
                 } else {
-                    ctx.run_due_cleanups();
+                    ctx.run_due_cleanups(&[]);
                 }
                 std::thread::sleep(Duration::from_secs(300));
             }
@@ -2540,13 +2576,14 @@ fn incomplete_notice(game: &str, label: &str, repair: &Repair) -> String {
     let one = repair.incomplete.len() == 1;
     let what = if one { "A backup".to_string() } else { format!("{} backups", repair.incomplete.len()) };
     let (it, its) = if one { ("It stays", "it has") } else { ("They stay", "they have") };
+    let whole = if one { "It cannot be restored whole" } else { "They cannot be restored whole" };
     let instead = match &repair.replacement {
         Replacement::Queued(_) => "Fireplace backed up the saves as they are now, and sends that backup instead.",
         Replacement::AlreadyStored => "The saves as they are now are already backed up, so no new backup was needed.",
         Replacement::NoSaveFiles | Replacement::None => "There are no save files to back up in their place right now.",
     };
     format!(
-        "{what} of {game} waiting on this PC can no longer be sent whole: some of the files {} needed were removed from {label} meanwhile (most likely by Fireplace on another PC), and they are not in the save folders any more. {instead} {it} on this PC, marked incomplete and not sent; the files {its} can still be browsed, restored or exported.",
+        "{what} of {game} waiting on this PC can no longer be sent whole: some of the files {} needed were removed from {label} meanwhile (most likely by Fireplace on another PC), and they are not in the save folders any more. {instead} {it} on this PC, marked incomplete and not sent. {whole}; the files {its} left can still be restored with Browse files on the Saves tab, or exported.",
         if one { "it" } else { "they" }
     )
 }

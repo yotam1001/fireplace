@@ -124,6 +124,10 @@ pub struct ContentFile {
     pub path: String,
     pub size: u64,
     pub modified_ms: Option<i64>,
+    /// Its content is gone everywhere (only in a backup kept as incomplete): it cannot
+    /// be restored or exported.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -155,7 +159,23 @@ pub fn backup_contents(ctx: &BackupContext, game: &Game, backup_id: &str) -> Res
         return Err(Error::validation("Browsing is not available for older backups (made by Fireplace 0.1). They can still be restored or exported whole."));
     }
     let m = manifest_of(ctx, key, &found, &ctx.work_dir.join("browse"))?;
-    let mut files: Vec<ContentFile> = m.files.iter().map(|f| ContentFile { source: f.source, path: f.path.clone(), size: f.size, modified_ms: f.modified_ms }).collect();
+    // In a backup kept as incomplete, which files are gone: neither kept on this PC nor
+    // at the destination. Not known while the destination cannot be asked: none then.
+    let gone: BTreeSet<String> = match (found.meta.incomplete, ctx.queue) {
+        (true, Some(q)) => {
+            let queued = snapshot::list_blob_dir(&q.blobs_dir(key)?)?;
+            match listing(ctx, key) {
+                Ok(view) => m.blob_hashes().into_iter().filter(|h| !queued.contains_key(h) && !view.blobs.contains_key(h)).collect(),
+                Err(_) => BTreeSet::new(),
+            }
+        }
+        _ => BTreeSet::new(),
+    };
+    let mut files: Vec<ContentFile> = m
+        .files
+        .iter()
+        .map(|f| ContentFile { source: f.source, path: f.path.clone(), size: f.size, modified_ms: f.modified_ms, missing: gone.contains(&f.sha256) })
+        .collect();
     files.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase())));
     Ok(BackupContents { sources: local_folders(ctx, game, &m.base.sources), files })
 }
