@@ -15,39 +15,13 @@ import { TitleBar } from './components/TitleBar'
 import { UpdateNotice } from './components/Updates'
 import { showUpdateNotice, useUpdateStatus } from './lib/updates'
 import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
-import { saveHealth, shareUnchanged, sortGames, uploadingIds, visibleGames } from './lib/library'
-import { recordUnlock } from './lib/achievementStore'
+import { saveHealth, sortGames, uploadingIds, visibleGames } from './lib/library'
+import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
-import { recordProgress, retainProgress } from './lib/progress'
+import { retainProgress } from './lib/progress'
 import type { AppState, Game } from './types'
 
 export type View = { kind: 'library' } | { kind: 'game'; id: string } | { kind: 'saves' } | { kind: 'settings' } | { kind: 'welcome' }
-
-function useAppState(): { state: AppState | null; error: string | null } {
-  const [state, setState] = useState<AppState | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    const unlisten: (() => void)[] = []
-    const keep = (fn: () => void) => {
-      if (alive) unlisten.push(fn)
-      else fn()
-    }
-    // Games that did not change keep their object, so only what changed re-renders.
-    const accept = (next: AppState) => alive && setState((previous) => shareUnchanged(previous, next))
-    api.onStateChanged(accept).then(keep).catch((e) => alive && setError(errorText(e)))
-    // Progress is a convenience: if the event is unavailable the bars simply stay indeterminate.
-    api.onProgress(recordProgress).then(keep).catch(() => undefined)
-    // An achievement earned while a game runs: announced as a toast and shown on the open page.
-    api.onAchievementUnlocked(recordUnlock).then(keep).catch(() => undefined)
-    api.getState().then(accept).catch((e) => alive && setError(errorText(e)))
-    return () => {
-      alive = false
-      unlisten.forEach((fn) => fn())
-    }
-  }, [])
-  return { state, error }
-}
 
 /** Development only: `?view=game:<name>&modal=edit&q=…&scroll=<id>&layout=list` opens the app in a given place. */
 function devLink(): { view?: string; modal?: string; q?: string; scroll?: string; layout?: string; tab?: string } {

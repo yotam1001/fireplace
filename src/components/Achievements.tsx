@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { api } from '../api'
 import { formatRelative } from '../format'
 import { dismissUnlock, refreshAchievements, useAchievementList, useUnlockQueue } from '../lib/achievementStore'
 import {
@@ -8,7 +7,8 @@ import {
   type AchievementFilter, type AchievementSort
 } from '../lib/achievements'
 import type { Achievement, AppState, Game } from '../types'
-import { Thumb, useLoaded, useSeen } from './Cover'
+import { achievementIconUrl } from '../lib/media'
+import { Thumb, useSeen } from './Cover'
 import { useGameActions } from './GameActions'
 import { Ember, Icon, Menu, Notice, Spinner } from './ui'
 
@@ -35,17 +35,28 @@ export function ArchMeter({ fraction, size = 76, children, label }: { fraction: 
   )
 }
 
+/** Icons that would not load this session: the trophy stands in, and they are not asked for again. */
+const missingIcons = new Set<string>()
+
 /**
  * An achievement's icon: colour when unlocked, grey when locked. It is only asked for once it
- * comes near the viewport, and it is kept in the same bounded cache as the cover art.
+ * comes near the viewport. `appId` (the game's Steam app id) versions the URL, so the web view may
+ * keep the image; without it the image is checked each time.
  */
-export function AchievementIcon({ gameId, achievement, masked = false, eager = false, className = '' }: { gameId: string; achievement: Achievement; masked?: boolean; eager?: boolean; className?: string }) {
+export function AchievementIcon({ gameId, appId, achievement, masked = false, eager = false, className = '' }: { gameId: string; appId?: number | null; achievement: Achievement; masked?: boolean; eager?: boolean; className?: string }) {
   const [ref, seen] = useSeen<HTMLSpanElement>()
   const wanted = (eager || seen) && !masked
-  const icon = useLoaded<string>(wanted ? `${gameId}|ach|${achievement.id}|${achievement.unlocked ? 1 : 0}` : null, () => api.getAchievementIcon(gameId, achievement.id, achievement.unlocked))
+  const src = wanted ? achievementIconUrl(gameId, achievement.id, achievement.unlocked, appId) : null
+  const [, setFailed] = useState(0)
+  const usable = src && !missingIcons.has(src) ? src : null
+  const fail = () => {
+    if (!src) return
+    missingIcons.add(src)
+    setFailed((n) => n + 1)
+  }
   return (
     <span ref={ref} className={`ach-icon${achievement.unlocked ? ' is-unlocked' : ''}${isRare(achievement.globalPercent) && achievement.unlocked ? ' is-rare' : ''} ${className}`} aria-hidden="true">
-      {masked ? <Icon name="lock" size={18} /> : icon.value ? <img src={icon.value} alt="" draggable={false} /> : <Icon name="trophy" size={20} />}
+      {masked ? <Icon name="lock" size={18} /> : usable ? <img src={usable} alt="" draggable={false} decoding="async" onError={fail} /> : <Icon name="trophy" size={20} />}
     </span>
   )
 }
@@ -55,13 +66,13 @@ function unlockedWhen(a: Achievement): string {
   return a.unlockedAt ? `Unlocked ${formatRelative(a.unlockedAt).replace(/^(Just now|Yesterday)$/, (m) => m.toLowerCase())}` : 'Unlocked'
 }
 
-function AchievementRow({ gameId, a, revealed }: { gameId: string; a: Achievement; revealed: boolean }) {
+function AchievementRow({ gameId, appId, a, revealed }: { gameId: string; appId?: number; a: Achievement; revealed: boolean }) {
   const masked = isMasked(a, revealed)
   const rarity = rarityLabel(a.globalPercent)
   const progress = !a.unlocked && a.progress && a.progress.max > 0 ? a.progress : null
   return (
     <li className={`ach${a.unlocked ? ' is-unlocked' : ' is-locked'}${masked ? ' is-masked' : ''}`}>
-      <AchievementIcon gameId={gameId} achievement={a} masked={masked} />
+      <AchievementIcon gameId={gameId} appId={appId} achievement={a} masked={masked} />
       <div className="ach-text">
         <strong className="ach-name">{masked ? 'Hidden achievement' : a.name}</strong>
         <span className="ach-desc">{masked ? 'Its details are kept back until you earn it.' : a.description || (a.hidden ? 'A hidden achievement; Steam gives no description.' : '')}</span>
@@ -266,7 +277,7 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
           <ul>
             {latest.map((a) => (
               <li key={a.id} className="ach-latest-item" title={a.description}>
-                <AchievementIcon gameId={game.id} achievement={a} eager />
+                <AchievementIcon gameId={game.id} appId={game.artwork?.appId} achievement={a} eager />
                 <span className="ach-latest-text">
                   <strong>{a.name}</strong>
                   <span>{a.unlockedAt ? formatRelative(a.unlockedAt) : 'Unlocked'}</span>
@@ -318,7 +329,7 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
       ) : (
         <ul className="ach-list">
           {visible.slice(0, shown).map((a) => (
-            <AchievementRow key={a.id} gameId={game.id} a={a} revealed={revealed} />
+            <AchievementRow key={a.id} gameId={game.id} appId={game.artwork?.appId} a={a} revealed={revealed} />
           ))}
         </ul>
       )}
@@ -367,7 +378,7 @@ export function AchievementsCard({ game, state }: { game: Game; state: AppState 
             <ul className="ach-mini">
               {latest.map((a) => (
                 <li key={a.id} title={a.description}>
-                  <AchievementIcon gameId={game.id} achievement={a} eager />
+                  <AchievementIcon gameId={game.id} appId={game.artwork?.appId} achievement={a} eager />
                   <span className="ach-latest-text">
                     <strong>{a.name}</strong>
                     <span>{a.unlockedAt ? formatRelative(a.unlockedAt) : 'Unlocked'}</span>
@@ -416,7 +427,7 @@ export function UnlockToasts({ games, onOpen }: { games: readonly Game[]; onOpen
           }}
           title="Open this game’s achievements"
         >
-          <AchievementIcon gameId={current.gameId} achievement={a} eager className="unlock-icon" />
+          <AchievementIcon gameId={current.gameId} appId={game?.artwork?.appId} achievement={a} eager className="unlock-icon" />
           <span className="unlock-text">
             <span className="unlock-kicker">
               Achievement unlocked

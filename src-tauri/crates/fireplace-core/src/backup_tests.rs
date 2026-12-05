@@ -41,6 +41,7 @@ pub(crate) fn game(save_folders: &[&Path]) -> Game {
         achievements: None,
         artwork_checked: false,
         pending_uploads: 0,
+        cover_tint: None,
     }
 }
 

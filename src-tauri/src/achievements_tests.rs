@@ -57,7 +57,7 @@ impl Rig {
         fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
         let game = self.ctx.add_game(&GameInput { name: name.into(), exe_path: exe.to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         if let Some(app_id) = app_id {
-            let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, icon: true, icon_checked: true, rev: "r1".into() };
+            let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, icon: true, icon_checked: true, rev: "r1".into(), tint: None };
             self.ctx.library.lock().unwrap().set_artwork(&game.id, Some(art)).unwrap();
         }
         self.ctx.game(&game.id).unwrap()
@@ -409,28 +409,44 @@ fn summaries_are_refreshed_in_the_background_and_the_batch_stops_when_steam_is_a
     let r = rig();
     r.steam.on("appid=11&", 200, steam_answer());
     r.steam.on("appid=12&", 200, steam_answer());
+    r.steam.on("appid=13&", 200, steam_answer());
+    r.steam.on("appid=14&", 200, steam_answer());
     let a = r.game("Game A", Some(11));
     let b = r.game("Game B", Some(12));
     let unmatched = r.game("Game C", None);
+    let idle = r.game("Game D", Some(13));
+    let never = r.game("Game E", Some(14));
+    let played = |id: &str, days: i64| {
+        r.ctx.library.lock().unwrap().set_last_played(id, Utc::now() - chrono::Duration::days(days)).unwrap();
+    };
+    played(&a.id, 1);
+    played(&b.id, 29);
+    played(&unmatched.id, 1);
+    played(&idle.id, 31);
     r.put(1, 11, r#"{"CH1": {"earned": true}, "CH2": {"earned": true}}"#);
-    // At start-up every game with an app id gets its summary.
+    // At start-up every game with an app id played in the last 30 days gets its summary.
     r.ctx.startup();
     r.settle();
     assert_eq!(r.summary(&a.id), Some((3, 2)));
     assert_eq!(r.summary(&b.id), Some((3, 0)));
     assert_eq!(r.summary(&unmatched.id), None);
-    assert_eq!(r.steam.count("GetGameAchievements"), 2, "one request per matched game, none for the unmatched one");
+    assert_eq!(r.steam.count("GetGameAchievements"), 2, "one request per recently played matched game, none for the unmatched one");
+    assert!(!r.steam.urls().iter().any(|u| u.contains("appid=13&") || u.contains("appid=14&")), "games not played lately are left alone: {:?}", r.steam.urls());
     assert!(r.steam.urls().iter().all(|u| !u.contains("Game A") && !u.contains("Game+") && !u.contains("Game%20") && !u.contains("Game B")), "no title leaves the machine");
     // The next start reads the lists from disk: no requests at all.
     r.ctx.startup();
     r.settle();
     assert_eq!(r.steam.count("GetGameAchievements"), 2);
+    // The others are still looked at when their page asks.
+    assert_eq!(r.ctx.get_achievements(&idle.id).unwrap().items.len(), 3);
+    assert_eq!(r.ctx.get_achievements(&never.id).unwrap().items.len(), 3);
 
     // Steam is limiting requests: the batch stops at the first refusal.
     let r = rig();
     r.steam.on("GetGameAchievements", 429, "");
     for (i, name) in ["One", "Two", "Three", "Four"].iter().enumerate() {
-        r.game(name, Some(100 + i as u32));
+        let game = r.game(name, Some(100 + i as u32));
+        r.ctx.library.lock().unwrap().set_last_played(&game.id, Utc::now()).unwrap();
     }
     r.ctx.startup();
     r.settle();

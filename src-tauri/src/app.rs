@@ -34,7 +34,6 @@ use crate::history::{PlaySession, SessionHistory};
 use crate::sessions::{Session, SessionLog, SessionProcess};
 use crate::{art, launch};
 
-pub const STATE_EVENT: &str = "state-changed";
 /// Carries a [`ProgressEvent`] while a backup, restore or upload is under way.
 pub const PROGRESS_EVENT: &str = "progress";
 
@@ -78,14 +77,9 @@ pub struct AppState {
     /// True when backups have somewhere to go (Drive connected, or a local folder chosen).
     /// While false, backups are still made; they wait on this PC (see `pending_uploads`).
     pub destination_ready: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CoverArt {
-    /// `image` for a user-picked cover, `icon` for the executable's own icon.
-    pub kind: &'static str,
-    pub data_url: String,
+    /// The number of the last state event this state includes (see `app_deltas.rs`).
+    /// Only meaningful in the answer to `get_state`.
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -213,6 +207,10 @@ pub struct AppCtx {
     queue_warning_bytes: AtomicU64,
     app: OnceLock<AppHandle>,
     hooks: OnceLock<Arc<dyn AppHooks>>,
+    /// What the interface was last told; state events are the difference from it.
+    emitter: Mutex<deltas::Baseline>,
+    #[cfg(test)]
+    emitted: Mutex<Vec<deltas::EmitRecord>>,
     #[cfg(test)]
     progress_seen: Mutex<Vec<ProgressEvent>>,
     /// How often the app decided "nothing is pending any more, exit now".
@@ -418,6 +416,9 @@ impl AppCtx {
             queue_warning_bytes: AtomicU64::new(QUEUE_WARNING_BYTES),
             app: OnceLock::new(),
             hooks: OnceLock::new(),
+            emitter: Mutex::new(deltas::Baseline::default()),
+            #[cfg(test)]
+            emitted: Mutex::new(Vec::new()),
             #[cfg(test)]
             progress_seen: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -434,9 +435,7 @@ impl AppCtx {
     pub fn emit(&self) {
         #[cfg(test)]
         self.check_emit_cannot_deadlock();
-        if let Some(app) = self.app.get() {
-            let _ = app.emit(STATE_EVENT, self.snapshot());
-        }
+        self.emit_deltas();
         if let Some(hooks) = self.hooks.get() {
             hooks.state_changed();
         }
@@ -584,6 +583,7 @@ impl AppCtx {
             queue_warning,
             notices: self.notices.lock().unwrap().clone(),
             destination_ready,
+            seq: 0,
         }
     }
 
@@ -886,28 +886,18 @@ impl AppCtx {
         self.data_dir.join("icons").join(format!("{id}.png"))
     }
 
-    pub fn get_cover(&self, id: &str) -> Result<Option<CoverArt>> {
-        let game = self.game(id)?;
-        if !game.cover_file.is_empty() {
-            if let Ok(bytes) = fs::read(self.data_dir.join("covers").join(&game.cover_file)) {
-                return Ok(Some(CoverArt { kind: "image", data_url: art::data_url("image/jpeg", &bytes) }));
-            }
-        }
-        let cached = self.icon_path(id);
-        if let Ok(bytes) = fs::read(&cached) {
-            return Ok(Some(CoverArt { kind: "icon", data_url: art::data_url("image/png", &bytes) }));
-        }
-        let Some(png) = art::extract_exe_icon_png(Path::new(&game.exe_path)) else { return Ok(None) };
-        let _ = fireplace_core::fsutil::write_atomic(&cached, &png);
-        Ok(Some(CoverArt { kind: "icon", data_url: art::data_url("image/png", &png) }))
-    }
-
     pub fn set_cover_from(&self, id: &str, source: &Path) -> Result<Game> {
         let before = self.game(id)?;
         // A fresh name per import so the UI never shows a stale cached image.
         let file = format!("{id}-{}.jpg", random_hex(4));
-        art::import_cover(source, &self.data_dir.join("covers").join(&file)).map_err(Error::Validation)?;
-        let game = self.library.lock().unwrap().set_cover(id, &file)?;
+        let dest = self.data_dir.join("covers").join(&file);
+        art::import_cover(source, &dest).map_err(Error::Validation)?;
+        let tint = fs::read(&dest).ok().and_then(|bytes| art::tint_of(&bytes));
+        let game = {
+            let mut library = self.library.lock().unwrap();
+            library.set_cover(id, &file)?;
+            library.set_cover_tint(id, &file, tint)?
+        };
         if !before.cover_file.is_empty() {
             let _ = fs::remove_file(self.data_dir.join("covers").join(&before.cover_file));
         }
@@ -1098,7 +1088,10 @@ impl AppCtx {
         // Achievement counts, for every game that has a Steam app id (does nothing when
         // achievements are switched off).
         self.start_achievement_worker();
-        self.queue_achievement_refresh(self.games_with_app_id());
+        self.queue_achievement_refresh(self.games_played_within(achievements::ACHIEVEMENT_REFRESH_WINDOW));
+        // Artwork stored by earlier versions: converted in the background.
+        #[cfg(not(test))]
+        self.spawn_media_upgrade();
         self.emit();
     }
 
@@ -1939,6 +1932,10 @@ impl AppCtx {
         if cover.is_none() && hero.is_none() {
             return Err(Error::validation("Steam has no artwork for that game."));
         }
+        // Worked out here, once, rather than by the interface on every page view.
+        let small_cover = cover.as_deref().and_then(|b| art::small_copy(art::ArtKind::Cover, b));
+        let small_hero = hero.as_deref().and_then(|b| art::small_copy(art::ArtKind::Hero, b));
+        let tint = hero.as_deref().or(cover.as_deref()).and_then(art::tint_of);
 
         let _one_writer = self.artwork_files.lock().unwrap();
         match only_if_untouched {
@@ -1952,8 +1949,20 @@ impl AppCtx {
             None => *self.artwork_epoch.lock().unwrap().entry(game.id.clone()).or_insert(0) += 1,
         }
         let dir = self.art_dir(&game.id);
-        for (kind, image) in [(art::ArtKind::Cover, &cover), (art::ArtKind::Hero, &hero), (art::ArtKind::Logo, &logo), (art::ArtKind::Icon, &icon)] {
-            let file = dir.join(kind.file_name());
+        let files = [
+            (art::ArtKind::Cover.file_name(), &cover),
+            (art::GRID_COVER_FILE, &small_cover),
+            (art::SMALL_HERO_FILE, &small_hero),
+            (art::ArtKind::Hero.file_name(), &hero),
+            (logo.as_deref().map_or(art::LOGO_WEBP_FILE, art::logo_file_for), &logo),
+            (art::ArtKind::Icon.file_name(), &icon),
+        ];
+        // The logo of an earlier match may be in another of its forms: it must not outlive that match.
+        for (file, _) in art::LOGO_FILES {
+            let _ = fs::remove_file(dir.join(file));
+        }
+        for (name, image) in files {
+            let file = dir.join(name);
             match image {
                 Some(bytes) => fireplace_core::fsutil::write_atomic(&file, bytes)?,
                 None => {
@@ -1972,6 +1981,7 @@ impl AppCtx {
             icon: icon.is_some(),
             icon_checked: icon.is_some() || icon_checked,
             rev: random_hex(4),
+            tint,
         };
         let stored = self.library.lock().unwrap().set_artwork(&game.id, Some(artwork));
         match stored {
@@ -2001,23 +2011,6 @@ impl AppCtx {
         };
         self.emit();
         Ok(game)
-    }
-
-    /// A stored Steam image as a data URL; `None` when the game has none of that kind.
-    pub fn get_art(&self, id: &str, kind: &str) -> Result<Option<String>> {
-        let kind = art::ArtKind::parse(kind).ok_or_else(|| Error::validation("Unknown kind of artwork."))?;
-        let game = self.game(id)?;
-        let stored = game.artwork.as_ref().is_some_and(|a| match kind {
-            art::ArtKind::Cover => a.cover,
-            art::ArtKind::Hero => a.hero,
-            art::ArtKind::Logo => a.logo,
-            art::ArtKind::Icon => a.icon,
-            art::ArtKind::Thumbnail | art::ArtKind::AchievementIcon => false,
-        });
-        if !stored {
-            return Ok(None);
-        }
-        Ok(fs::read(self.art_dir(id).join(kind.file_name())).ok().map(|bytes| art::data_url(kind.mime(), &bytes)))
     }
 
     /// Look one game up and apply its artwork if, and only if, the match is certain.
@@ -2206,6 +2199,12 @@ fn open_folder(folder: &str) -> Result<()> {
 #[path = "app_achievements.rs"]
 pub mod achievements;
 
+#[path = "app_media.rs"]
+pub mod media;
+
+#[path = "app_deltas.rs"]
+pub mod deltas;
+
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
@@ -2217,3 +2216,11 @@ mod artwork_tests;
 #[cfg(test)]
 #[path = "achievements_tests.rs"]
 mod achievements_tests;
+
+#[cfg(test)]
+#[path = "media_tests.rs"]
+mod media_tests;
+
+#[cfg(test)]
+#[path = "media_bytes_tests.rs"]
+mod media_bytes_tests;

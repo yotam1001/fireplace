@@ -405,6 +405,7 @@ impl LibraryStore {
             achievements: None,
             artwork_checked: false,
             pending_uploads: 0,
+            cover_tint: None,
         };
         check_save_folders_against_game(&game.exe_path, &game.save_folders)?;
         self.check_save_folders_against_other_games(&game.id, &game.save_folders)?;
@@ -464,6 +465,19 @@ impl LibraryStore {
     pub fn set_cover(&mut self, id: &str, cover_file: &str) -> Result<Game> {
         let mut g = self.get(id)?;
         g.cover_file = cover_file.to_string();
+        // Worked out again for the new cover (see `set_cover_tint`).
+        g.cover_tint = None;
+        self.replace(g)
+    }
+
+    /// The page tint taken from the user's cover, kept only while that cover is the
+    /// one the tint was taken from.
+    pub fn set_cover_tint(&mut self, id: &str, cover_file: &str, tint: Option<String>) -> Result<Game> {
+        let mut g = self.get(id)?;
+        if g.cover_file != cover_file {
+            return Ok(g);
+        }
+        g.cover_tint = tint;
         self.replace(g)
     }
 
@@ -657,7 +671,7 @@ mod tests {
         lib.record_session(&g.id, now, 90).unwrap();
         lib.record_session(&g.id, now, 30).unwrap();
         lib.set_backup_status(&g.id, BackupStatus { at: iso(now), state: BackupState::Ok, message: "done".into(), queue_reason: None }).unwrap();
-        let art = Artwork { source: "steam".into(), app_id: 367520, name: "Hollow Knight".into(), cover: true, hero: true, logo: false, icon: true, icon_checked: true, rev: "ab12".into() };
+        let art = Artwork { source: "steam".into(), app_id: 367520, name: "Hollow Knight".into(), cover: true, hero: true, logo: false, icon: true, icon_checked: true, rev: "ab12".into(), tint: None };
         lib.set_artwork(&g.id, Some(art.clone())).unwrap();
 
         let reloaded = store(dir.path());

@@ -10,7 +10,7 @@ use fireplace_core::model::{AchievementList, BackupKind, Game, GameInput, GamePa
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::app::{AppCtx, AppState, ArtworkMatch, BackupList, CoverArt, DriveStatus};
+use crate::app::{AppCtx, AppState, ArtworkMatch, BackupList, DriveStatus};
 use crate::updates::{UpdateStatus, Updates};
 
 type CmdResult<T> = Result<T, String>;
@@ -61,7 +61,7 @@ fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri:
 
 #[tauri::command]
 pub async fn get_state(app: AppHandle) -> CmdResult<AppState> {
-    run(&app, |c| Ok(c.snapshot())).await
+    run(&app, |c| Ok(c.state_for_ui())).await
 }
 
 #[tauri::command]
@@ -119,12 +119,6 @@ pub async fn suggest_save_folders(app: AppHandle, id: String) -> CmdResult<Vec<S
     run(&app, move |c| c.suggest_save_folders(&id)).await
 }
 
-#[tauri::command]
-pub async fn get_cover(app: AppHandle, id: String) -> CmdResult<Option<CoverArt>> {
-    check_id(&id)?;
-    run(&app, move |c| c.get_cover(&id)).await
-}
-
 /// The image is chosen in a native dialog opened here, so the web view never gets to
 /// name an arbitrary file to read.
 #[tauri::command]
@@ -169,13 +163,6 @@ pub async fn clear_artwork(app: AppHandle, game_id: String) -> CmdResult<Game> {
     run(&app, move |c| c.clear_artwork(&game_id)).await
 }
 
-#[tauri::command]
-pub async fn get_art(app: AppHandle, game_id: String, kind: String) -> CmdResult<Option<String>> {
-    check_id(&game_id)?;
-    check_text(&kind, 16, "artwork kind")?;
-    run(&app, move |c| c.get_art(&game_id, &kind)).await
-}
-
 /// Look up artwork for every game that has none. Returns how many were queued.
 #[tauri::command]
 pub async fn match_all_artwork(app: AppHandle) -> CmdResult<usize> {
@@ -198,13 +185,6 @@ pub async fn get_achievements(app: AppHandle, game_id: String) -> CmdResult<Achi
 pub async fn refresh_achievements(app: AppHandle, game_id: String) -> CmdResult<AchievementList> {
     check_id(&game_id)?;
     run(&app, move |c| c.refresh_achievements(&game_id)).await
-}
-
-#[tauri::command]
-pub async fn get_achievement_icon(app: AppHandle, game_id: String, achievement_id: String, unlocked: bool) -> CmdResult<Option<String>> {
-    check_id(&game_id)?;
-    check_text(&achievement_id, 128, "achievement id")?;
-    run(&app, move |c| c.get_achievement_icon(&game_id, &achievement_id, unlocked)).await
 }
 
 #[tauri::command]

@@ -1,14 +1,18 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
-  AchievementList, AchievementUnlocked, AppState, ArtKind, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch,
-  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus
+  AchievementList, AchievementUnlocked, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, DriveStatus, FlushReport, Game, GameInput, GamePatch,
+  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged
 } from './types'
 
 /** Every call into the Rust backend. The UI holds no logic of its own beyond presentation. */
 export const api = {
+  /** The whole state, with the `seq` of the last change it includes. Changes after it arrive as the two events below. */
   getState: () => invoke<AppState>('get_state'),
-  onStateChanged: (handler: (state: AppState) => void) => listen<AppState>('state-changed', (e) => handler(e.payload)),
+  /** Games that changed (whole), ids removed, and the new order when it changed. See lib/appState.ts. */
+  onGamesChanged: (handler: (change: GamesChanged) => void) => listen<GamesChanged>('games-changed', (e) => handler(e.payload)),
+  /** Everything in the state that is not a game, whenever any of it changed. */
+  onStatusChanged: (handler: (change: StatusChanged) => void) => listen<StatusChanged>('status-changed', (e) => handler(e.payload)),
   /** Progress of backups, restores and uploads (at most ~10 events a second per operation). */
   onProgress: (handler: (progress: Progress) => void) => listen<Progress>('progress', (e) => handler(e.payload)),
   dismissNotice: (id: string) => invoke<void>('dismiss_notice', { id }),
@@ -29,7 +33,6 @@ export const api = {
   scanFolder: (folder: string) => invoke<ScanCandidate[]>('scan_folder', { folder }),
   suggestSaveFolders: (id: string) => invoke<SaveSuggestion[]>('suggest_save_folders', { id }),
 
-  getCover: (id: string) => invoke<CoverArt | null>('get_cover', { id }),
   pickCover: (id: string) => invoke<Game | null>('pick_cover', { id }),
   clearCover: (id: string) => invoke<Game>('clear_cover', { id }),
 
@@ -37,8 +40,6 @@ export const api = {
   searchArtwork: (query: string) => invoke<ArtworkMatch[]>('search_artwork', { query }),
   applyArtwork: (gameId: string, appId: number) => invoke<Game>('apply_artwork', { gameId, appId }),
   clearArtwork: (gameId: string) => invoke<Game>('clear_artwork', { gameId }),
-  /** Data URL of a stored Steam image, or null if the game has none of that kind. */
-  getArt: (gameId: string, kind: ArtKind) => invoke<string | null>('get_art', { gameId, kind }),
   /** Look up artwork for every game that has none, in the background. Resolves with how many were queued (0 if autoArtwork is off). */
   matchAllArtwork: () => invoke<number>('match_all_artwork'),
 
@@ -49,9 +50,6 @@ export const api = {
   getAchievements: (gameId: string) => invoke<AchievementList>('get_achievements', { gameId }),
   /** The same, re-reading the local files and re-fetching Steam's list. */
   refreshAchievements: (gameId: string) => invoke<AchievementList>('refresh_achievements', { gameId }),
-  /** Data URL of an achievement's icon (colour when `unlocked`, grey otherwise), or null if there is none. */
-  getAchievementIcon: (gameId: string, achievementId: string, unlocked: boolean) =>
-    invoke<string | null>('get_achievement_icon', { gameId, achievementId, unlocked }),
   /** Fired for each achievement earned while a game runs (never for ones already earned). */
   onAchievementUnlocked: (handler: (event: AchievementUnlocked) => void) =>
     listen<AchievementUnlocked>('achievement-unlocked', (e) => handler(e.payload)),
