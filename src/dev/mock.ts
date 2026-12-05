@@ -827,7 +827,8 @@ export function installMockBackend(): void {
       report: 'Fireplace: 0.2.0-dev (mock backend)\n\n--- recent log ---\n(empty)\n'
     }),
     log_client_error: async () => null,
-    open_help_link: async () => null
+    open_help_link: async () => null,
+    refresh_backups: async (a) => handlers.list_backups!(a)
   }
 
   const windowCommands: Record<string, () => unknown> = {

@@ -9,15 +9,14 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
+use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::ZipArchive;
 
 use crate::error::{Error, Result};
 use crate::fsutil::{hex, path_string, random_hex};
@@ -185,22 +184,6 @@ pub fn find_links(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-pub(crate) fn hash_file(path: &Path) -> Result<(u64, String)> {
-    let mut hasher = Sha256::new();
-    let mut reader = BufReader::new(File::open(path)?);
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut size = 0u64;
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        size += n as u64;
-        hasher.update(&buf[..n]);
-    }
-    Ok((size, hex(&hasher.finalize())))
-}
-
 /// SHA-256 of a piece of text, as lowercase hex.
 pub fn hash_text(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
@@ -211,119 +194,12 @@ pub(crate) fn hash_line(source_index: u32, rel: &str, size: u64, file_hash: &str
     format!("{}\0{}\0{}\0{}\n", source_index, rel.to_lowercase(), size, file_hash)
 }
 
-/// Content hash of the files as they are on disk right now. Used to decide cheaply
-/// whether anything changed; the hash recorded in a backup comes from
-/// [`write_backup_zip`], which hashes the bytes it actually stores.
-pub fn hash_entries(entries: &[FileEntry]) -> Result<String> {
-    let mut hasher = Sha256::new();
-    for e in entries {
-        let (size, file_hash) = hash_file(&e.abs)?;
-        hasher.update(hash_line(e.source_index, &e.rel, size, &file_hash).as_bytes());
-    }
-    Ok(hex(&hasher.finalize()))
-}
-
-pub fn entry_name(e: &FileEntry) -> String {
-    format!("saves/{}/{}", e.source_index, e.rel)
-}
-
-fn zip_time(t: SystemTime) -> Option<zip::DateTime> {
-    let dt: DateTime<Utc> = t.into();
-    zip::DateTime::from_date_and_time(
-        u16::try_from(dt.year()).ok()?,
-        dt.month() as u8,
-        dt.day() as u8,
-        dt.hour() as u8,
-        dt.minute() as u8,
-        dt.second() as u8,
-    )
-    .ok()
-}
-
 fn system_time(t: zip::DateTime) -> Option<SystemTime> {
     let secs = NaiveDate::from_ymd_opt(t.year() as i32, t.month() as u32, t.day() as u32)?
         .and_hms_opt(t.hour() as u32, t.minute() as u32, t.second() as u32)?
         .and_utc()
         .timestamp();
     Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(secs).ok()?))
-}
-
-/// Write the backup zip. Each file is read exactly once: the same bytes go into the
-/// zip and into the content hash, so the manifest always describes what the zip holds
-/// even if a file changes while the backup runs. The manifest is written last, with
-/// the counts, sizes and hash of what was actually stored, and is returned.
-///
-/// `manifest` supplies everything else (game, time, kind, source paths); its counts
-/// and hash are ignored. `entries` must be in the order [`collect`] returns them.
-pub fn write_backup_zip(zip_path: &Path, manifest: &BackupManifest, entries: &[FileEntry]) -> Result<BackupManifest> {
-    write_backup_zip_reporting(zip_path, manifest, entries, &|_, _| {})
-}
-
-/// [`write_backup_zip`], calling `progress(bytes read, bytes expected)` as it goes.
-pub fn write_backup_zip_reporting(
-    zip_path: &Path,
-    manifest: &BackupManifest,
-    entries: &[FileEntry],
-    progress: &dyn Fn(u64, u64),
-) -> Result<BackupManifest> {
-    let expected: u64 = entries.iter().map(|e| e.size).sum();
-    progress(0, expected);
-    if let Some(dir) = zip_path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let mut written = manifest.clone();
-    written.file_count = 0;
-    written.total_bytes = 0;
-    for s in &mut written.sources {
-        s.file_count = 0;
-        s.total_bytes = 0;
-    }
-    let mut zip = ZipWriter::new(BufWriter::new(File::create(zip_path)?));
-    let base = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut content = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    for e in entries {
-        let mut file = match File::open(&e.abs) {
-            Ok(f) => f,
-            // Deleted since it was listed: the backup simply does not contain it.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err.into()),
-        };
-        let meta = file.metadata().ok();
-        // Decided before the bytes are read, so leave room for a file that is still growing.
-        let listed = meta.as_ref().map_or(e.size, |m| m.len().max(e.size));
-        let mut options = base.large_file(listed >= 1024 * 1024 * 1024);
-        if let Some(t) = meta.and_then(|m| m.modified().ok()).and_then(zip_time) {
-            options = options.last_modified_time(t);
-        }
-        zip.start_file(entry_name(e), options)?;
-        let mut hasher = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            zip.write_all(&buf[..n])?;
-            size += n as u64;
-            progress(written.total_bytes + size, expected);
-        }
-        content.update(hash_line(e.source_index, &e.rel, size, &hex(&hasher.finalize())).as_bytes());
-        written.file_count += 1;
-        written.total_bytes += size;
-        if let Some(s) = written.sources.iter_mut().find(|s| s.index == e.source_index) {
-            s.file_count += 1;
-            s.total_bytes += size;
-        }
-    }
-    written.hash = hex(&content.finalize());
-    zip.start_file(MANIFEST_NAME, base)?;
-    zip.write_all(serde_json::to_string_pretty(&written)?.as_bytes())?;
-    let mut inner = zip.finish()?;
-    inner.flush()?;
-    inner.get_ref().sync_all()?;
-    Ok(written)
 }
 
 pub fn parse_manifest(text: &str) -> Result<BackupManifest> {
@@ -458,6 +334,20 @@ fn refuse_links(root: &Path) -> Result<()> {
             "The save folder contains a link (junction or symlink) at \"{}\". Fireplace does not back up or restore through links, so nothing was changed. Remove the link, or set the save folder to the real location, and try again.",
             link.display()
         )));
+    }
+    Ok(())
+}
+
+/// The checks staging makes on the save folders themselves (each is a folder, or not
+/// there yet, and holds no link), without staging anything: for a restore that has
+/// other work to do first to refuse before it starts.
+pub fn check_targets(targets: &BTreeMap<u32, PathBuf>) -> Result<()> {
+    for root in targets.values() {
+        let (real_root, exists) = real_location(root)?;
+        if exists && !real_root.is_dir() {
+            return Err(Error::validation(format!("The save folder \"{}\" is not a folder.", root.display())));
+        }
+        refuse_links(&real_root)?;
     }
     Ok(())
 }
@@ -1029,6 +919,27 @@ pub struct BlobFile {
     /// Size the backup records for the file.
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// A file already on this PC with exactly this content, to take the bytes from
+    /// instead of the blob (which then need not exist).
+    pub reuse: Option<Reuse>,
+}
+
+/// A file on this PC known to hold a backed-up file's exact bytes: it was read in full
+/// and hashed moments ago, and is used only if it is still exactly as it was then
+/// (same file, size, last-write and change time). It must sit in a save folder being
+/// restored, so that its own name goes away with the swap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reuse {
+    pub path: PathBuf,
+    pub stamp: crate::hashcache::FileStamp,
+    /// Give the staged file the same data as this one (a hard link: no bytes move). At
+    /// most one staged file may do so per source file, or two restored files would
+    /// share their data. `false`: copy, hashing the bytes on the way.
+    pub link: bool,
+}
+
+fn changed_meanwhile(rel: &str) -> Error {
+    Error::Archive(format!("A save file ({rel:?}) changed while the restore was being prepared, so nothing was restored. Nothing was changed; try again."))
 }
 
 /// [`stage_backup_reporting`] for an incremental backup: the same checks, the same
@@ -1048,7 +959,7 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
         if declared > limits.max_total_bytes {
             return Err(too_big());
         }
-        if !f.blob.is_file() {
+        if f.reuse.is_none() && !f.blob.is_file() {
             return Err(Error::Archive(format!("Part of this backup is missing ({:?}), so it was not restored. Nothing was changed.", f.rel)));
         }
         parsed.push((name, entry));
@@ -1058,6 +969,29 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
     let mut lines: Vec<(u32, String, String)> = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     for (f, (name, entry)) in files.iter().zip(&parsed) {
+        if let Some(reuse) = &f.reuse {
+            if let Some(slot) = real.get(&entry.source_index) {
+                let dest = staged.roots[*slot].new_dir().join(&entry.rel_path);
+                if reuse_file(&mut staged, reuse, &dest, f, name, limits)? {
+                    progress(staged.total_bytes, declared);
+                    lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, f.size, &f.hash)));
+                    continue;
+                }
+                // Not linked: copied below, every byte hashed against the record.
+            }
+            // Every byte copied is hashed against the record, so only the file itself is
+            // checked here (its change time moves if another restored file is linked to it).
+            let mut source = File::open(&reuse.path).map_err(|_| changed_meanwhile(&f.rel))?;
+            if !crate::hashcache::FileStamp::of(&source).is_ok_and(|now| now.same_content_as(&reuse.stamp)) {
+                return Err(changed_meanwhile(&f.rel));
+            }
+            let (size, file_hash) = stage_entry(&mut staged, &real, entry, name, &mut source, f.modified, limits, &mut buf, &|done| progress(done, declared))?;
+            if file_hash != f.hash || size != f.size {
+                return Err(changed_meanwhile(&f.rel));
+            }
+            lines.push((entry.source_index, entry.rel.clone(), hash_line(entry.source_index, &entry.rel, size, &file_hash)));
+            continue;
+        }
         let mut reader = flate2::read::ZlibDecoder::new(BufReader::new(File::open(&f.blob)?));
         let (size, file_hash) = stage_entry(&mut staged, &real, entry, name, &mut reader, f.modified, limits, &mut buf, &|done| progress(done, declared))?;
         if file_hash != f.hash || size != f.size {
@@ -1070,6 +1004,42 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
     }
     staged.hash = content_of(lines);
     Ok(staged)
+}
+
+/// Stage `dest` as another name of the reused file, if it may be linked and still is
+/// exactly as it was when it was hashed. `Ok(false)`: not linked (not allowed, or the
+/// volume cannot), so the caller copies instead. Nothing is read: the content is the
+/// one hashed moments ago, and a write since would have moved the file's change time.
+fn reuse_file(staged: &mut Staged, reuse: &Reuse, dest: &Path, f: &BlobFile, name: &str, limits: &Limits) -> Result<bool> {
+    if !reuse.link {
+        return Ok(false);
+    }
+    if crate::hashcache::FileStamp::of_path(&reuse.path).ok() != Some(reuse.stamp) || reuse.stamp.size != f.size {
+        return Err(changed_meanwhile(&f.rel));
+    }
+    if staged.total_bytes.saturating_add(f.size) > limits.max_total_bytes {
+        return Err(too_big());
+    }
+    if let Some(dir) = dest.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match fs::hard_link(&reuse.path, dest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Archive(format!("Backup contains the same file twice: {name:?}"))),
+        Err(_) => return Ok(false),
+    }
+    // The link is the same file: same id, size and last-write time (adding a name moves
+    // only its change time). Anything else and the link is not trusted.
+    match crate::hashcache::FileStamp::of_path(dest) {
+        Ok(now) if now.same_content_as(&reuse.stamp) => {}
+        _ => {
+            let _ = fs::remove_file(dest);
+            return Err(changed_meanwhile(&f.rel));
+        }
+    }
+    staged.total_bytes += f.size;
+    staged.files_written += 1;
+    Ok(true)
 }
 
 fn content_of(mut lines: Vec<(u32, String, String)>) -> String {
@@ -1292,12 +1262,150 @@ impl Staged {
     }
 }
 
-/// Stage and swap in one go, with the default limits and no manifest hash to compare
-/// against. Real restores go through [`stage_backup`] so they can verify the hash and
-/// take a safety backup between the two steps.
-pub fn extract_backup(zip_path: &Path, targets: &BTreeMap<u32, PathBuf>) -> Result<u64> {
-    stage_backup(zip_path, targets, &Limits::default())?.commit().map_err(|f| f.error)
+/// Writing zip backups. Fireplace has made incremental backups since 0.1.1 and only ever
+/// reads zips now (listing, restoring and deleting old ones); the writer stays for the
+/// tests, which need zips to read.
+#[cfg(test)]
+mod zip_writer {
+    use super::*;
+    use chrono::{Datelike, Timelike, Utc};
+    use std::io::BufWriter;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    pub(crate) fn hash_file(path: &Path) -> Result<(u64, String)> {
+        let mut hasher = Sha256::new();
+        let mut reader = BufReader::new(File::open(path)?);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut size = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            hasher.update(&buf[..n]);
+        }
+        Ok((size, hex(&hasher.finalize())))
+    }
+
+    /// Content hash of the files as they are on disk right now. Used to decide cheaply
+    /// whether anything changed; the hash recorded in a backup comes from
+    /// [`write_backup_zip`], which hashes the bytes it actually stores.
+    pub fn hash_entries(entries: &[FileEntry]) -> Result<String> {
+        let mut hasher = Sha256::new();
+        for e in entries {
+            let (size, file_hash) = hash_file(&e.abs)?;
+            hasher.update(hash_line(e.source_index, &e.rel, size, &file_hash).as_bytes());
+        }
+        Ok(hex(&hasher.finalize()))
+    }
+
+    pub fn entry_name(e: &FileEntry) -> String {
+        format!("saves/{}/{}", e.source_index, e.rel)
+    }
+
+    fn zip_time(t: SystemTime) -> Option<zip::DateTime> {
+        let dt: DateTime<Utc> = t.into();
+        zip::DateTime::from_date_and_time(
+            u16::try_from(dt.year()).ok()?,
+            dt.month() as u8,
+            dt.day() as u8,
+            dt.hour() as u8,
+            dt.minute() as u8,
+            dt.second() as u8,
+        )
+        .ok()
+    }
+
+    /// Write the backup zip. Each file is read exactly once: the same bytes go into the
+    /// zip and into the content hash, so the manifest always describes what the zip holds
+    /// even if a file changes while the backup runs. The manifest is written last, with
+    /// the counts, sizes and hash of what was actually stored, and is returned.
+    ///
+    /// `manifest` supplies everything else (game, time, kind, source paths); its counts
+    /// and hash are ignored. `entries` must be in the order [`collect`] returns them.
+    pub fn write_backup_zip(zip_path: &Path, manifest: &BackupManifest, entries: &[FileEntry]) -> Result<BackupManifest> {
+        write_backup_zip_reporting(zip_path, manifest, entries, &|_, _| {})
+    }
+
+    /// [`write_backup_zip`], calling `progress(bytes read, bytes expected)` as it goes.
+    pub fn write_backup_zip_reporting(
+        zip_path: &Path,
+        manifest: &BackupManifest,
+        entries: &[FileEntry],
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<BackupManifest> {
+        let expected: u64 = entries.iter().map(|e| e.size).sum();
+        progress(0, expected);
+        if let Some(dir) = zip_path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut written = manifest.clone();
+        written.file_count = 0;
+        written.total_bytes = 0;
+        for s in &mut written.sources {
+            s.file_count = 0;
+            s.total_bytes = 0;
+        }
+        let mut zip = ZipWriter::new(BufWriter::new(File::create(zip_path)?));
+        let base = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut content = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        for e in entries {
+            let mut file = match File::open(&e.abs) {
+                Ok(f) => f,
+                // Deleted since it was listed: the backup simply does not contain it.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            let meta = file.metadata().ok();
+            // Decided before the bytes are read, so leave room for a file that is still growing.
+            let listed = meta.as_ref().map_or(e.size, |m| m.len().max(e.size));
+            let mut options = base.large_file(listed >= 1024 * 1024 * 1024);
+            if let Some(t) = meta.and_then(|m| m.modified().ok()).and_then(zip_time) {
+                options = options.last_modified_time(t);
+            }
+            zip.start_file(entry_name(e), options)?;
+            let mut hasher = Sha256::new();
+            let mut size = 0u64;
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                zip.write_all(&buf[..n])?;
+                size += n as u64;
+                progress(written.total_bytes + size, expected);
+            }
+            content.update(hash_line(e.source_index, &e.rel, size, &hex(&hasher.finalize())).as_bytes());
+            written.file_count += 1;
+            written.total_bytes += size;
+            if let Some(s) = written.sources.iter_mut().find(|s| s.index == e.source_index) {
+                s.file_count += 1;
+                s.total_bytes += size;
+            }
+        }
+        written.hash = hex(&content.finalize());
+        zip.start_file(MANIFEST_NAME, base)?;
+        zip.write_all(serde_json::to_string_pretty(&written)?.as_bytes())?;
+        let mut inner = zip.finish()?;
+        inner.flush()?;
+        inner.get_ref().sync_all()?;
+        Ok(written)
+    }
+
+    /// Stage and swap in one go, with the default limits and no manifest hash to compare
+    /// against. Real restores go through [`stage_backup`] so they can verify the hash and
+    /// take a safety backup between the two steps.
+    pub fn extract_backup(zip_path: &Path, targets: &BTreeMap<u32, PathBuf>) -> Result<u64> {
+        stage_backup(zip_path, targets, &Limits::default())?.commit().map_err(|f| f.error)
+    }
 }
+
+#[cfg(test)]
+pub use zip_writer::{entry_name, extract_backup, hash_entries, write_backup_zip, write_backup_zip_reporting};
 
 /// For tests here and in the app crate: produce, on disk, exactly what a restore
 /// leaves behind when it is cut off part-way through its swap.
@@ -1338,6 +1446,8 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
     use std::cell::Cell;
 
     fn write(path: &Path, data: &[u8]) {

@@ -89,6 +89,10 @@ impl AppCtx {
         let events = emitter.diff(state);
         #[cfg(test)]
         self.emitted.lock().unwrap().push(EmitRecord { whole_bytes: whole, delta_bytes: events.iter().map(|(_, e)| serde_json::to_vec(e).map_or(0, |b| b.len())).sum(), events: events.len() });
+        #[cfg(test)]
+        for (name, event) in &events {
+            self.record_event(name, event);
+        }
         if let Some(app) = self.app.get() {
             for (name, event) in events {
                 let _ = app.emit(name, event);

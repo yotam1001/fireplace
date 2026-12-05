@@ -193,7 +193,10 @@ impl AppCtx {
             let _ = app.emit(ACHIEVEMENT_EVENT, &event);
         }
         #[cfg(test)]
-        self.unlocked_seen.lock().unwrap().push(event);
+        {
+            self.record_event(ACHIEVEMENT_EVENT, &event);
+            self.unlocked_seen.lock().unwrap().push(event);
+        }
     }
 
     /// Look at a running game's unlock files once and report what is newly earned.

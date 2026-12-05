@@ -58,6 +58,11 @@ pub(crate) struct Flaky {
     manifests_fail: AtomicBool,
     blob_uploads: std::sync::atomic::AtomicUsize,
     blob_bytes: std::sync::atomic::AtomicU64,
+    blob_downloads: std::sync::atomic::AtomicUsize,
+    /// Downloads of backup files (zips and manifests).
+    downloads: std::sync::atomic::AtomicUsize,
+    /// Run before each blob download (to change things at that moment).
+    on_blob_download: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Flaky {
@@ -69,6 +74,9 @@ impl Flaky {
             manifests_fail: AtomicBool::new(false),
             blob_uploads: Default::default(),
             blob_bytes: Default::default(),
+            blob_downloads: Default::default(),
+            downloads: Default::default(),
+            on_blob_download: Default::default(),
         }
     }
 
@@ -101,6 +109,7 @@ impl BackupProvider for Flaky {
     }
     fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
         self.check()?;
+        self.downloads.fetch_add(1, Ordering::SeqCst);
         self.inner.download(k, id, d)
     }
     fn remove(&self, k: &str, id: &str) -> Result<()> {
@@ -123,6 +132,10 @@ impl BackupProvider for Flaky {
     }
     fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
         self.check()?;
+        if let Some(hook) = self.on_blob_download.lock().unwrap().as_ref() {
+            hook();
+        }
+        self.blob_downloads.fetch_add(1, Ordering::SeqCst);
         self.inner.download_blob(k, b, d)
     }
     fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
@@ -172,7 +185,7 @@ fn work_is_clean(work: &Path) -> bool {
 }
 
 fn ctx<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, queue: Option<&'a PendingQueue>, retention: usize) -> BackupContext<'a> {
-    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention, progress: None }
+    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention, progress: None, caches: None, views: None }
 }
 
 #[test]
@@ -282,7 +295,7 @@ fn restore_on_another_pc_maps_tokens_to_the_new_user() {
     let home_b = f.home.parent().unwrap().join("bob");
     let saves_b = home_b.join("AppData\\Roaming\\Studio\\Test Game");
     let known_b = dirs_for(&home_b);
-    let ctx_b = BackupContext { provider: &provider, queue: None, known: &known_b, work_dir: &f.work, retention: 10, progress: None };
+    let ctx_b = BackupContext { provider: &provider, queue: None, known: &known_b, work_dir: &f.work, retention: 10, progress: None, caches: None, views: None };
     let out = restore_backup(&ctx_b, &game(&[&saves_b]), &backup.id, t(1)).unwrap();
     assert_eq!(out.files_written, 2);
     assert_eq!(fs::read(saves_b.join("slot1.sav")).unwrap(), b"level 1");
@@ -446,13 +459,17 @@ fn a_corrupt_backup_is_rejected_whole_and_the_saves_are_untouched() {
 
     write(&f.saves.join("slot1.sav"), b"level 7");
     write(&f.saves.join("slot9.sav"), b"new");
+    // Changed here too, so the damaged blob is needed. (A file still holding exactly
+    // the backed-up bytes is taken from the save folder, and its blob is not read.)
+    write(&f.saves.join("world.bin"), b"changed");
     let before = rels(&f.saves);
     let err = restore_backup(&ctx, &g, &first.id, t(1));
     assert!(matches!(&err, Err(Error::Archive(_))), "{err:?}");
     assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 7", "not one file was replaced");
     assert_eq!(rels(&f.saves), before);
     assert!(no_staging_left(&f.saves) && work_is_clean(&f.work));
-    assert_eq!(provider.list("Test Game").unwrap().len(), 1, "it failed before a safety backup was even needed");
+    // The safety backup comes first: the saves as they were are stored too.
+    assert_eq!(provider.list("Test Game").unwrap().len(), 2);
 }
 
 #[test]
@@ -819,7 +836,7 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     let queue = PendingQueue::new(f.home.join("queue"));
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
-    let ctx = BackupContext { provider: &provider, queue: Some(&queue), known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record) };
+    let ctx = BackupContext { provider: &provider, queue: Some(&queue), known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None };
     let g = game(&[&f.saves]);
 
     // Phase one touches no network: the zip lands in the local queue.
@@ -874,7 +891,7 @@ fn restore_reports_progress_for_download_and_verification() {
     write(&f.saves.join("slot1.sav"), b"changed");
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
-    let ctx = BackupContext { provider: &provider, queue: None, known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record) };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None };
     restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
     let seen = seen.into_inner().unwrap();
     let order: Vec<Stage> = seen.iter().map(|p| p.stage).fold(Vec::new(), |mut acc, s| {
@@ -883,7 +900,8 @@ fn restore_reports_progress_for_download_and_verification() {
         }
         acc
     });
-    assert_eq!(order, vec![Stage::Downloading, Stage::Verifying, Stage::Zipping, Stage::Uploading]);
+    // The safety backup first, then only what is not on this PC already is fetched.
+    assert_eq!(order, vec![Stage::Zipping, Stage::Uploading, Stage::Downloading, Stage::Verifying]);
     assert_eq!(seen.iter().rfind(|p| p.stage == Stage::Verifying).map(|p| (p.done, p.total)), Some((15, 15)));
 }
 
@@ -1123,7 +1141,9 @@ fn a_backup_with_a_missing_blob_is_refused_and_nothing_changes() {
     assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 7");
     assert_eq!(rels(&f.saves), before);
     assert!(no_staging_left(&f.saves) && work_is_clean(&f.work));
-    assert_eq!(provider.list("Test Game").unwrap().len(), 1, "refused before a safety backup was taken");
+    // The safety backup comes first (its reading of the saves says which files can stay),
+    // so the saves as they are now are also stored.
+    assert_eq!(provider.list("Test Game").unwrap().len(), 2);
 }
 
 #[test]
@@ -1366,4 +1386,266 @@ fn deleting_a_queued_backup_drops_the_blobs_only_it_needed() {
     assert_eq!(queued_blobs().len(), 2);
     delete_backup(&ctx, &g, &a.id).unwrap();
     assert!(!f.home.join("queue").join("Test Game").exists(), "nothing left behind");
+}
+
+// ---- moving fewer bytes ------------------------------------------------------------
+
+fn cached_ctx<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, queue: Option<&'a PendingQueue>, caches: &'a Caches, views: &'a ViewCache) -> BackupContext<'a> {
+    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention: 10, progress: None, caches: Some(caches), views: Some(views) }
+}
+
+/// Files touched in the last few seconds are never remembered: wait until they are not.
+fn let_files_settle() {
+    std::thread::sleep(std::time::Duration::from_millis(3200));
+}
+
+#[test]
+fn a_restore_fetches_only_what_differs_and_takes_the_rest_from_the_save_folder() {
+    let f = fixture();
+    many_slots(&f);
+    let provider = Flaky::new(&f.dest);
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let before: Vec<(String, Vec<u8>)> = rels(&f.saves).into_iter().map(|r| (r.clone(), fs::read(f.saves.join(&r)).unwrap())).collect();
+
+    write(&f.saves.join("slot1.sav"), b"level 99");
+    write(&f.saves.join("extra.sav"), b"not in the backup");
+    let out = restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
+    assert_eq!(out.files_written, before.len() as u64);
+    assert_eq!(provider.blob_downloads.load(Ordering::SeqCst), 1, "only slot1.sav's blob is fetched");
+    let after: Vec<(String, Vec<u8>)> = rels(&f.saves).into_iter().map(|r| (r.clone(), fs::read(f.saves.join(&r)).unwrap())).collect();
+    assert_eq!(after, before, "a true rollback: the extra file is gone, every file as backed up");
+    assert!(no_staging_left(&f.saves) && work_is_clean(&f.work));
+
+    // The files taken from the save folder are files of their own: writing one changes
+    // nothing else, and the safety backup still restores what was replaced.
+    write(&f.saves.join("slots/slot00.lsv"), b"overwritten");
+    assert_eq!(fs::read(f.saves.join("slots/slot02.lsv")).unwrap(), before.iter().find(|(r, _)| r == "slots/slot02.lsv").unwrap().1);
+    restore_backup(&ctx, &g, &out.safety_backup.unwrap().id, t(2)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 99");
+    assert_eq!(fs::read(f.saves.join("extra.sav")).unwrap(), b"not in the backup");
+}
+
+#[test]
+fn identical_files_restored_from_one_local_file_do_not_share_their_data() {
+    let f = fixture();
+    write(&f.saves.join("a.sav"), b"same bytes");
+    write(&f.saves.join("b.sav"), b"same bytes");
+    let provider = Flaky::new(&f.dest);
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    // Only a.sav still has those bytes: both restored files come from it.
+    write(&f.saves.join("b.sav"), b"different");
+    restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
+    assert_eq!(provider.blob_downloads.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(f.saves.join("b.sav")).unwrap(), b"same bytes");
+    // A game writing one of them in place must not change the other.
+    std::io::Write::write_all(&mut fs::OpenOptions::new().write(true).open(f.saves.join("a.sav")).unwrap(), b"SAME").unwrap();
+    assert_eq!(fs::read(f.saves.join("a.sav")).unwrap(), b"SAME bytes");
+    assert_eq!(fs::read(f.saves.join("b.sav")).unwrap(), b"same bytes");
+}
+
+#[test]
+fn a_save_that_changes_while_a_restore_is_prepared_stops_it_with_nothing_changed() {
+    let f = fixture();
+    many_slots(&f);
+    let provider = Flaky::new(&f.dest);
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 99");
+
+    // After the safety backup has read everything, something writes to an unchanged
+    // save (which the restore means to keep as it is), and then to a changed one.
+    for (victim, text) in [("slots/slot02.lsv", &b"written meanwhile"[..]), ("slot1.sav", &b"level 100"[..])] {
+        let path = f.saves.join(victim);
+        let text = text.to_vec();
+        *provider.on_blob_download.lock().unwrap() = Some(Box::new(move || fs::write(&path, &text).unwrap()));
+        let err = restore_backup(&ctx, &g, &first.id, t(1));
+        assert!(matches!(&err, Err(e) if e.to_string().contains("changed while the restore was being prepared")), "{victim}: {err:?}");
+        assert!(no_staging_left(&f.saves) && work_is_clean(&f.work));
+    }
+    assert_eq!(fs::read(f.saves.join("slots/slot02.lsv")).unwrap(), b"written meanwhile", "nothing was replaced");
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 100");
+    *provider.on_blob_download.lock().unwrap() = None;
+    restore_backup(&ctx, &g, &first.id, t(2)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+}
+
+#[test]
+fn backups_read_only_the_files_that_changed_and_never_miss_a_change() {
+    let f = fixture();
+    many_slots(&f);
+    let provider = Flaky::new(&f.dest);
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let mut g = game(&[&f.saves]);
+    g.backup_key = "Hash Cache Game".into();
+    let_files_settle();
+    create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
+    // Every file is remembered now (how many bytes that saves is measured in bytes_tests).
+    let mut remembered = caches.hashes.load("Hash Cache Game");
+    for e in archive::collect_files(&[(0, f.saves.clone())]).unwrap() {
+        assert!(remembered.get(&FileStamp::of_path(&e.abs).unwrap()).is_some(), "{}", e.rel);
+    }
+    assert_eq!(create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap().state, BackupState::Skipped);
+
+    // Same size, last-write time put back: the change time still gives it away.
+    let slot = f.saves.join("slots/slot03.lsv");
+    let old_time = fs::metadata(&slot).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&slot).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&slot, &bytes).unwrap();
+    fs::File::options().write(true).open(&slot).unwrap().set_modified(old_time).unwrap();
+    let out = create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap();
+    assert_eq!(out.state, BackupState::Ok, "{}", out.message);
+    assert_eq!(provider.blob_uploads.load(Ordering::SeqCst), 12, "the first backup's 12 blobs, then slot3.sav's new one");
+    write(&slot, b"x");
+    restore_backup(&ctx, &g, &out.backup.unwrap().id, t(3)).unwrap();
+    assert_eq!(fs::read(&slot).unwrap(), bytes);
+}
+
+#[test]
+fn a_safety_backup_reads_every_byte_whatever_is_remembered() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let mut g = game(&[&f.saves]);
+    g.backup_key = "Poisoned Cache Game".into();
+    let_files_settle();
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    // A remembered hash that is wrong (it cannot happen by itself; here it is forced):
+    // slot1.sav is "remembered" as holding settings.ini's bytes.
+    let cache_file = f.home.join("cache").join("hashes").join("Poisoned Cache Game.json");
+    let manifest = manifest_of_key(&f, "Poisoned Cache Game", &first);
+    let sha = |p: &str| manifest.files.iter().find(|x| x.path == p).unwrap().sha256.clone();
+    let text = fs::read_to_string(&cache_file).unwrap().replace(&sha("slot1.sav"), &sha("profile/settings.ini"));
+    fs::write(&cache_file, text).unwrap();
+
+    // The safety copy taken by this restore must hold slot1.sav's real bytes.
+    let out = restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
+    assert_eq!(out.safety_state, BackupState::Skipped, "nothing changed, and the safety pass could tell");
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let out = restore_backup(&ctx, &g, &first.id, t(2)).unwrap();
+    let safety = out.safety_backup.unwrap();
+    assert_eq!(safety.kind, BackupKind::Safety);
+    write(&f.saves.join("slot1.sav"), b"gone");
+    restore_backup(&ctx, &g, &safety.id, t(3)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
+}
+
+fn manifest_of_key(f: &Fixture, key: &str, b: &BackupSummary) -> SnapshotManifest {
+    snapshot::read_snapshot(&f.dest.join(key).join(&b.file_name)).unwrap()
+}
+
+#[test]
+fn stored_manifests_are_kept_on_this_pc_and_still_checked() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = BackupContext { retention: 2, ..cached_ctx(&f, &provider, None, &caches, &views) };
+    let mut g = game(&[&f.saves]);
+    g.backup_key = "Manifest Cache Game".into();
+    for i in 0..4 {
+        write(&f.saves.join("slot1.sav"), format!("level {i}").as_bytes());
+        create_backup(&ctx, &g, BackupKind::Manual, t(i)).unwrap();
+    }
+    // Retention pruned twice, each time collecting garbage over every stored manifest:
+    // all of them were already here.
+    assert_eq!(provider.downloads.load(Ordering::SeqCst), 0);
+    let list = provider.list("Manifest Cache Game").unwrap();
+    assert_eq!(list.len(), 2);
+
+    // A damaged copy is not used: the manifest is fetched again.
+    let newest = list.iter().max_by_key(|b| b.meta.created_at.clone()).unwrap();
+    let copy = f.home.join("cache").join("manifests").join("Manifest Cache Game").join(format!("{}--{}", newest.id, newest.file_name));
+    assert!(copy.is_file());
+    fs::write(&copy, b"{ not a manifest").unwrap();
+    write(&f.saves.join("slot1.sav"), b"changed");
+    restore_backup(&ctx, &g, &newest.id, t(10)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 3");
+    assert_eq!(provider.downloads.load(Ordering::SeqCst), 1);
+    assert!(snapshot::read_snapshot(&copy).is_ok(), "replaced by the fetched one");
+}
+
+#[test]
+fn old_indented_manifests_still_read() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let path = f.dest.join("Test Game").join(&first.file_name);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains('\n'), "written compact");
+    let pretty = serde_json::to_string_pretty(&snapshot::read_snapshot(&path).unwrap()).unwrap();
+    fs::write(&path, pretty).unwrap();
+    assert_eq!(list_backups(&ctx, &g).0.len(), 1);
+    write(&f.saves.join("slot1.sav"), b"changed");
+    restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+}
+
+#[test]
+fn the_listing_is_shown_again_until_it_is_old_and_kept_up_to_date_by_own_work() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let mut g = game(&[&f.saves]);
+    g.backup_key = "Listing Cache Game".into();
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    // Served from what the backup listed and stored: no call to the destination.
+    provider.offline.store(true, Ordering::SeqCst);
+    let (list, err, storage) = backups_overview(&ctx, &g, false);
+    assert!(err.is_none());
+    assert_eq!(list.iter().map(|b| b.id.clone()).collect::<Vec<_>>(), vec![first.id.clone()]);
+    assert_eq!(storage, Some(first.size_bytes));
+    // Asked afresh, the destination is asked.
+    assert!(backups_overview(&ctx, &g, true).1.is_some());
+    provider.offline.store(false, Ordering::SeqCst);
+    assert_eq!(backups_overview(&ctx, &g, true).0.len(), 1);
+    // Deleting, backing up and restoring keep it right.
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let second = create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap().backup.unwrap();
+    assert_eq!(backups_overview(&ctx, &g, false).0.len(), 2);
+    delete_backup(&ctx, &g, &first.id).unwrap();
+    provider.offline.store(true, Ordering::SeqCst);
+    assert_eq!(backups_overview(&ctx, &g, false).0.iter().map(|b| b.id.clone()).collect::<Vec<_>>(), vec![second.id]);
+    // Something changed elsewhere is seen once the listing is too old.
+    views.forget("Listing Cache Game");
+    assert!(backups_overview(&ctx, &g, false).1.is_some());
+}
+
+#[test]
+fn a_restore_of_reused_files_cut_short_at_any_point_is_undone() {
+    // From the first move on (before it, nothing has happened that needs undoing).
+    for completed in 1..6 {
+        let f = fixture();
+        write(&f.saves.join("keep.sav"), b"unchanged");
+        let provider = LocalFolderProvider::new(&f.dest).unwrap();
+        let ctx = ctx(&f, &provider, None, 10);
+        let g = game(&[&f.saves]);
+        let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+        write(&f.saves.join("slot1.sav"), b"level 2");
+        let state = || rels(&f.saves).into_iter().map(|r| (r.clone(), fs::read(f.saves.join(&r)).unwrap())).collect::<Vec<_>>();
+        let before = state();
+
+        // Staged as a restore would: unchanged files as links to the current ones.
+        let mut files = manifest_of(&f, &first).blob_files(&f.dest.join("Test Game").join(BLOBS_DIR));
+        for file in files.iter_mut().filter(|x| x.rel != "slot1.sav") {
+            let path = f.saves.join(&file.rel);
+            file.reuse = Some(Reuse { stamp: FileStamp::of_path(&path).unwrap(), path, link: true });
+        }
+        let targets = BTreeMap::from([(0u32, f.saves.clone())]);
+        archive::testing::leave_interrupted_blobs(&files, &targets, completed).unwrap();
+
+        let recovered = archive::recover_interrupted(&f.saves);
+        assert!(matches!(&recovered, Some(archive::Recovery::RolledBack { kept, .. }) if kept.is_empty()), "after {completed} moves: {recovered:?}");
+        assert_eq!(state(), before, "after {completed} moves");
+        assert!(no_staging_left(&f.saves));
+    }
 }

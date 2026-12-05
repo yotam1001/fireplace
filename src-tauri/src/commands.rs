@@ -399,3 +399,11 @@ pub fn open_help_link(url: String) -> CmdResult<()> {
     }
     open::that_detached(&url).map_err(|e| format!("Could not open your browser: {e}"))
 }
+
+/// The game's backups, listed afresh at the destination (`list_backups` may show what
+/// was listed in the last few minutes).
+#[tauri::command]
+pub async fn refresh_backups(app: AppHandle, id: String) -> CmdResult<BackupList> {
+    check_id(&id)?;
+    run(&app, move |c| c.refresh_backups(&id)).await
+}

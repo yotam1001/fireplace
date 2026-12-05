@@ -11,6 +11,7 @@ pub mod emulators;
 pub mod error;
 pub mod fsutil;
 pub mod gamefiles;
+pub mod hashcache;
 pub mod http;
 pub mod launching;
 pub mod library;
@@ -26,5 +27,9 @@ pub mod suggest;
 /// crates' tests through the `test-support` feature; never part of the app.
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake_drive;
+
+/// Byte counting for the "bytes moved" measurements. Test-only, like `fake_drive`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod metered;
 
 pub use error::{Error, Result};

@@ -23,6 +23,8 @@ pub const CLIENT_ID: &str = "client-123";
 pub const CLIENT_SECRET: &str = "shh";
 const CHUNK_UNIT: usize = 256 * 1024;
 const DOWNLOAD_HOST: &str = "doc-0s-9k-docs.googleusercontent.com";
+/// Line break of a multipart body.
+const CRLF: &str = "\u{000D}\u{000A}";
 
 #[derive(Debug, Clone)]
 pub struct FakeFile {
@@ -94,6 +96,40 @@ pub struct FakeDrive {
 
 fn respond(status: u16, body: Value) -> HttpResponse {
     HttpResponse { status, headers: vec![("Content-Type".into(), "application/json".into())], body: body.to_string().into_bytes() }
+}
+
+/// As Google's APIs do: JSON comes back indented unless the request says `prettyPrint=false`.
+fn shaped(request: &HttpRequest, mut response: HttpResponse) -> HttpResponse {
+    let json = response.header("Content-Type").is_some_and(|t| t.starts_with("application/json"));
+    if json && params(&request.url).get("prettyPrint").map(String::as_str) != Some("false") {
+        if let Ok(value) = serde_json::from_slice::<Value>(&response.body) {
+            if let Ok(pretty) = serde_json::to_vec_pretty(&value) {
+                response.body = pretty;
+            }
+        }
+    }
+    response
+}
+
+/// The listed fields of each file, as Drive returns only what `fields=files(...)` asks for.
+fn only_fields(request: &HttpRequest, file: Value) -> Value {
+    let fields = params(&request.url).get("fields").cloned().unwrap_or_default();
+    let Some(inner) = fields.split_once("files(").and_then(|(_, rest)| rest.split_once(')')).map(|(inner, _)| inner.to_string()) else {
+        return file;
+    };
+    let wanted: Vec<&str> = inner.split(',').map(str::trim).collect();
+    match file {
+        Value::Object(map) => Value::Object(map.into_iter().filter(|(k, _)| wanted.contains(&k.as_str())).collect()),
+        other => other,
+    }
+}
+
+/// App properties as Drive would show them: without the fake's own bookkeeping.
+fn public_properties(props: &Value) -> Value {
+    match props {
+        Value::Object(map) => Value::Object(map.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), v.clone())).collect()),
+        other => other.clone(),
+    }
 }
 
 fn error_body(status: u16, reason: &str, message: &str) -> Value {
@@ -391,10 +427,13 @@ impl FakeDrive {
             .skip(start)
             .take(size)
             .map(|f| {
-                json!({
-                    "id": f.id, "name": f.name, "size": f.content.len().to_string(),
-                    "createdTime": f.created_time, "appProperties": f.app_properties,
-                })
+                only_fields(
+                    request,
+                    json!({
+                        "id": f.id, "name": f.name, "size": f.content.len().to_string(),
+                        "createdTime": f.created_time, "appProperties": public_properties(&f.app_properties),
+                    }),
+                )
             })
             .collect();
         let mut body = json!({ "files": page });
@@ -470,6 +509,55 @@ impl FakeDrive {
         done(&id, &name, content.len())
     }
 
+    /// `uploadType=multipart`: a `multipart/related` body of exactly two parts, the
+    /// file's metadata as JSON and then its bytes.
+    fn multipart(s: &mut State, request: &HttpRequest) -> HttpResponse {
+        let bad = |why: &str| respond(400, error_body(400, "badRequest", why));
+        let Some(boundary) = request.get_header("Content-Type").and_then(|t| t.strip_prefix("multipart/related; boundary=")).map(str::to_string) else {
+            return bad("Content-Type must be multipart/related with a boundary");
+        };
+        let body = request.body.clone().unwrap_or_default();
+        let find = |from: usize, needle: &[u8]| body[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+        let open = format!("--{boundary}{CRLF}").into_bytes();
+        let between = format!("{CRLF}--{boundary}{CRLF}").into_bytes();
+        let close = format!("{CRLF}--{boundary}--{CRLF}").into_bytes();
+        if !body.starts_with(&open) || !body.ends_with(&close) {
+            return bad("Malformed multipart body");
+        }
+        let Some(split) = find(open.len(), &between) else { return bad("Expected two parts") };
+        let part = |from: usize, to: usize| -> Option<(String, Vec<u8>)> {
+            let blank = format!("{CRLF}{CRLF}").into_bytes();
+            let head_end = body[from..to].windows(4).position(|w| w == blank.as_slice())? + from;
+            Some((String::from_utf8_lossy(&body[from..head_end]).into_owned(), body[head_end + 4..to].to_vec()))
+        };
+        let (Some((meta_head, meta)), Some((_, content))) = (part(open.len(), split), part(split + between.len(), body.len() - close.len())) else {
+            return bad("Malformed part");
+        };
+        if !meta_head.to_ascii_lowercase().contains("application/json") {
+            return bad("The first part must be the JSON metadata");
+        }
+        let meta: Value = serde_json::from_slice(&meta).unwrap_or(Value::Null);
+        let id = Self::new_id(s, "file");
+        let name = meta["name"].as_str().unwrap_or("").to_string();
+        let created_time = format!("2026-01-01T00:00:{:02}Z", s.next_id % 60);
+        let size = content.len();
+        s.files.push(FakeFile {
+            id: id.clone(),
+            name: name.clone(),
+            parent: meta["parents"][0].as_str().unwrap_or("root").to_string(),
+            mime: meta["mimeType"].as_str().unwrap_or("application/octet-stream").into(),
+            trashed: false,
+            content,
+            app_properties: meta["appProperties"].clone(),
+            created_time,
+        });
+        let mut answer = json!({ "id": id, "size": size.to_string() });
+        if !s.omit_upload_name {
+            answer["name"] = json!(name);
+        }
+        respond(200, answer)
+    }
+
     fn route(s: &mut State, request: &HttpRequest) -> Result<HttpResponse> {
         let url_path = path(&request.url);
         let p = params(&request.url);
@@ -543,6 +631,7 @@ impl FakeDrive {
                     body: vec![],
                 })
             }
+            ("POST", "/upload/drive/v3/files") if p.get("uploadType").map(String::as_str) == Some("multipart") => Ok(Self::multipart(s, request)),
             ("PUT", "/upload/drive/v3/files") => {
                 let upload_id = p.get("upload_id").cloned().unwrap_or_default();
                 Ok(Self::put_chunk(s, request, &upload_id))
@@ -609,7 +698,7 @@ impl HttpClient for FakeDrive {
                 Self::route(&mut s, &request)?;
                 Err(Error::Network("Could not reach the server (connection reset). Check your internet connection.".into()))
             }
-            None => Self::route(&mut s, &request),
+            None => Self::route(&mut s, &request).map(|response| shaped(&request, response)),
         }
     }
 }

@@ -100,7 +100,9 @@ export const api = {
   /** Writes an error the interface caught to fireplace.log. */
   logClientError: (message: string) => invoke<void>('log_client_error', { message }),
   /** Opens one of the Google Cloud setup pages in the browser (the backend allows only those). */
-  openHelpLink: (url: string) => invoke<void>('open_help_link', { url })
+  openHelpLink: (url: string) => invoke<void>('open_help_link', { url }),
+  /** `listBackups`, asking the destination afresh. `listBackups` may show what it listed in the last few minutes. */
+  refreshBackups: (id: string) => invoke<BackupList>('refresh_backups', { id })
 }
 
 /** Rust commands reject with a plain string. */

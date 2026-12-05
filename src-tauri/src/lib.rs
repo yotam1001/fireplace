@@ -181,6 +181,7 @@ pub fn run() {
             commands::get_diagnostics,
             commands::log_client_error,
             commands::open_help_link,
+            commands::refresh_backups,
         ])
         .run(context)
         .expect("error while running Fireplace");
