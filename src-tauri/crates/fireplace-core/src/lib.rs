@@ -24,4 +24,8 @@ pub mod suggest;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake_drive;
 
+/// Byte counting for the "bytes moved" measurements. Test-only, like `fake_drive`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod metered;
+
 pub use error::{Error, Result};

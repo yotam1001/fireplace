@@ -75,6 +75,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
+# Hashing every save file is the bulk of a backup; the "bytes moved" test backs up 100 MB.
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

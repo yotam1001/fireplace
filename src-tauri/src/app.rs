@@ -220,6 +220,10 @@ pub struct AppCtx {
     would_exit: AtomicUsize,
     #[cfg(test)]
     unlocked_seen: Mutex<Vec<achievements::UnlockedEvent>>,
+    /// Every event sent to the interface: name -> (how many, serialized bytes). For the
+    /// "bytes moved" measurements; see [`AppCtx::record_event`].
+    #[cfg(test)]
+    ipc_events: Mutex<BTreeMap<String, (u64, u64)>>,
 }
 
 /// Marks a game busy for the duration of a backup's zip phase, a restore or a delete.
@@ -424,6 +428,8 @@ impl AppCtx {
             would_exit: AtomicUsize::new(0),
             #[cfg(test)]
             unlocked_seen: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            ipc_events: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -452,7 +458,8 @@ impl AppCtx {
         std::thread::scope(|scope| {
             let (done, finished) = mpsc::channel();
             scope.spawn(move || {
-                let _ = self.snapshot();
+                let snapshot = self.snapshot();
+                self.record_event(STATE_EVENT, &snapshot);
                 let _ = done.send(());
             });
             if finished.recv_timeout(Duration::from_secs(20)).is_err() {
@@ -467,7 +474,22 @@ impl AppCtx {
             let _ = app.emit(PROGRESS_EVENT, &event);
         }
         #[cfg(test)]
-        self.progress_seen.lock().unwrap().push(event);
+        {
+            self.record_event(PROGRESS_EVENT, &event);
+            self.progress_seen.lock().unwrap().push(event);
+        }
+    }
+
+    /// Count an event as the interface would receive it (Tauri sends the payload as
+    /// JSON). Every `app.emit` site calls this in tests, so the measurements in
+    /// `bytes_tests.rs` see every event, whatever its name.
+    #[cfg(test)]
+    fn record_event(&self, name: &str, payload: &impl Serialize) {
+        let bytes = serde_json::to_vec(payload).map(|v| v.len() as u64).unwrap_or(0);
+        let mut events = self.ipc_events.lock().unwrap();
+        let entry = events.entry(name.to_string()).or_default();
+        entry.0 += 1;
+        entry.1 += bytes;
     }
 
     fn settings(&self) -> Settings {
@@ -2217,3 +2239,7 @@ mod artwork_tests;
 #[cfg(test)]
 #[path = "achievements_tests.rs"]
 mod achievements_tests;
+
+#[cfg(test)]
+#[path = "bytes_tests.rs"]
+mod bytes_tests;
