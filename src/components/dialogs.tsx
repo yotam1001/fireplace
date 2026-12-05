@@ -6,7 +6,7 @@ import { rankSuggestions } from '../lib/suggestions'
 import type { DetectedApp, Game, LaunchProfileInput, SaveSuggestion, ScanCandidate } from '../types'
 import { DetectedAppNote, PathText, SuggestionSource } from './SuggestionBits'
 import { Cover } from './Cover'
-import { Field, Icon, Modal, Notice, Spinner, usePickerOpen, useToast, withPicker } from './ui'
+import { DialogFooter, Field, Icon, Modal, Notice, Spinner, useGuard, usePickerOpen, useToast, withPicker } from './ui'
 
 /** Submits on Enter from a single-line text input, and nowhere else. */
 function onEnter(submit: () => void) {
@@ -27,14 +27,13 @@ export function ConfirmDialog(props: {
   danger?: boolean
   /** Work started elsewhere that should also lock the dialog. */
   busy?: boolean
-  /** May return a promise; the dialog stays locked until it settles. */
+  /** May return a promise: the dialog stays locked until it settles, then closes, or stays open with a toast if it rejects. */
   onConfirm: () => void | Promise<unknown>
   onClose: () => void
   children: ReactNode
 }) {
+  const notify = useToast()
   const [pending, setPending] = useState(false)
-  const alive = useRef(true)
-  useEffect(() => () => void (alive.current = false), [])
   const busy = pending || Boolean(props.busy)
 
   const confirm = async () => {
@@ -42,8 +41,11 @@ export function ConfirmDialog(props: {
     setPending(true)
     try {
       await props.onConfirm()
+      props.onClose()
+    } catch (e) {
+      notify('error', errorText(e))
     } finally {
-      if (alive.current) setPending(false)
+      setPending(false)
     }
   }
 
@@ -53,17 +55,7 @@ export function ConfirmDialog(props: {
       size="small"
       busy={busy}
       onClose={props.onClose}
-      footer={
-        <>
-          <button className="btn" onClick={props.onClose} disabled={busy} data-autofocus>
-            Cancel
-          </button>
-          <button className={`btn ${props.danger ? 'btn-danger' : 'btn-primary'}`} onClick={confirm} disabled={busy}>
-            {busy && <Spinner />}
-            {busy ? (props.workingLabel ?? 'Working…') : props.confirmLabel}
-          </button>
-        </>
-      }
+      footer={<DialogFooter label={busy ? (props.workingLabel ?? 'Working…') : props.confirmLabel} onConfirm={confirm} onCancel={props.onClose} busy={busy} danger={props.danger} autofocusCancel />}
     >
       {props.children}
     </Modal>
@@ -135,6 +127,7 @@ function SaveChoice(props: { suggestions: SaveSuggestion[] | null; ticked: boole
 
 export function AddGameDialog(props: { exePath: string; onClose: () => void; onAdded: (game: Game) => void }) {
   const notify = useToast()
+  const guard = useGuard()
   const picking = usePickerOpen()
   const [name, setName] = useState('')
   const [args, setArgs] = useState('')
@@ -203,31 +196,18 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
     props.onAdded(game)
   }
 
-  const browseCwd = async () => {
-    try {
+  const browseCwd = () =>
+    guard(async () => {
       const picked = await withPicker(() => api.pickFolder('Choose the working directory'))
       if (picked) setCwd(picked)
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
+    })
 
   return (
     <Modal
       title="Add a game"
       busy={busy}
       onClose={props.onClose}
-      footer={
-        <>
-          <button className="btn" onClick={props.onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" onClick={submit} disabled={busy || !name.trim()}>
-            {busy && <Spinner />}
-            {stage === 'adding' ? 'Adding…' : stage === 'cover' ? 'Waiting for a cover…' : 'Add to library'}
-          </button>
-        </>
-      }
+      footer={<DialogFooter label={stage === 'adding' ? 'Adding…' : stage === 'cover' ? 'Waiting for a cover…' : 'Add to library'} onConfirm={submit} onCancel={props.onClose} busy={busy} disabled={!name.trim()} />}
     >
       <div className="form" onKeyDown={onEnter(submit)}>
         {problem && <Notice tone="error" title="This game could not be added">{problem}</Notice>}
@@ -292,7 +272,11 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
   const [progress, setProgress] = useState<{ done: number; total: number; name: string } | null>(null)
   const busy = progress !== null
   const alive = useRef(true)
-  useEffect(() => () => void (alive.current = false), [])
+  // Set again on mount: development's StrictMode unmounts and remounts once, and the scan must still land.
+  useEffect(() => {
+    alive.current = true
+    return () => void (alive.current = false)
+  }, [])
 
   const update = (index: number, patch: Partial<Row>) => setRows((all) => (all ? all.map((r, i) => (i === index ? { ...r, ...patch } : r)) : all))
 
@@ -391,18 +375,17 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
       busy={busy}
       onClose={props.onClose}
       footer={
-        <>
+        <DialogFooter
+          label={busy ? `Adding ${progress.done + 1} of ${progress.total}…` : selected.length > 1 ? `Add ${selected.length} games` : 'Add game'}
+          onConfirm={addAll}
+          onCancel={props.onClose}
+          busy={busy}
+          disabled={selected.length === 0 || unnamed.length > 0}
+        >
           <span className={`foot-note${unnamed.length > 0 ? ' is-error' : ''}`} role="status">
             {footNote}
           </span>
-          <button className="btn" onClick={props.onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" onClick={addAll} disabled={busy || selected.length === 0 || unnamed.length > 0}>
-            {busy && <Spinner />}
-            {busy ? `Adding ${progress.done + 1} of ${progress.total}…` : selected.length > 1 ? `Add ${selected.length} games` : 'Add game'}
-          </button>
-        </>
+        </DialogFooter>
       }
     >
       {error && <Notice tone="error" title="This folder could not be scanned">{error}</Notice>}
@@ -520,7 +503,7 @@ function initialOf(name: string): string {
 
 export function EditGameDialog(props: { game: Game; onClose: () => void }) {
   const { game } = props
-  const notify = useToast()
+  const guard = useGuard()
   const picking = usePickerOpen()
   const [name, setName] = useState(game.name)
   const [exePath, setExePath] = useState(game.exePath)
@@ -533,14 +516,11 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
-  const pick = async (open: () => Promise<string | null>, apply: (value: string) => void) => {
-    try {
+  const pick = (open: () => Promise<string | null>, apply: (value: string) => void) =>
+    guard(async () => {
       const picked = await withPicker(open)
       if (picked) apply(picked)
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
+    })
 
   const save = async () => {
     if (busy || !name.trim()) return
@@ -569,17 +549,7 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
       subtitle={game.name}
       busy={busy}
       onClose={props.onClose}
-      footer={
-        <>
-          <button className="btn" onClick={props.onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" onClick={save} disabled={busy || !name.trim()}>
-            {busy && <Spinner />}
-            {busy ? 'Saving…' : 'Save changes'}
-          </button>
-        </>
-      }
+      footer={<DialogFooter label={busy ? 'Saving…' : 'Save changes'} onConfirm={save} onCancel={props.onClose} busy={busy} disabled={!name.trim()} />}
     >
       <div className="form" onKeyDown={onEnter(save)}>
         {problem && <Notice tone="error" title="These changes could not be saved">{problem}</Notice>}
@@ -685,7 +655,7 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
  */
 export function ArtworkDialog(props: { game: Game; /** Whether Steam may be searched without being asked (the Settings choice). */ autoSearch: boolean; onClose: () => void }) {
   const { game } = props
-  const notify = useToast()
+  const guard = useGuard()
   const picking = usePickerOpen()
   const artwork = artworkOf(game)
   const [query, setQuery] = useState(game.name)
@@ -724,13 +694,8 @@ export function ArtworkDialog(props: { game: Game; /** Whether Steam may be sear
   const run = async (kind: 'pick' | 'clear' | 'unmatch' | number, work: () => Promise<unknown>) => {
     if (working !== null) return
     setWorking(kind)
-    try {
-      await work()
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setWorking(null)
-    }
+    await guard(work)
+    setWorking(null)
   }
 
   const locked = working !== null

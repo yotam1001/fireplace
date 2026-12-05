@@ -51,7 +51,6 @@ export const api = {
   getAchievements: (gameId: string) => invoke<AchievementList>('get_achievements', { gameId }),
   /** The same, re-reading the local files and re-fetching Steam's list. */
   refreshAchievements: (gameId: string) => invoke<AchievementList>('refresh_achievements', { gameId }),
-  /** Fired for each achievement earned while a game runs (never for ones already earned). */
   /** The pop-up window takes what is waiting for it. */
   takePopups: () => invoke<AchievementPopup[]>('take_popups'),
   /** The pop-up window has nothing left on screen (it is closed unless more came). */
@@ -60,6 +59,7 @@ export const api = {
   playChime: (chime: Chime) => invoke<void>('play_chime', { chime }),
   /** Show example pop-ups in the corner of the screen. */
   previewPopups: () => invoke<void>('preview_popups'),
+  /** Fired for each achievement earned while a game runs (never for ones already earned). */
   onAchievementUnlocked: (handler: (event: AchievementUnlocked) => void) =>
     listen<AchievementUnlocked>('achievement-unlocked', (e) => handler(e.payload)),
 

@@ -4,37 +4,25 @@ import { formatDateTime, relativeInSentence } from '../format'
 import { usePrefs } from '../lib/prefs'
 import { acceptStatus, downloadFraction, showUpdateNotice, updateSummary, useUpdateStatus } from '../lib/updates'
 import type { AppState, UpdateStatus } from '../types'
-import { Chip, Icon, Spinner, useToast, Working } from './ui'
+import { Chip, Icon, Panel, Spinner, SwitchRow, useAction, useGuard, useToast, Working } from './ui'
 
 /**
  * "Restart to update", shared by the notice and Settings. While something would be cut short (a game is open, a backup
  * is running), asking explains why and offers to update as soon as it is done, instead of restarting.
  */
 function useInstall() {
-  const notify = useToast()
+  const guard = useGuard()
   const [refused, setRefused] = useState<string | null>(null)
-  const [working, setWorking] = useState(false)
-  const install = async (whenIdle: boolean) => {
-    if (working) return
-    setWorking(true)
-    try {
+  const [install, working] = useAction(
+    async (whenIdle: boolean) => {
       // On success Fireplace closes here and the new version starts; there is nothing more to do.
       acceptStatus(await api.installUpdate(whenIdle))
       setRefused(null)
-    } catch (e) {
-      // Refused because something is still going on: say so, next to the button.
-      setRefused(errorText(e))
-    } finally {
-      setWorking(false)
-    }
-  }
-  const cancelWhenIdle = async () => {
-    try {
-      acceptStatus(await api.cancelUpdateWhenIdle())
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
+    },
+    // Refused because something is still going on: say so, next to the button.
+    (e) => setRefused(errorText(e))
+  )
+  const cancelWhenIdle = () => guard(async () => acceptStatus(await api.cancelUpdateWhenIdle()))
   return { install, cancelWhenIdle, refused, working }
 }
 
@@ -110,49 +98,29 @@ export function UpdateNotice() {
 export function UpdatesSection({ state }: { state: AppState }) {
   const status = useUpdateStatus()
   const notify = useToast()
-  const [checking, setChecking] = useState(false)
-  const [toggling, setToggling] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
+  const [check, checking] = useAction(async () => {
+    const next = await api.checkForUpdates()
+    acceptStatus(next)
+    // A failure is shown in this section, not as an alarm.
+    if (!next.error && !next.available) notify('ok', `Fireplace ${next.currentVersion} is up to date.`)
+  })
+  const [setAuto, toggling] = useAction((on: boolean) => api.updateSettings({ autoUpdateCheck: on }))
   if (!status) return null
   const summary = updateSummary(status)
   const busy = checking || status.checking
 
-  const check = async () => {
-    if (busy) return
-    setChecking(true)
-    try {
-      const next = await api.checkForUpdates()
-      acceptStatus(next)
-      // A failure is shown in this section, not as an alarm.
-      if (!next.error && !next.available) notify('ok', `Fireplace ${next.currentVersion} is up to date.`)
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setChecking(false)
-    }
-  }
-  const setAuto = async (on: boolean) => {
-    if (toggling) return
-    setToggling(true)
-    try {
-      await api.updateSettings({ autoUpdateCheck: on })
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setToggling(false)
-    }
-  }
-
   return (
-    <section className="panel" aria-labelledby="set-updates">
-      <header className="panel-head">
-        <div className="panel-titles">
-          <h2 id="set-updates">Updates</h2>
-          <p className="muted">
-            Fireplace {status.currentVersion}. {status.lastChecked ? `Last checked ${relativeInSentence(status.lastChecked)}.` : 'Not checked yet.'}
-          </p>
-        </div>
-        {summary.tone === 'info' ? (
+    <Panel
+      id="set-updates"
+      title="Updates"
+      sub={
+        <p className="muted">
+          Fireplace {status.currentVersion}. {status.lastChecked ? `Last checked ${relativeInSentence(status.lastChecked)}.` : 'Not checked yet.'}
+        </p>
+      }
+      aside={
+        summary.tone === 'info' ? (
           <Chip tone="info">{summary.text}</Chip>
         ) : summary.tone === 'quiet' && status.download === 'ready' ? (
           <Chip tone="quiet" icon="refresh">
@@ -160,8 +128,9 @@ export function UpdatesSection({ state }: { state: AppState }) {
           </Chip>
         ) : (
           <Chip tone={summary.tone}>{summary.text}</Chip>
-        )}
-      </header>
+        )
+      }
+    >
 
       {status.error && !busy && <p className="update-error">{status.error}</p>}
 
@@ -178,19 +147,19 @@ export function UpdatesSection({ state }: { state: AppState }) {
         </div>
       )}
 
-      <label className="switch-row">
-        <span>
-          <strong>Automatically check for updates</strong>
-          <small>At start and every six hours, from GitHub; nothing about you is sent. Installs only when you restart.</small>
-        </span>
-        <input type="checkbox" role="switch" className="switch" checked={state.settings.autoUpdateCheck !== false} onChange={(e) => void setAuto(e.target.checked)} disabled={toggling} />
-      </label>
+      <SwitchRow
+        title="Automatically check for updates"
+        note="At start and every six hours, from GitHub; nothing about you is sent. Installs only when you restart."
+        checked={state.settings.autoUpdateCheck !== false}
+        onChange={(on) => void setAuto(on)}
+        disabled={toggling}
+      />
       <div className="row">
         <button className="btn" onClick={() => void check()} disabled={busy}>
           {busy && <Spinner />} {busy ? 'Checking…' : 'Check for updates'}
         </button>
         {status.testEndpoint && <span className="muted">Using a local test update source.</span>}
       </div>
-    </section>
+    </Panel>
   )
 }

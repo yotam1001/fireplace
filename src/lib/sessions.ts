@@ -53,7 +53,7 @@ export function dailyTotals(sessions: readonly Session[], days: number, now: Dat
   return out.map((d) => ({ ...d, seconds: Math.round(d.seconds) }))
 }
 
-export interface ActivitySummary {
+interface ActivitySummary {
   /** Today and the six days before it. */
   weekSeconds: number
   /** The seven days before that, for comparison. */

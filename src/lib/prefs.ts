@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { FilterKey, SortKey } from './library'
 
 /** Presentation choices that belong to this PC's window, not to the library. */
-export interface Prefs {
+interface Prefs {
   layout: 'grid' | 'list'
   coverSize: number
   sort: SortKey
@@ -15,8 +15,8 @@ export interface Prefs {
   updateDismissed: string | null
 }
 
-export const COVER_MIN = 124
-export const COVER_MAX = 280
+const COVER_MIN = 124
+const COVER_MAX = 280
 
 const DEFAULTS: Prefs = { layout: 'grid', coverSize: 168, sort: 'recent', sortReverse: false, filter: 'all', welcomed: false, railCollapsed: false, updateDismissed: null }
 const KEY = 'fireplace.prefs.v1'

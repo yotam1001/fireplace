@@ -12,7 +12,7 @@ import { achievementIconUrl } from '../lib/media'
 import { isPerfect, PerfectMedal } from './Badge'
 import { Thumb, useSeen } from './Cover'
 import { useGameActions } from './GameActions'
-import { Ember, Icon, Menu, Notice, Spinner } from './ui'
+import { Ember, Icon, Menu, Notice, Panel, Spinner } from './ui'
 
 /** Rows shown before "Show more": a long list (some games have hundreds) is paged, not dumped. */
 const PAGE = 60
@@ -23,7 +23,7 @@ const PAGE = 60
  * Progress drawn as the app's arch (the fireplace opening) filling from the left foot, over the
  * top, to the right foot. `children` sit inside it.
  */
-export function ArchMeter({ fraction, size = 76, children, label }: { fraction: number | null; size?: number; children?: ReactNode; label: string }) {
+function ArchMeter({ fraction, size = 76, children, label }: { fraction: number | null; size?: number; children?: ReactNode; label: string }) {
   const value = fraction === null ? 0 : Math.min(1, Math.max(0, fraction))
   const path = 'M9 58V31a23 23 0 0 1 46 0v27'
   return (
@@ -45,7 +45,7 @@ const missingIcons = new Set<string>()
  * comes near the viewport. `appId` (the game's Steam app id) versions the URL, so the web view may
  * keep the image; without it the image is checked each time.
  */
-export function AchievementIcon({ gameId, appId, achievement, masked = false, eager = false, className = '' }: { gameId: string; appId?: number | null; achievement: Achievement; masked?: boolean; eager?: boolean; className?: string }) {
+function AchievementIcon({ gameId, appId, achievement, masked = false, eager = false, className = '' }: { gameId: string; appId?: number | null; achievement: Achievement; masked?: boolean; eager?: boolean; className?: string }) {
   const [ref, seen] = useSeen<HTMLSpanElement>()
   const wanted = (eager || seen) && !masked
   const src = wanted ? achievementIconUrl(gameId, achievement.id, achievement.unlocked, appId) : null
@@ -358,12 +358,7 @@ export function AchievementsCard({ game, state }: { game: Game; state: AppState 
   const latest = useMemo(() => latestUnlocks(list?.items ?? [], 3), [list])
   const fraction = completion(summary)
   return (
-    <section className="panel card-panel" aria-labelledby="ach-card-head">
-      <header className="panel-head">
-        <div className="panel-titles">
-          <h2 id="ach-card-head">Achievements</h2>
-        </div>
-      </header>
+    <Panel id="ach-card-head" title="Achievements" className="card-panel">
       {!enabled ? (
         <p className="muted">Turned off in Settings.</p>
       ) : !summary ? (
@@ -401,7 +396,7 @@ export function AchievementsCard({ game, state }: { game: Game; state: AppState 
           )}
         </>
       )}
-    </section>
+    </Panel>
   )
 }
 

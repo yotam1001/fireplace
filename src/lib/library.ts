@@ -195,7 +195,7 @@ export function saveHealth(game: Game, state: Pick<AppState, 'busy'> & DestState
  * are not set up yet (nothing of it is backed up). Saves being worked on, empty save folders and
  * healthy backups are not counted.
  */
-export function needsAttention(kind: SaveHealthKind): boolean {
+function needsAttention(kind: SaveHealthKind): boolean {
   return kind === 'none' || kind === 'nodest' || kind === 'never' || kind === 'failed' || kind === 'queued'
 }
 
@@ -308,7 +308,7 @@ export function describeFlush(report: FlushReport, destinationReady: boolean, ga
   return { kind: 'info', text: report.remaining > 0 ? `${report.remaining} still waiting to upload.` : 'Nothing was waiting to upload.' }
 }
 
-export interface ActivitySummary {
+interface ActivitySummary {
   /** Games being backed up, restored or uploaded right now. */
   active: Game[]
   /** Games with backups waiting on this PC (not being uploaded this moment). */

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, errorText } from '../api'
 import { formatDateTime, formatRelative } from '../format'
 import type { Game, RestorableGame } from '../types'
-import { Icon, Modal, Spinner, Working, useToast, withPicker } from './ui'
+import { Icon, Modal, Spinner, Working, useAction, useToast, withPicker } from './ui'
 
 type RowState = { phase: 'new' } | { phase: 'adding' } | { phase: 'added'; game: Game } | { phase: 'restoring'; game: Game } | { phase: 'restored'; game: Game; files: number }
 
@@ -11,7 +11,7 @@ type RowState = { phase: 'new' } | { phase: 'adding' } | { phase: 'added'; game:
  * added back (with its executable, or "saves only" until one is chosen), gets its save folders from what
  * the backups record, and is then restored with the normal, safe restore.
  */
-export function RestorableGamesDialog({ found, destinationName, onClose }: { found: RestorableGame[]; destinationName: string; onClose: () => void }) {
+function RestorableGamesDialog({ found, destinationName, onClose }: { found: RestorableGame[]; destinationName: string; onClose: () => void }) {
   const notify = useToast()
   const [rows, setRows] = useState<Record<string, RowState>>({})
   const busy = Object.values(rows).some((r) => r.phase === 'adding' || r.phase === 'restoring')
@@ -134,21 +134,16 @@ export function RestorableGamesDialog({ found, destinationName, onClose }: { fou
  */
 export function FoundBackups({ destinationName, quiet = false }: { destinationName: string; /** Only a link when nothing was found yet. */ quiet?: boolean }) {
   const [found, setFound] = useState<RestorableGame[] | null>(null)
-  const [looking, setLooking] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
 
-  const look = async () => {
-    setLooking(true)
-    setProblem(null)
-    try {
+  const [look, looking] = useAction(
+    async () => {
+      setProblem(null)
       setFound(await api.findRestorableGames())
-    } catch (e) {
-      setProblem(errorText(e))
-    } finally {
-      setLooking(false)
-    }
-  }
+    },
+    (e) => setProblem(errorText(e))
+  )
 
   useEffect(() => {
     if (!quiet) void look()

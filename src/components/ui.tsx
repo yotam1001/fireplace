@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { errorText } from '../api'
 import type { Tone } from '../lib/library'
 
 // ---- icons ---------------------------------------------------------------------------
@@ -636,4 +637,108 @@ export function Notice(props: { tone: 'warn' | 'error' | 'info'; title: string; 
       {props.action && <div className="notice-action">{props.action}</div>}
     </div>
   )
+}
+
+/** `section.panel` with its heading: `id` names the h2 for aria-labelledby; `sub` sits under the title, `aside` at the head's end. */
+export function Panel(props: { id: string; title: ReactNode; sub?: ReactNode; aside?: ReactNode; className?: string; sectionId?: string; busy?: boolean; children?: ReactNode }) {
+  return (
+    <section className={props.className ? `panel ${props.className}` : 'panel'} id={props.sectionId} aria-labelledby={props.id} aria-busy={props.busy}>
+      <header className="panel-head">
+        <div className="panel-titles">
+          <h2 id={props.id}>{props.title}</h2>
+          {props.sub}
+        </div>
+        {props.aside}
+      </header>
+      {props.children}
+    </section>
+  )
+}
+
+/** A setting that is on or off, saved as it is flipped. `dimmed` greys the row when another setting makes it moot. */
+export function SwitchRow(props: { title: string; note: ReactNode; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; dimmed?: boolean }) {
+  return (
+    <label className={`switch-row${props.dimmed ? ' is-disabled' : ''}`}>
+      <span>
+        <strong>{props.title}</strong>
+        <small>{props.note}</small>
+      </span>
+      <input type="checkbox" role="switch" className="switch" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} disabled={props.disabled} />
+    </label>
+  )
+}
+
+/** A dialog's Cancel and main button. `children` (a note) come first; the main button shows a spinner while `busy`. */
+export function DialogFooter(props: {
+  label: ReactNode
+  onConfirm: () => void
+  onCancel: () => void
+  busy: boolean
+  disabled?: boolean
+  danger?: boolean
+  cancelLabel?: string
+  autofocusCancel?: boolean
+  children?: ReactNode
+}) {
+  return (
+    <>
+      {props.children}
+      <button className="btn" onClick={props.onCancel} disabled={props.busy} data-autofocus={props.autofocusCancel || undefined}>
+        {props.cancelLabel ?? 'Cancel'}
+      </button>
+      <button className={`btn ${props.danger ? 'btn-danger' : 'btn-primary'}`} onClick={props.onConfirm} disabled={props.busy || props.disabled}>
+        {props.busy && <Spinner />}
+        {props.label}
+      </button>
+    </>
+  )
+}
+
+// ---- actions and loads -----------------------------------------------------------------
+
+/** Runs work whose failure is only worth a toast. */
+export function useGuard(): (work: () => Promise<unknown>) => Promise<void> {
+  const notify = useToast()
+  return useCallback(
+    async (work: () => Promise<unknown>) => {
+      try {
+        await work()
+      } catch (e) {
+        notify('error', errorText(e))
+      }
+    },
+    [notify]
+  )
+}
+
+/** An action with a busy flag: ignored while it runs; a failure is a toast unless `onError` shows it in place. */
+export function useAction<A extends unknown[]>(work: (...args: A) => Promise<unknown>, onError?: (e: unknown) => void): [run: (...args: A) => Promise<void>, busy: boolean] {
+  const notify = useToast()
+  const [busy, setBusy] = useState(false)
+  const run = async (...args: A) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await work(...args)
+    } catch (e) {
+      if (onError) onError(e)
+      else notify('error', errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return [run, busy]
+}
+
+/** Loads when `deps` change (`load` may return undefined to skip); an answer lands only while it is still the latest. */
+export function useLoad<T>(load: () => Promise<T> | undefined, deps: DependencyList, then: (value: T) => void, fail: (e: unknown) => void = () => undefined): void {
+  useEffect(() => {
+    const work = load()
+    if (!work) return
+    let alive = true
+    work.then((value) => alive && then(value)).catch((e: unknown) => alive && fail(e))
+    return () => {
+      alive = false
+    }
+  }, deps) // eslint-disable-line react-hooks/exhaustive-deps
 }

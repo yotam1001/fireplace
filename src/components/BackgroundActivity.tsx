@@ -1,21 +1,31 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { api, errorText } from '../api'
+import { api } from '../api'
 import { formatBytes } from '../format'
 import { activitySummary, describeFlush, destinationUsable } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import type { AppState, Game } from '../types'
 import { Thumb } from './Cover'
-import { Icon, Spinner, useToast } from './ui'
+import { Icon, Spinner, useAction, useToast } from './ui'
 
 /**
  * Backups at work, in the title bar: like Steam's downloads, a small indicator that is only there
  * while something is being backed up or uploaded, is waiting to upload, or failed. Pressing it
  * opens what is going on, with Retry for the waiting queue. Everything comes from the app's state.
  */
-export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen: (id: string) => void }) {
+/** "Retry now" for the upload queue, with what came of it as a toast. */
+export function useRetryUploads(state: AppState): [retry: () => Promise<void>, retrying: boolean] {
   const notify = useToast()
+  return useAction(async () => {
+    const report = await api.retryUploads()
+    const name = (key: string) => state.games.find((g) => g.backupKey === key)?.name ?? key
+    const { kind, text } = describeFlush(report, destinationUsable(state), name)
+    notify(kind, text)
+  })
+}
+
+export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen: (id: string) => void }) {
   const [open, setOpen] = useState(false)
-  const [retrying, setRetrying] = useState(false)
+  const [retry, retrying] = useRetryUploads(state)
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -41,21 +51,6 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
   }, [open])
 
   if (!shown) return null
-
-  const retry = async () => {
-    if (retrying) return
-    setRetrying(true)
-    try {
-      const report = await api.retryUploads()
-      const name = (key: string) => state.games.find((g) => g.backupKey === key)?.name ?? key
-      const { kind, text } = describeFlush(report, usable, name)
-      notify(kind, text)
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setRetrying(false)
-    }
-  }
 
   const go = (id: string) => {
     setOpen(false)

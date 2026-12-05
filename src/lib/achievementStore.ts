@@ -62,7 +62,7 @@ export function useAchievementList(gameId: string, enabled: boolean, stamp: stri
 
 // ---- unlocks ---------------------------------------------------------------------------
 
-export interface Unlock {
+interface Unlock {
   key: number
   gameId: string
   achievement: Achievement

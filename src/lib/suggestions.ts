@@ -48,7 +48,7 @@ const cache = new Map<string, SaveSuggestion[]>()
 const keyOf = (g: Game) => `${g.id}|${g.exePath}|${g.name}`
 
 /** Drop what is known about a game, e.g. after its folders were set. */
-export function forgetSuggestions(id: string): void {
+function forgetSuggestions(id: string): void {
   for (const k of cache.keys()) if (k.startsWith(`${id}|`)) cache.delete(k)
 }
 
