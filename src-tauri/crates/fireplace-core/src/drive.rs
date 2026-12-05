@@ -259,6 +259,11 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// A new file's metadata, as both kinds of upload send it.
+fn new_file_metadata(folder: &str, name: &str, mime: &str, properties: Value) -> String {
+    json!({ "name": name, "parents": [folder], "mimeType": mime, "appProperties": properties }).to_string()
+}
+
 fn stored_from(file: &Value, meta: BackupMeta) -> Option<StoredBackup> {
     let id = file["id"].as_str().filter(|id| is_drive_id(id))?;
     let name = file["name"].as_str().filter(|n| is_backup_file_name(n))?;
@@ -571,7 +576,7 @@ impl DriveProvider {
         }
         progress(0, total);
         let mime = mime_for(name);
-        let meta = json!({ "name": name, "parents": [folder], "mimeType": mime, "appProperties": properties }).to_string();
+        let meta = new_file_metadata(folder, name, mime, properties);
         let boundary = loop {
             let candidate = format!("fireplace-{}", random_hex(12));
             // Never a boundary that occurs in the content.
@@ -614,14 +619,7 @@ impl DriveProvider {
 
     fn start_upload_session(&self, folder: &str, file_name: &str, total: u64, mime: &str, properties: Value) -> Result<String> {
         let url = format!("{UPLOAD_URL}?{}", query(&[("uploadType", "resumable"), ("fields", "id,name,size")]));
-        let body = json!({
-            "name": file_name,
-            "parents": [folder],
-            "mimeType": mime,
-            "appProperties": properties,
-        })
-        .to_string()
-        .into_bytes();
+        let body = new_file_metadata(folder, file_name, mime, properties).into_bytes();
         // Starting a session twice is harmless: an unused one simply expires.
         let response = self.send_ok(Retry::Transient, &|| {
             HttpRequest::new("POST", url.clone())

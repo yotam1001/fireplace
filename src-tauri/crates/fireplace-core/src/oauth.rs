@@ -310,6 +310,7 @@ impl DriveAuth {
     }
 
     /// True when a refresh token is stored. It may still turn out to be revoked.
+    #[cfg(test)]
     pub fn is_connected(&self) -> bool {
         self.has_client_id() && matches!(self.secrets.get(SECRET_REFRESH_TOKEN), Ok(Some(t)) if !t.is_empty())
     }
@@ -402,6 +403,7 @@ impl DriveAuth {
     }
 
     /// [`begin_grant`](Self::begin_grant) and [`save_grant`](Self::save_grant) in one step.
+    #[cfg(test)]
     pub fn exchange_code(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<()> {
         let grant = self.begin_grant(code, verifier, redirect_uri)?;
         self.save_grant(grant)

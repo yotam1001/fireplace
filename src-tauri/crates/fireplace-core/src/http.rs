@@ -41,6 +41,7 @@ impl HttpRequest {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }

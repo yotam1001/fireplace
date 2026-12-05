@@ -48,14 +48,23 @@ pub(crate) fn game(save_folders: &[&Path]) -> Game {
     }
 }
 
-/// A destination that can be switched "offline", or made to refuse uploads; it counts
-/// what is sent to it.
-pub(crate) struct Flaky {
+/// A local-folder destination for tests that can be switched "offline", made to refuse
+/// uploads (all of them, or one game's backup files), or made to lag behind in its
+/// listings the way Drive's can; it counts what is sent to it.
+pub(crate) struct TestDest {
     inner: LocalFolderProvider,
     offline: AtomicBool,
     uploads_broken: AtomicBool,
     /// Blobs go up, then the connection drops before any backup file (zip or manifest).
     manifests_fail: AtomicBool,
+    /// Refuses the backup files of this game only, the way a single bad file or folder would.
+    refuse_key: Option<&'static str>,
+    /// Each backup file stored is then left out of listings (until `hidden` is cleared).
+    hide_uploads: bool,
+    /// Backup files the listings leave out.
+    hidden: std::sync::Mutex<Vec<String>>,
+    /// The next clean-up listing leaves out the newest backup file, once.
+    hide_newest_once: AtomicBool,
     blob_uploads: std::sync::atomic::AtomicUsize,
     blob_bytes: std::sync::atomic::AtomicU64,
     blob_downloads: std::sync::atomic::AtomicUsize,
@@ -65,13 +74,17 @@ pub(crate) struct Flaky {
     on_blob_download: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
-impl Flaky {
+impl TestDest {
     fn new(dest: &Path) -> Self {
-        Flaky {
+        TestDest {
             inner: LocalFolderProvider::new(dest).unwrap(),
             offline: AtomicBool::new(false),
             uploads_broken: AtomicBool::new(false),
             manifests_fail: AtomicBool::new(false),
+            refuse_key: None,
+            hide_uploads: false,
+            hidden: Default::default(),
+            hide_newest_once: AtomicBool::new(false),
             blob_uploads: Default::default(),
             blob_bytes: Default::default(),
             blob_downloads: Default::default(),
@@ -87,19 +100,30 @@ impl Flaky {
             Ok(())
         }
     }
+
+    fn shown(&self, list: Vec<StoredBackup>) -> Vec<StoredBackup> {
+        let hidden = self.hidden.lock().unwrap();
+        list.into_iter().filter(|b| !hidden.contains(&b.file_name)).collect()
+    }
 }
 
-impl BackupProvider for Flaky {
+impl BackupProvider for TestDest {
     fn label(&self) -> &'static str {
         "Google Drive"
     }
     fn list(&self, k: &str) -> Result<Vec<StoredBackup>> {
         self.check()?;
-        self.inner.list(k)
+        Ok(self.shown(self.inner.list(k)?))
     }
     fn list_for_cleanup(&self, k: &str) -> Result<(Vec<StoredBackup>, BTreeSet<String>)> {
         self.check()?;
-        self.inner.list_for_cleanup(k)
+        let (list, unlisted) = self.inner.list_for_cleanup(k)?;
+        let mut list = self.shown(list);
+        if self.hide_newest_once.swap(false, Ordering::SeqCst) {
+            newest_first(&mut list);
+            list.remove(0);
+        }
+        Ok((list, unlisted))
     }
     fn upload(&self, k: &str, n: &str, z: &Path, m: &BackupMeta) -> Result<StoredBackup> {
         self.check()?;
@@ -109,7 +133,14 @@ impl BackupProvider for Flaky {
         if self.manifests_fail.load(Ordering::SeqCst) {
             return Err(Error::Network("Connection lost.".into()));
         }
-        self.inner.upload(k, n, z, m)
+        if self.refuse_key == Some(k) {
+            return Err(Error::Remote { status: 403, message: "Google Drive refused this file.".into() });
+        }
+        let stored = self.inner.upload(k, n, z, m)?;
+        if self.hide_uploads {
+            self.hidden.lock().unwrap().push(n.to_string());
+        }
+        Ok(stored)
     }
     fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
         self.check()?;
@@ -348,7 +379,7 @@ fn restore_and_delete_only_accept_listed_ids() {
 #[test]
 fn offline_backups_are_queued_then_uploaded() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     provider.offline.store(true, Ordering::SeqCst);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 2);
@@ -407,7 +438,7 @@ fn offline_backups_are_queued_then_uploaded() {
 #[test]
 fn without_a_queue_destination_errors_surface() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     provider.offline.store(true, Ordering::SeqCst);
     let ctx = ctx(&f, &provider, None, 2);
     let err = create_backup(&ctx, &game(&[&f.saves]), BackupKind::Manual, t(0));
@@ -418,7 +449,7 @@ fn without_a_queue_destination_errors_surface() {
 #[test]
 fn restore_is_cancelled_when_the_safety_backup_fails() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 5);
     let g = game(&[&f.saves]);
     let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
@@ -688,52 +719,6 @@ fn an_unplugged_backup_folder_queues_instead_of_losing_the_backup() {
     assert_eq!(provider.list("Test Game").unwrap().len(), 2);
 }
 
-/// Refuses uploads for one game only, the way a single bad file or folder would.
-struct Picky {
-    inner: LocalFolderProvider,
-    refuse_key: &'static str,
-    offline: AtomicBool,
-}
-
-impl BackupProvider for Picky {
-    fn label(&self) -> &'static str {
-        "Google Drive"
-    }
-    fn list(&self, k: &str) -> Result<Vec<StoredBackup>> {
-        if self.offline.load(Ordering::SeqCst) {
-            return Err(Error::Network("No internet connection.".into()));
-        }
-        self.inner.list(k)
-    }
-    fn upload(&self, k: &str, n: &str, z: &Path, m: &BackupMeta) -> Result<StoredBackup> {
-        if k == self.refuse_key {
-            return Err(Error::Remote { status: 403, message: "Google Drive refused this file.".into() });
-        }
-        self.inner.upload(k, n, z, m)
-    }
-    fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
-        self.inner.download(k, id, d)
-    }
-    fn remove(&self, k: &str, id: &str) -> Result<()> {
-        self.inner.remove(k, id)
-    }
-    fn list_blobs(&self, k: &str) -> Result<Vec<StoredBlob>> {
-        if self.offline.load(Ordering::SeqCst) {
-            return Err(Error::Network("No internet connection.".into()));
-        }
-        self.inner.list_blobs(k)
-    }
-    fn upload_blob(&self, k: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
-        self.inner.upload_blob(k, hash, path)
-    }
-    fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
-        self.inner.download_blob(k, b, d)
-    }
-    fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
-        self.inner.remove_blob(k, b)
-    }
-}
-
 #[test]
 fn flush_carries_on_past_one_games_failure_and_reports_it() {
     let f = fixture();
@@ -748,7 +733,7 @@ fn flush_carries_on_past_one_games_failure_and_reports_it() {
     let queued = queue.count();
     assert!(queued >= 2);
 
-    let provider = Picky { inner: LocalFolderProvider::new(&f.dest).unwrap(), refuse_key: "A Bad Game", offline: AtomicBool::new(false) };
+    let provider = TestDest { refuse_key: Some("A Bad Game"), ..TestDest::new(&f.dest) };
     let report = flush_queue(&provider, &queue, 5);
     assert_eq!(report.uploaded, 1, "the second game still went up");
     assert_eq!(report.uploaded_keys, vec!["Test Game".to_string()]);
@@ -778,7 +763,7 @@ fn flush_leaves_busy_games_for_the_next_round() {
     create_backup(&offline_ctx, &game(&[&f.saves]), BackupKind::Auto, t(0)).unwrap();
 
     let provider = LocalFolderProvider::new(&f.dest).unwrap();
-    let report = flush_queue_with(&provider, &queue, 5, |key| (key != "Test Game").then_some(()));
+    let report = flush_queue_cached(&provider, &queue, 5, |key| (key != "Test Game").then_some(()), &|_, _, _| {}, None, None);
     assert_eq!((report.uploaded, report.skipped_busy, report.remaining), (1, 1, 1));
     assert!(report.error.is_none());
     assert_eq!(queue.list("Test Game").unwrap().len(), 1, "the busy game's queue was not touched");
@@ -840,7 +825,7 @@ fn safety_backups_have_a_small_cap_of_their_own() {
 #[test]
 fn a_backup_can_be_built_first_and_sent_afterwards() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
@@ -1022,7 +1007,7 @@ fn many_slots(f: &Fixture) {
 fn a_new_backup_stores_only_the_files_that_changed() {
     let f = fixture();
     many_slots(&f);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 10);
     let g = game(&[&f.saves]);
 
@@ -1197,7 +1182,7 @@ fn a_tampered_snapshot_manifest_is_refused() {
 fn a_crash_between_blobs_and_manifest_leaves_a_queued_backup_that_finishes_later() {
     let f = fixture();
     many_slots(&f);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let g = game(&[&f.saves]);
@@ -1230,7 +1215,7 @@ fn a_crash_between_blobs_and_manifest_leaves_a_queued_backup_that_finishes_later
 #[test]
 fn orphaned_blobs_without_any_backup_are_collected() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 5);
     let g = game(&[&f.saves]);
     provider.manifests_fail.store(true, Ordering::SeqCst);
@@ -1284,7 +1269,7 @@ fn old_zip_backups_still_list_restore_count_for_no_changes_and_retire() {
 fn offline_snapshots_keep_their_blobs_in_the_queue_once_and_send_only_what_is_missing() {
     let f = fixture();
     many_slots(&f);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let g = game(&[&f.saves]);
@@ -1327,7 +1312,7 @@ fn offline_snapshots_keep_their_blobs_in_the_queue_once_and_send_only_what_is_mi
 #[test]
 fn a_queued_backup_that_counts_on_stored_blobs_keeps_them_from_collection() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let mut g = game(&[&f.saves]);
@@ -1355,7 +1340,7 @@ fn a_queued_backup_that_counts_on_stored_blobs_keeps_them_from_collection() {
 #[test]
 fn a_listing_taken_before_garbage_was_collected_is_not_counted_on() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let mut g = game(&[&f.saves]);
@@ -1411,7 +1396,7 @@ fn let_files_settle() {
 fn a_restore_fetches_only_what_differs_and_takes_the_rest_from_the_save_folder() {
     let f = fixture();
     many_slots(&f);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 10);
     let g = game(&[&f.saves]);
     let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
@@ -1440,7 +1425,7 @@ fn identical_files_restored_from_one_local_file_do_not_share_their_data() {
     let f = fixture();
     write(&f.saves.join("a.sav"), b"same bytes");
     write(&f.saves.join("b.sav"), b"same bytes");
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 10);
     let g = game(&[&f.saves]);
     let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
@@ -1459,7 +1444,7 @@ fn identical_files_restored_from_one_local_file_do_not_share_their_data() {
 fn a_save_that_changes_while_a_restore_is_prepared_stops_it_with_nothing_changed() {
     let f = fixture();
     many_slots(&f);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 10);
     let g = game(&[&f.saves]);
     let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
@@ -1486,7 +1471,7 @@ fn a_save_that_changes_while_a_restore_is_prepared_stops_it_with_nothing_changed
 fn backups_read_only_the_files_that_changed_and_never_miss_a_change() {
     let f = fixture();
     many_slots(&f);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = cached_ctx(&f, &provider, None, &caches, &views);
     let mut g = game(&[&f.saves]);
@@ -1518,7 +1503,7 @@ fn backups_read_only_the_files_that_changed_and_never_miss_a_change() {
 #[test]
 fn a_safety_backup_reads_every_byte_whatever_is_remembered() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = cached_ctx(&f, &provider, None, &caches, &views);
     let mut g = game(&[&f.saves]);
@@ -1548,7 +1533,7 @@ fn a_safety_backup_reads_every_byte_whatever_is_remembered() {
 #[test]
 fn a_pre_update_backup_reads_every_byte_whatever_is_remembered() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = cached_ctx(&f, &provider, None, &caches, &views);
     let mut g = game(&[&f.saves]);
@@ -1576,7 +1561,7 @@ fn manifest_of_key(f: &Fixture, key: &str, b: &BackupSummary) -> SnapshotManifes
 #[test]
 fn stored_manifests_are_kept_on_this_pc_and_still_checked() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = BackupContext { retention: 2, ..cached_ctx(&f, &provider, None, &caches, &views) };
     let mut g = game(&[&f.saves]);
@@ -1624,7 +1609,7 @@ fn old_indented_manifests_still_read() {
 #[test]
 fn the_listing_is_shown_again_until_it_is_old_and_kept_up_to_date_by_own_work() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = cached_ctx(&f, &provider, None, &caches, &views);
     let mut g = game(&[&f.saves]);
@@ -1717,7 +1702,7 @@ fn pinned_backups_survive_retention_and_keep_their_pin_on_the_way_up() {
     assert!(set_backup_note(&ctx, &g, &list[0].id, true, "two\nlines").is_err());
 
     // A queued backup keeps its pin when it is uploaded.
-    let nowhere = Flaky::new(&f.dest);
+    let nowhere = TestDest::new(&f.dest);
     nowhere.offline.store(true, Ordering::SeqCst);
     let queue = PendingQueue::new(f.home.join("queue"));
     let qctx = BackupContext { queue: Some(&queue), ..ctx_with(&f, &nowhere, 2) };
@@ -2124,7 +2109,7 @@ fn cleanup_keeps_what_conflict_copies_need_and_waits_for_unreadable_copies() {
 fn blobs_stored_within_the_last_day_are_never_collected() {
     let f = fixture();
     set_blob_grace_for_this_thread(BLOB_GRACE);
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let ctx = ctx(&f, &provider, None, 5);
     let g = game(&[&f.saves]);
     // As if another PC had sent its blobs and not yet its list of files.
@@ -2138,60 +2123,10 @@ fn blobs_stored_within_the_last_day_are_never_collected() {
     set_blob_grace_for_this_thread(std::time::Duration::ZERO);
 }
 
-/// A destination whose listings do not show the backups stored a moment ago (as Drive's
-/// listings can lag behind an upload).
-struct Lagging {
-    inner: LocalFolderProvider,
-    hidden: std::sync::Mutex<Vec<String>>,
-}
-
-impl Lagging {
-    fn shown(&self, list: Vec<StoredBackup>) -> Vec<StoredBackup> {
-        let hidden = self.hidden.lock().unwrap();
-        list.into_iter().filter(|b| !hidden.contains(&b.file_name)).collect()
-    }
-}
-
-impl BackupProvider for Lagging {
-    fn label(&self) -> &'static str {
-        "Google Drive"
-    }
-    fn list(&self, k: &str) -> Result<Vec<StoredBackup>> {
-        Ok(self.shown(self.inner.list(k)?))
-    }
-    fn list_for_cleanup(&self, k: &str) -> Result<(Vec<StoredBackup>, BTreeSet<String>)> {
-        let (list, extra) = self.inner.list_for_cleanup(k)?;
-        Ok((self.shown(list), extra))
-    }
-    fn upload(&self, k: &str, n: &str, z: &Path, m: &BackupMeta) -> Result<StoredBackup> {
-        let stored = self.inner.upload(k, n, z, m)?;
-        self.hidden.lock().unwrap().push(n.to_string());
-        Ok(stored)
-    }
-    fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
-        self.inner.download(k, id, d)
-    }
-    fn remove(&self, k: &str, id: &str) -> Result<()> {
-        self.inner.remove(k, id)
-    }
-    fn list_blobs(&self, k: &str) -> Result<Vec<StoredBlob>> {
-        self.inner.list_blobs(k)
-    }
-    fn upload_blob(&self, k: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
-        self.inner.upload_blob(k, hash, path)
-    }
-    fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
-        self.inner.download_blob(k, b, d)
-    }
-    fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
-        self.inner.remove_blob(k, b)
-    }
-}
-
 #[test]
 fn cleanup_after_a_backup_counts_that_backup_even_if_the_listing_does_not_show_it_yet() {
     let f = fixture();
-    let provider = Lagging { inner: LocalFolderProvider::new(&f.dest).unwrap(), hidden: Default::default() };
+    let provider = TestDest { hide_uploads: true, ..TestDest::new(&f.dest) };
     let ctx = ctx(&f, &provider, None, 1);
     let g = game(&[&f.saves]);
     create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
@@ -2213,7 +2148,7 @@ fn cleanup_after_a_backup_counts_that_backup_even_if_the_listing_does_not_show_i
 #[test]
 fn a_blob_removed_elsewhere_after_the_listing_is_caught_before_the_manifest_goes_up() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let mut g = game(&[&f.saves]);
@@ -2251,9 +2186,9 @@ fn a_blob_removed_elsewhere_after_the_listing_is_caught_before_the_manifest_goes
 /// A queued backup (pinned and labelled) that counts on a blob another PC's clean-up
 /// removed, whose content is not in the save files any more either. Returns the fixture,
 /// the destination, the queue, the game, and the queued backup's file name.
-fn stale_queued_backup(key: &str) -> (Fixture, Flaky, PendingQueue, Game, String) {
+fn stale_queued_backup(key: &str) -> (Fixture, TestDest, PendingQueue, Game, String) {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let mut g = game(&[&f.saves]);
     g.backup_key = key.into();
@@ -2507,7 +2442,7 @@ fn an_export_never_lands_in_a_save_folder_however_the_path_leads_there() {
 #[test]
 fn a_queued_backup_exports_with_the_content_it_counts_on_at_the_destination() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let mut g = game(&[&f.saves]);
@@ -2644,57 +2579,6 @@ fn restore_refuses_when_a_replaced_file_was_rewritten_while_the_safety_backup_re
     assert!(no_staging_left(&f.saves));
 }
 
-/// A destination whose listings lag behind, like Drive's can: the next listing (for a
-/// clean-up) leaves out the newest backup file, once.
-struct LagsOnce {
-    inner: LocalFolderProvider,
-    hide_newest_once: AtomicBool,
-}
-
-impl LagsOnce {
-    fn hide(&self, list: &mut Vec<StoredBackup>) {
-        if self.hide_newest_once.swap(false, Ordering::SeqCst) {
-            newest_first(list);
-            list.remove(0);
-        }
-    }
-}
-
-impl BackupProvider for LagsOnce {
-    fn label(&self) -> &'static str {
-        "Google Drive"
-    }
-    fn list(&self, k: &str) -> Result<Vec<StoredBackup>> {
-        self.inner.list(k)
-    }
-    fn list_for_cleanup(&self, k: &str) -> Result<(Vec<StoredBackup>, BTreeSet<String>)> {
-        let (mut list, unlisted) = self.inner.list_for_cleanup(k)?;
-        self.hide(&mut list);
-        Ok((list, unlisted))
-    }
-    fn upload(&self, k: &str, n: &str, z: &Path, m: &BackupMeta) -> Result<StoredBackup> {
-        self.inner.upload(k, n, z, m)
-    }
-    fn download(&self, k: &str, id: &str, d: &Path) -> Result<()> {
-        self.inner.download(k, id, d)
-    }
-    fn remove(&self, k: &str, id: &str) -> Result<()> {
-        self.inner.remove(k, id)
-    }
-    fn list_blobs(&self, k: &str) -> Result<Vec<StoredBlob>> {
-        self.inner.list_blobs(k)
-    }
-    fn upload_blob(&self, k: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
-        self.inner.upload_blob(k, hash, path)
-    }
-    fn download_blob(&self, k: &str, b: &StoredBlob, d: &Path) -> Result<()> {
-        self.inner.download_blob(k, b, d)
-    }
-    fn remove_blob(&self, k: &str, b: &StoredBlob) -> Result<()> {
-        self.inner.remove_blob(k, b)
-    }
-}
-
 /// B1 holds "level 1"; deleting it leaves its blob (too new), marked due. A day later the
 /// saves are back at "level 1": B2 counts on that old orphan blob instead of sending it
 /// again. The clean-up that is due runs right after B2 goes up, and the destination's
@@ -2706,7 +2590,7 @@ fn key_blobs(f: &Fixture) -> BTreeMap<String, u64> {
     snapshot::list_blob_dir(&f.dest.join(KEY).join(BLOBS_DIR)).unwrap()
 }
 
-fn lagging_cleanup_setup(f: &Fixture, provider: &LagsOnce, ctx: &BackupContext, queue: &PendingQueue, caches: &Caches) -> (String, Vec<StoredBackup>) {
+fn lagging_cleanup_setup(f: &Fixture, provider: &TestDest, ctx: &BackupContext, queue: &PendingQueue, caches: &Caches) -> (String, Vec<StoredBackup>) {
     let mut g = game(&[&f.saves]);
     g.backup_key = KEY.into();
     let first = create_backup(ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
@@ -2734,7 +2618,7 @@ fn a_due_cleanup_right_after_an_upload_keeps_the_blobs_an_unlisted_new_backup_ne
     // Given what the upload knows is stored.
     {
         let f = fixture();
-        let provider = LagsOnce { inner: LocalFolderProvider::new(&f.dest).unwrap(), hide_newest_once: AtomicBool::new(false) };
+        let provider = TestDest::new(&f.dest);
         let queue = PendingQueue::new(f.home.join("queue"));
         let caches = Caches::new(&f.home.join("cache"));
         let ctx = BackupContext { queue: Some(&queue), ..ctx(&f, &provider, None, 10) };
@@ -2746,7 +2630,7 @@ fn a_due_cleanup_right_after_an_upload_keeps_the_blobs_an_unlisted_new_backup_ne
     // Given nothing but the listing the upload left behind.
     {
         let f = fixture();
-        let provider = LagsOnce { inner: LocalFolderProvider::new(&f.dest).unwrap(), hide_newest_once: AtomicBool::new(false) };
+        let provider = TestDest::new(&f.dest);
         let queue = PendingQueue::new(f.home.join("queue"));
         let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
         let ctx = BackupContext { queue: Some(&queue), ..cached_ctx(&f, &provider, None, &caches, &views) };
@@ -2768,7 +2652,7 @@ fn a_due_cleanup_right_after_an_upload_keeps_the_blobs_an_unlisted_new_backup_ne
 #[test]
 fn incomplete_queued_backups_take_no_part_in_retention() {
     let f = fixture();
-    let provider = Flaky::new(&f.dest);
+    let provider = TestDest::new(&f.dest);
     provider.offline.store(true, Ordering::SeqCst);
     let queue = PendingQueue::new(f.home.join("queue"));
     let ctx = ctx(&f, &provider, Some(&queue), 2);
@@ -2817,7 +2701,7 @@ fn an_old_zip_restore_refuses_when_a_replaced_file_was_rewritten_while_the_safet
 }
 
 /// [`stale_queued_backup`], put right: the queued backup is kept as incomplete.
-fn incomplete_queued_backup(key: &str) -> (Fixture, Flaky, PendingQueue, Game, String) {
+fn incomplete_queued_backup(key: &str) -> (Fixture, TestDest, PendingQueue, Game, String) {
     let (f, provider, queue, g, name) = stale_queued_backup(key);
     let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
     assert_eq!(repair_queued(&ctx, &g, t(2)).unwrap().incomplete.len(), 1);
@@ -2866,7 +2750,7 @@ fn an_incomplete_backup_exports_every_file_it_still_has() {
 #[test]
 fn a_backup_deleted_elsewhere_does_not_come_back_through_a_remembered_listing() {
     let f = fixture();
-    let provider = Lagging { inner: LocalFolderProvider::new(&f.dest).unwrap(), hidden: Default::default() };
+    let provider = TestDest { hide_uploads: true, ..TestDest::new(&f.dest) };
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = cached_ctx(&f, &provider, None, &caches, &views);
     let g = game(&[&f.saves]);
@@ -2890,7 +2774,7 @@ fn a_backup_deleted_elsewhere_does_not_come_back_through_a_remembered_listing() 
 #[test]
 fn a_remembered_backup_whose_file_is_gone_neither_stops_the_cleanup_nor_is_shown() {
     let f = fixture();
-    let provider = Lagging { inner: LocalFolderProvider::new(&f.dest).unwrap(), hidden: Default::default() };
+    let provider = TestDest { hide_uploads: true, ..TestDest::new(&f.dest) };
     let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
     let ctx = cached_ctx(&f, &provider, None, &caches, &views);
     let g = game(&[&f.saves]);

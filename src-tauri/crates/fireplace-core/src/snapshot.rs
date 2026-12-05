@@ -333,8 +333,9 @@ impl ManifestCache {
     }
 }
 
-/// Decompress a blob and check it is what its name says. For tests and diagnostics;
-/// restores check blobs as they unpack them.
+/// Decompress a blob and check it is what its name says. For tests; restores check
+/// blobs as they unpack them.
+#[cfg(test)]
 pub fn verify_blob(path: &Path, hash: &str) -> Result<u64> {
     let mut reader = flate2::read::ZlibDecoder::new(BufReader::new(File::open(path)?));
     let mut hasher = Sha256::new();

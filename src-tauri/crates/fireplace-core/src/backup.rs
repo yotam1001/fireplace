@@ -1218,6 +1218,7 @@ fn finish_queued(queue: &PendingQueue, key: &str, file_name: &str) {
 /// Snapshot the game's save folders and store the result, unless nothing changed since
 /// the latest backup. If the destination cannot be reached, or none is set up yet, and a
 /// queue is configured, the backup is kept locally and the outcome is `queued`.
+#[cfg(test)]
 pub fn create_backup(ctx: &BackupContext, game: &Game, kind: BackupKind, now: DateTime<Utc>) -> Result<BackupOutcome> {
     let key = game.backup_key.as_str();
     ctx.forget(key);
@@ -1229,9 +1230,10 @@ pub fn create_backup(ctx: &BackupContext, game: &Game, kind: BackupKind, now: Da
     Ok(outcome)
 }
 
-/// [`create_backup`] given the destination's listing (or why it could not be listed),
-/// optionally without pruning, and telling `current` every file as it was read. Also
-/// returns the listing as it stands afterwards, when the destination was reached.
+/// Snapshot the game's save folders and store the result, given the destination's
+/// listing (or why it could not be listed), optionally without pruning, and telling
+/// `current` every file as it was read. Also returns the listing as it stands
+/// afterwards, when the destination was reached.
 fn create_backup_with(
     ctx: &BackupContext,
     game: &Game,
@@ -1276,7 +1278,7 @@ fn create_backup_with(
 pub enum Prepared {
     /// Nothing to store: no save files, or nothing changed.
     Skipped(BackupOutcome),
-    /// The backup is safe in the local queue. Hand it to [`send_queued`].
+    /// The backup is safe in the local queue. Hand it to [`send_queued_known`].
     Queued(QueuedBackup),
 }
 
@@ -1368,13 +1370,15 @@ fn prepare_inner(
 
 /// The second half: send one queued backup to the destination. Whatever happens, the
 /// backup is not lost: on any failure it simply stays in the queue.
+#[cfg(test)]
 pub fn send_queued(ctx: &BackupContext, game_key: &str, queued: QueuedBackup) -> Result<BackupOutcome> {
     send_queued_known(ctx, game_key, queued).map(|(outcome, _)| outcome)
 }
 
-/// [`send_queued`], also returning the backups this operation stored at the destination
-/// (the one just sent, when it went up), for a clean-up run right after: see
-/// [`collect_garbage_if_due`].
+/// The second half: send one queued backup to the destination. Whatever happens, the
+/// backup is not lost: on any failure it simply stays in the queue. Also returns the
+/// backups this operation stored at the destination (the one just sent, when it went
+/// up), for a clean-up run right after: see [`collect_garbage_if_due`].
 pub fn send_queued_known(ctx: &BackupContext, game_key: &str, queued: QueuedBackup) -> Result<(BackupOutcome, Vec<StoredBackup>)> {
     ctx.forget(game_key);
     let (outcome, view) = send_queued_inner(ctx, game_key, queued, true)?;
@@ -1385,7 +1389,7 @@ pub fn send_queued_known(ctx: &BackupContext, game_key: &str, queued: QueuedBack
     Ok((outcome, uploaded))
 }
 
-/// [`send_queued`], optionally without pruning. Also returns the listing as it stands
+/// [`send_queued_known`], optionally without pruning. Also returns the listing as it stands
 /// afterwards, when the backup went up.
 fn send_queued_inner(ctx: &BackupContext, game_key: &str, queued: QueuedBackup, prune_after: bool) -> Result<(BackupOutcome, Option<RemoteView>)> {
     let label = ctx.provider.label();
@@ -2129,42 +2133,24 @@ pub fn repair_queued(ctx: &BackupContext, game: &Game, now: DateTime<Utc>) -> Re
     Ok(repair)
 }
 
-/// Upload everything waiting in the queue, oldest first.
+/// Upload everything waiting in the queue, oldest first, without caches or progress.
+#[cfg(test)]
 pub fn flush_queue(provider: &dyn BackupProvider, queue: &PendingQueue, retention: usize) -> FlushReport {
-    flush_queue_with(provider, queue, retention, |_| Some(()))
+    flush_queue_cached(provider, queue, retention, |_| Some(()), &|_, _, _| {}, None, None)
 }
 
-/// [`flush_queue`], with a say over which games are touched. `enter` is called with a
-/// game's backup folder name before its queue is flushed: `None` leaves that game for
-/// later (a backup or restore is running for it), and a returned guard is held until
-/// the game is done.
+/// Upload everything waiting in the queue, oldest first, calling `progress(game key,
+/// bytes sent, bytes in all)` during each upload, keeping stored manifests in `caches`
+/// and each game's listing, as it stands afterwards, in `views`.
+///
+/// `enter` is called with a game's backup folder name before its queue is flushed:
+/// `None` leaves that game for later (a backup or restore is running for it), and a
+/// returned guard is held until the game is done.
 ///
 /// A failure that only concerns one upload (a rejected file, a server error) does not
 /// stop the rest. A failure that concerns the whole destination (offline, signed out,
 /// drive unplugged) ends the round, since every further attempt would fail the same
 /// way; it is then reported for each game that still has backups waiting.
-pub fn flush_queue_with<G>(
-    provider: &dyn BackupProvider,
-    queue: &PendingQueue,
-    retention: usize,
-    enter: impl FnMut(&str) -> Option<G>,
-) -> FlushReport {
-    flush_queue_reporting(provider, queue, retention, enter, &|_, _, _| {})
-}
-
-/// [`flush_queue_with`], calling `progress(game key, bytes sent, bytes in all)` during each upload.
-pub fn flush_queue_reporting<G>(
-    provider: &dyn BackupProvider,
-    queue: &PendingQueue,
-    retention: usize,
-    enter: impl FnMut(&str) -> Option<G>,
-    progress: &dyn Fn(&str, u64, u64),
-) -> FlushReport {
-    flush_queue_cached(provider, queue, retention, enter, progress, None, None)
-}
-
-/// [`flush_queue_reporting`], keeping stored manifests in `caches` and each game's
-/// listing, as it stands afterwards, in `views`.
 pub fn flush_queue_cached<G>(
     provider: &dyn BackupProvider,
     queue: &PendingQueue,

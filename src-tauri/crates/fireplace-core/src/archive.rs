@@ -152,6 +152,7 @@ pub fn collect(sources: &[(u32, PathBuf)]) -> Result<Collected> {
 }
 
 /// The files of [`collect`], without the report of skipped links.
+#[cfg(test)]
 pub fn collect_files(sources: &[(u32, PathBuf)]) -> Result<Vec<FileEntry>> {
     Ok(collect(sources)?.entries)
 }
