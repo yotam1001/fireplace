@@ -104,7 +104,7 @@ impl AppCtx {
 
     /// Called right before a launch. The first time an executable is seen, its
     /// fingerprint is only noted. When it has changed since (the game was updated),
-    /// the saves are backed up first as a "Before update" backup. A backup that fails
+    /// the saves are backed up first as a "Before an update" backup. A backup that fails
     /// does not stop the game: the user is told, and it is tried again next launch.
     pub(crate) fn back_up_before_update(self: &Arc<Self>, game: &Game, exe: &str) -> Result<()> {
         // A game already running, or held by a backup or restore, is not launched anyway:
@@ -143,7 +143,7 @@ impl AppCtx {
                     self.notify(
                         "preUpdateBackup",
                         Some(&game.id),
-                        format!("{} was updated since it was last played. Its saves were backed up first, as a \u{201c}Before update\u{201d} backup.", game.name),
+                        format!("{} was updated since it was last played. Its saves were backed up first, as a \u{201c}Before an update\u{201d} backup.", game.name),
                     );
                 }
             }
