@@ -79,6 +79,29 @@ UI changes:
 5. Title-bar search from any page shows a dropdown of matching games (arrows, Enter to open)
    instead of jumping to the library on the first key.
 
+Owner requests added mid-round:
+
+- **No "AI-looking" highlights.** Remove decorative accent glows and flourishes: the orange
+  curved/left bar on the selected item in the Settings sub-nav and the sidebar, radial ember glows
+  behind headings (first run "Pull up a chair", settings, game hero), gradient fills on selected
+  rows/chips, glowing borders and shimmer on ordinary controls. Selected = a quiet neutral fill and
+  full-strength text, as in Steam. The brand orange stays for the primary action (Play) and real
+  status (warnings, running), not for decoration.
+- **Achievements like Steam's** (behaviour and layout; our own sound and artwork, never Valve's
+  assets):
+  - Pop-up: a compact toast (about 280x76 at 100%) with the icon on the left, "Achievement
+    Unlocked!" and the achievement name only, rising from the chosen corner for about 5 s, queued
+    one at a time; a Settings choice of corner (bottom-right default, bottom-left, top-right,
+    top-left). Progress toast: "Achievement Progress", name and "5 / 10" with a bar. The 100%
+    pop-up stays (owner asked for badges) but in the same compact form.
+  - Achievements tab: header "You've unlocked X/Y (Z%)" with a bar; unlocked achievements first,
+    each with "Unlocked <date> @ <time>"; then locked ones sorted by global unlock rate (most
+    common first) with their progress bars; hidden locked ones collapsed into "N hidden
+    achievements remaining: details for each are revealed once unlocked" with a reveal option;
+    global percentage on every row, rare ones (<10%) marked.
+  - Game page Overview: Steam's achievements block: "You've unlocked X/Y (Z%)", a bar, a row of
+    the newest unlocked icons and a row of locked icons, "View my achievements".
+
 ## Phase 3: motion
 
 - While a game runs only one compositor-only pulse (the ember, opacity/transform); no infinite
