@@ -338,7 +338,6 @@ input,
   color: var(--glow);
   backdrop-filter: blur(14px);
   box-shadow: inset 0 0 0 1.5px rgb(242 106 46 / 0.8), 0 0 34px -6px rgb(242 106 46 / 0.6);
-  animation: breathe 3.2s ease-in-out infinite;
 }
 
 input[type='text'],
@@ -684,7 +683,8 @@ kbd {
   animation: spin 0.8s linear infinite;
 }
 
-/* The living light: a coal that breathes and flickers. */
+/* The living light: the one thing that moves while a game runs. It pulses with opacity and scale
+   only, which the compositor does without repainting; its halo is painted once. */
 .ember {
   position: relative;
   display: inline-block;
@@ -693,8 +693,8 @@ kbd {
   height: 8px;
   border-radius: 50%;
   background: var(--glow);
-  box-shadow: 0 0 0 2px rgb(242 106 46 / 0.55), 0 0 12px 3px rgb(242 106 46 / 0.75);
-  animation: flicker 2.6s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgb(242 106 46 / 0.5), 0 0 10px 2px rgb(242 106 46 / 0.6);
+  animation: ember 2.4s ease-in-out infinite;
 }
 
 /* menus */
@@ -712,6 +712,12 @@ kbd {
   background: var(--ink-3);
   box-shadow: var(--e3);
   animation: pop 140ms var(--ease-out);
+}
+/* Menus and popovers leave with a quick fade (a copy left behind for a moment: see lib/motion.ts). */
+.menu.is-leaving,
+.search-pop.is-leaving,
+.bg-activity-panel.is-leaving {
+  animation: leave 100ms ease-in forwards;
 }
 .menu-below-start {
   top: calc(100% + 6px);
@@ -1212,7 +1218,8 @@ kbd {
   border-radius: var(--r3);
   background: var(--ink-2);
   box-shadow: var(--e3);
-  animation: fade 140ms ease-out both;
+  transform-origin: top right;
+  animation: pop 140ms var(--ease-out);
 }
 .bg-activity-panel section {
   display: flex;
@@ -1326,13 +1333,48 @@ kbd {
 
 /* ---- sidebar ------------------------------------------------------------------------- */
 
+/* The sidebar's place in the window, and the panel in it. While the panel folds to the rail or
+   unfolds, the place is the rail's width (the page is laid out once, not on every frame) and the
+   panel moves over the page; see railLook in lib/motion.ts. */
+.sidebar-slot {
+  position: relative;
+  width: var(--rail-w);
+  min-height: 0;
+}
+.sidebar-slot.is-narrow {
+  width: 60px;
+}
+.sidebar-slot.is-moving {
+  z-index: 30;
+}
 .sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
   width: var(--rail-w);
   min-height: 0;
   background: var(--ink-0);
   border-right: 1px solid var(--line);
+  transition: width 200ms var(--ease-out);
+}
+.sidebar.is-narrow {
+  width: 60px;
+}
+.is-moving > .sidebar {
+  overflow: clip;
+}
+/* The words fade out before the panel narrows and back in once it is wide. */
+.is-moving > .sidebar :is(.nav-label, .count, .game-row-name, .game-row-time, .game-row-star, .game-row .ember, .list-head, .dest-text, .list-empty) {
+  transition: opacity 120ms ease-out;
+}
+.sidebar.is-quiet :is(.nav-label, .count, .game-row-name, .game-row-time, .game-row-star, .game-row .ember, .list-head, .dest-text, .list-empty) {
+  opacity: 0;
+  animation: none;
+  transition-duration: 80ms;
+  transition-timing-function: ease-in;
 }
 .nav {
   display: flex;
@@ -1555,9 +1597,6 @@ kbd {
 }
 
 /* the rail: icons and covers only */
-.sidebar.is-collapsed {
-  width: 60px;
-}
 .is-collapsed .nav-label,
 .is-collapsed .game-row-name,
 .is-collapsed .dest-text,
@@ -1776,9 +1815,13 @@ kbd {
 .art-in {
   animation: fade 220ms ease-out both;
 }
-/* Real artwork arriving over generated art develops into view. */
+/* Real artwork arriving over generated art settles into view: a fade and a slight scale, which
+   the compositor does alone. Only a game page's banner keeps a little blur (below). */
 .art-reveal {
-  animation: develop 900ms var(--ease-out) both;
+  animation: develop 300ms var(--ease-out) both;
+}
+.backdrop-hero .backdrop-img.art-reveal {
+  animation: develop-soft 480ms var(--ease-out) both;
 }
 
 .backdrop {
@@ -1865,7 +1908,7 @@ kbd {
   animation: fade 200ms ease-out both;
 }
 .has-logo .title-logo.art-reveal {
-  animation: develop 900ms var(--ease-out) both;
+  animation: develop 300ms var(--ease-out) both;
 }
 /* A title that opens the game's page: it brightens under the pointer, nothing more. */
 .title-link {
@@ -1896,8 +1939,6 @@ kbd {
   bottom: 0;
   height: 2px;
   background: linear-gradient(90deg, transparent, var(--ember) 20%, var(--amber) 50%, var(--ember) 80%, transparent);
-  background-size: 200% 100%;
-  animation: run 4s linear infinite;
   z-index: 2;
 }
 
@@ -2135,7 +2176,6 @@ kbd {
 }
 .card.is-running .cover-poster {
   box-shadow: var(--e2), 0 0 0 2px var(--ember), 0 0 36px -4px rgb(242 106 46 / 0.7);
-  animation: breathe 3.2s ease-in-out infinite;
 }
 .card-flag {
   position: absolute;
@@ -2964,8 +3004,21 @@ li:focus-within .row-more,
   color: var(--text);
 }
 .settings-tab[aria-selected='true'] {
-  background: var(--ink-4);
   color: var(--text);
+}
+/* The selected section's fill is the sliding indicator behind the words. */
+.settings-tab[aria-selected='true'],
+.settings-tab[aria-selected='true']:hover {
+  background: transparent;
+}
+.settings-tab {
+  position: relative;
+  z-index: 1;
+}
+.settings-nav .tab-indicator {
+  z-index: 0;
+  border-radius: var(--r2);
+  background: var(--ink-4);
 }
 .settings-tab-label {
   flex: 1;
@@ -2991,7 +3044,7 @@ li:focus-within .row-more,
   }
   /* Shorter words, and the row wraps rather than hiding a section off its end. */
   .settings-nav {
-    position: static;
+    position: relative;
     flex-direction: row;
     flex-wrap: wrap;
     margin: 0 calc(var(--pad) * -1);
@@ -3001,6 +3054,9 @@ li:focus-within .row-more,
   .settings-tab {
     flex: none;
     padding: 0 10px;
+    border-radius: var(--r2) var(--r2) 0 0;
+  }
+  .settings-nav .tab-indicator {
     border-radius: var(--r2) var(--r2) 0 0;
   }
   .settings-tab .icon {
@@ -3557,6 +3613,13 @@ li:focus-within .row-more,
   backdrop-filter: blur(6px);
   animation: fade 160ms ease-out;
 }
+/* Closing: a copy of the dialog fades and sinks a little while the real one is already gone. */
+.modal-backdrop.is-leaving {
+  animation: leave 140ms ease-in forwards;
+}
+.modal-backdrop.is-leaving .modal {
+  animation: sink 140ms ease-in forwards;
+}
 .modal {
   display: flex;
   flex-direction: column;
@@ -4062,39 +4125,38 @@ li:focus-within .row-more,
     transform: translateX(290%);
   }
 }
-@keyframes run {
+@keyframes leave {
   to {
-    background-position: -200% 0;
+    opacity: 0;
   }
 }
-@keyframes breathe {
+@keyframes sink {
+  to {
+    transform: translateY(6px) scale(0.98);
+  }
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes ember {
   50% {
-    filter: brightness(1.14);
-  }
-}
-@keyframes flicker {
-  0%,
-  100% {
-    box-shadow: 0 0 0 2px rgb(242 106 46 / 0.55), 0 0 12px 3px rgb(242 106 46 / 0.75);
-    opacity: 1;
-  }
-  35% {
-    box-shadow: 0 0 0 3px rgb(242 106 46 / 0.3), 0 0 18px 6px rgb(242 106 46 / 0.55);
-    opacity: 0.92;
-  }
-  48% {
-    opacity: 0.78;
-  }
-  60% {
-    box-shadow: 0 0 0 2px rgb(242 106 46 / 0.6), 0 0 9px 2px rgb(242 106 46 / 0.8);
-    opacity: 1;
+    opacity: 0.55;
+    transform: scale(0.82);
   }
 }
 @keyframes develop {
   from {
     opacity: 0;
-    filter: blur(16px) saturate(0.3) brightness(1.3);
-    transform: scale(1.06);
+    transform: scale(1.02);
+  }
+}
+@keyframes develop-soft {
+  from {
+    opacity: 0;
+    filter: blur(8px);
   }
 }
 
@@ -4129,6 +4191,12 @@ li:focus-within .row-more,
   object-fit: cover;
 }
 
+/* Endless animations rest while the window is hidden or not focused (lib/motion.ts installAwayPause). */
+.is-away :is(.ember, .spinner, .working-bar > span, .skeleton, .bg-activity-bar.is-indeterminate > span),
+.is-away .bg-activity-glyph::before {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -4142,10 +4210,17 @@ li:focus-within .row-more,
     animation-duration: 1.6s !important;
     animation-iteration-count: infinite !important;
   }
-  .working-bar > span {
+  .working-bar > span,
+  .bg-activity-bar.is-indeterminate > span {
     width: 100%;
     animation: none;
     opacity: 0.6;
+  }
+  /* Loops with no meaning beyond "alive" stand still: the ember, the ring, the skeleton sheen. */
+  .ember,
+  .skeleton,
+  .bg-activity-active .bg-activity-glyph::before {
+    animation: none;
   }
   ::view-transition-group(*),
   ::view-transition-old(*),
@@ -4163,6 +4238,7 @@ li:focus-within .row-more,
 /* ---- game page: tabs and overview ------------------------------------------------------ */
 
 .tabs {
+  position: relative;
   display: flex;
   gap: 2px;
   width: calc(100% - var(--pad) * 2);
@@ -4195,16 +4271,25 @@ li:focus-within .row-more,
 .tab[aria-selected='true'] {
   color: var(--text);
 }
-/* The selected tab is underlined, drawn over the bar's own hairline. */
-.tab[aria-selected='true']::after {
-  content: '';
+/* The selected tab's mark is one element that slides from tab to tab (TabIndicator in ui.tsx). */
+.tab-indicator {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: -1px;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transition: transform 200ms var(--ease-out), width 200ms var(--ease-out), height 200ms var(--ease-out);
+}
+/* Under the game page's tabs: an underline on the bar's own hairline. */
+.tab-indicator.is-line {
+  top: auto;
+  bottom: 0;
   height: 2px;
   border-radius: 2px 2px 0 0;
   background: var(--text);
+}
+/* A panel shown by switching tabs comes up gently; the one it replaces simply goes. */
+.tabpanel.tab-enter {
+  animation: panel-in 150ms ease-out both;
 }
 .tab:focus-visible {
   outline-offset: -2px;

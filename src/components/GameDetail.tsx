@@ -17,7 +17,7 @@ import { SpottedSaves } from './Spotted'
 import { BackupTimeline, BackupTotals, FolderCards, SaveProtectionCard, useFolderStats } from './SavesTab'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { rankSuggestions } from '../lib/suggestions'
-import { Chip, Icon, Menu, Notice, Panel, Spinner, Working, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker } from './ui'
+import { Chip, Icon, Menu, Notice, Panel, Spinner, TabIndicator, Working, useAction, useGuard, useLoad, usePickerOpen, useSwitched, useToast, withPicker } from './ui'
 
 interface Props {
   game: Game
@@ -77,6 +77,8 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   const tabs = achievementsOn ? TABS : TABS.filter(([key]) => key !== 'achievements')
   const [chosenTab, setTab] = useState<GameTab>(restoreOnOpen ? 'saves' : (tabRequest?.tab ?? 'overview'))
   const tab = tabs.some(([key]) => key === chosenTab) ? chosenTab : 'overview'
+  const tabList = useRef<HTMLDivElement>(null)
+  const panelIn = useSwitched(tab) ? ' tab-enter' : ''
   useEffect(() => {
     if (tabRequest) setTab(tabRequest.tab)
   }, [tabRequest?.n]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -358,7 +360,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
         </div>
       </div>
 
-      <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey}>
+      <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey} ref={tabList}>
         {tabs.map(([key, label]) => (
           <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
             {label}
@@ -366,10 +368,11 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} />}
           </button>
         ))}
+        <TabIndicator list={tabList} selected={tab} line inset={10} />
       </div>
 
       {tab === 'overview' && (
-        <div className="overview tabpanel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+        <div className={`overview tabpanel${panelIn}`} role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
           {/* Saves lead: keeping them safe is what this launcher is for. */}
           <SaveProtectionCard
             game={game}
@@ -405,7 +408,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
       )}
 
       {tab === 'saves' && (
-      <div className="game-cols tabpanel" role="tabpanel" id="panel-saves" aria-labelledby="tab-saves">
+      <div className={`game-cols tabpanel${panelIn}`} role="tabpanel" id="panel-saves" aria-labelledby="tab-saves">
         {/* The list reloads itself whenever a backup lands or the queue drains. "Back up now" is in the
             action bar above, on every tab; the head only offers to ask the destination afresh. */}
         <Panel
@@ -606,13 +609,13 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
       )}
 
       {tab === 'achievements' && (
-        <div className="game-tab tabpanel" role="tabpanel" id="panel-achievements" aria-labelledby="tab-achievements">
+        <div className={`game-tab tabpanel${panelIn}`} role="tabpanel" id="panel-achievements" aria-labelledby="tab-achievements">
           <AchievementsPanel game={game} state={state} />
         </div>
       )}
 
       {tab === 'activity' && (
-        <div className="game-tab tabpanel" role="tabpanel" id="panel-activity" aria-labelledby="tab-activity">
+        <div className={`game-tab tabpanel${panelIn}`} role="tabpanel" id="panel-activity" aria-labelledby="tab-activity">
           <ActivityPanel game={game} running={running} />
         </div>
       )}

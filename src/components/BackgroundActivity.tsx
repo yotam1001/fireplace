@@ -4,6 +4,7 @@ import { formatBytes } from '../format'
 import { activitySummary, describeFlush, destinationUsable } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import type { AppState, Game } from '../types'
+import { EXIT_MS, useExitRef } from '../lib/motion'
 import { Thumb } from './Cover'
 import { Icon, Spinner, useAction, useToast } from './ui'
 
@@ -29,6 +30,7 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
+  const panelRef = useExitRef(EXIT_MS.menu, panel)
   const panelId = useId()
   const { active, waiting, failed, pending } = activitySummary(state)
   const shown = active.length > 0 || pending > 0 || waiting.length > 0 || failed.length > 0
@@ -95,7 +97,7 @@ export function BackgroundActivity({ state, onOpen }: { state: AppState; onOpen:
         <span className="bg-activity-count">{count}</span>
       </button>
       {open && (
-        <div ref={panel} id={panelId} className="bg-activity-panel" role="dialog" aria-label="Backups at work">
+        <div ref={panelRef} id={panelId} className="bg-activity-panel" role="dialog" aria-label="Backups at work">
           {active.length > 0 && (
             <section>
               <h3 className="bg-activity-head">Now</h3>

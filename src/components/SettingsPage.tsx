@@ -6,7 +6,7 @@ import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
 import type { AppState, Diagnostics, PopupCorner, SettingsPatch } from '../types'
 import { ConfirmDialog } from './dialogs'
 import { WatchedFolders } from './WatchedFolders'
-import { Chip, Field, Icon, Notice, Panel, Spinner, SwitchRow, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker, type IconName } from './ui'
+import { Chip, Field, Icon, Notice, Panel, Spinner, SwitchRow, TabIndicator, useAction, useGuard, useLoad, usePickerOpen, useSwitched, useToast, withPicker, type IconName } from './ui'
 import { UpdatesSection } from './Updates'
 
 // ---- one way to save a text setting -----------------------------------------------------
@@ -585,6 +585,7 @@ export function SettingsPage({ state }: { state: AppState }) {
   // The section list is one tab stop; the arrow keys move along it and open what they land on.
   const nav = useRef<HTMLDivElement>(null)
   const across = useNarrowSettings()
+  const panelIn = useSwitched(section) ? ' tab-enter' : ''
   const onNavKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const at = SECTIONS.findIndex(([key]) => key === section)
     let next = at
@@ -632,9 +633,10 @@ export function SettingsPage({ state }: { state: AppState }) {
               {flags[key] && <span className={`tab-dot tab-dot-${flags[key]}`} aria-label={flags[key] === 'error' ? 'Needs attention' : 'Not finished'} />}
             </button>
           ))}
+          <TabIndicator list={nav} selected={section} />
         </div>
 
-        <div className="settings-body tabpanel" role="tabpanel" id={`setpanel-${section}`} aria-labelledby={`settab-${section}`}>
+        <div key={section} className={`settings-body tabpanel${panelIn}`} role="tabpanel" id={`setpanel-${section}`} aria-labelledby={`settab-${section}`}>
           {section === 'backups' && (
             <>
               <Panel id="set-dest" title="Where backups go" aside={usesDrive ? <DriveBadge drive={drive} /> : destinationUsable(state) ? <Chip tone="ok">Ready</Chip> : <Chip tone="warn">No folder chosen</Chip>}>

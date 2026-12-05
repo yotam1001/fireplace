@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary, reportClientError } from './components/ErrorBoundary'
 import { installGrain } from './lib/grain'
+import { installAwayPause } from './lib/motion'
 import './styles/tokens.css'
 import './styles.css'
 import './styles/import.css'
@@ -23,6 +24,7 @@ async function start() {
   window.addEventListener('error', (e) => reportClientError('uncaught error', e.error ?? e.message))
   window.addEventListener('unhandledrejection', (e) => reportClientError('unhandled rejection', e.reason))
   installGrain()
+  installAwayPause()
   createRoot(document.getElementById('root') as HTMLElement).render(
     <StrictMode>
       <ErrorBoundary>

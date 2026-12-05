@@ -173,7 +173,8 @@ function Shell() {
   // Ctrl+F or "/" puts the caret in the search box. Alt+Left or the mouse's back button goes back.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal')) return
+      // A closing dialog's fading copy has no role, so it does not hold the shortcuts.
+      if (document.querySelector('.modal[role="dialog"]')) return
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
         e.preventDefault()
         back()
@@ -195,7 +196,7 @@ function Shell() {
       searchRef.current?.select()
     }
     const onMouse = (e: MouseEvent) => {
-      if (e.button !== 3 || document.querySelector('.modal')) return
+      if (e.button !== 3 || document.querySelector('.modal[role="dialog"]')) return
       e.preventDefault()
       back()
     }

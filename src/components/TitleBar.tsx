@@ -1,6 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { cleanName } from '../lib/library'
+import { EXIT_MS, useExitRef } from '../lib/motion'
 import type { Game } from '../types'
 import { Thumb } from './Cover'
 import { Mark } from './Mark'
@@ -90,6 +91,7 @@ function SearchBox({ search }: { search: TitleBarSearch }) {
   const [active, setActive] = useState(0)
   const { results, query } = search
   const open = results !== undefined && focused && !dismissed && query.trim() !== ''
+  const popRef = useExitRef<HTMLDivElement>(EXIT_MS.menu)
   const optionId = (i: number) => `${listId}-${i}`
 
   const type = (q: string) => {
@@ -173,7 +175,7 @@ function SearchBox({ search }: { search: TitleBarSearch }) {
       </div>
       {open && (
         // Pressing in the list must not take focus from the field, or the list would close under the pointer.
-        <div className="search-pop" onMouseDown={(e) => e.preventDefault()}>
+        <div ref={popRef} className="search-pop" onMouseDown={(e) => e.preventDefault()}>
           {results.length === 0 ? (
             <p className="search-empty" role="status">
               No game by that name.

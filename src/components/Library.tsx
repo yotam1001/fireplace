@@ -4,6 +4,7 @@ import { isPerfect, perfectLine, PerfectMedal } from './Badge'
 import { headline } from '../lib/achievements'
 import { FILTER_LABEL, SORT_LABEL, continueGames, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, rowAlert, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
 import { usePrefs } from '../lib/prefs'
+import { reducedMotion } from '../lib/motion'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
 import type { AppState, Game } from '../types'
 import { Cover, Thumb, WideArt } from './Cover'
@@ -84,6 +85,10 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
     if (!s || !c) return
     const top = c.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop
     if (s.scrollTop > top) s.scrollTop = top
+    // The new set comes up through a short fade: the results as a whole, never card by card. The
+    // results are the section's last child (the grid, the list or the empty note).
+    const results = c.lastElementChild
+    if (results && results !== c.firstElementChild && !reducedMotion()) results.animate?.([{ opacity: 0.35 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' })
   }, [viewKey, scroller])
 
   if (games.length === 0) {

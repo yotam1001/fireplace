@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, t
 import type { View } from '../App'
 import { formatPlaytime, formatSession, relativeInSentence } from '../format'
 import { cleanName, destinationUsable, matchesQuery, rowAlert, saveHealth, type SaveHealth } from '../lib/library'
+import { railLook, useRailMotion } from '../lib/motion'
 import { useNow, useVirtualRows } from '../lib/virtual'
 import type { AppState, Game } from '../types'
 import { Thumb } from './Cover'
@@ -92,7 +93,11 @@ const GameRow = memo(function GameRow({ game, index, tabbable, running, active, 
 // The health object is rebuilt on every state event; only what the row shows of it matters.
 (a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.active === b.active && a.session === b.session && a.health.tone === b.health.tone && a.health.label === b.health.label && a.alert === b.alert)
 
-export function Sidebar({ games, state, view, query, collapsed, attentionCount, onNavigate, onAddExe, onScan }: Props) {
+export function Sidebar({ games, state, view, query, collapsed: wanted, attentionCount, onNavigate, onAddExe, onScan }: Props) {
+  // Folding to the rail and back is animated in steps; `collapsed` is the layout drawn right now.
+  const motion = useRailMotion(wanted)
+  const look = railLook(motion.phase, motion.shown)
+  const collapsed = look.layout === 'rail'
   const picking = usePickerOpen()
   const scroller = useRef<HTMLElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -174,7 +179,8 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
   }
 
   return (
-    <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}`}>
+    <div className={`sidebar-slot${look.slot === 'narrow' ? ' is-narrow' : ''}${motion.phase ? ' is-moving' : ''}`}>
+    <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}${look.panel === 'narrow' ? ' is-narrow' : ''}${look.quiet ? ' is-quiet' : ''}`}>
       <nav className="nav" aria-label="Sections">
         {/* Only a number that asks for something is shown: the library's size is in the search box already. */}
         {nav({ kind: 'library' }, 'grid', 'Library')}
@@ -253,5 +259,6 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
         )}
       </div>
     </aside>
+    </div>
   )
 }

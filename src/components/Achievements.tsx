@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { formatRelative } from '../format'
-import { refreshAchievements, useAchievementList } from '../lib/achievementStore'
+import { isFreshUnlock, refreshAchievements, useAchievementList } from '../lib/achievementStore'
 import { EARNED_BEFORE, groupAchievements, headline, headlineText, isRare, rarityLabel, unlockedLine, type Headline } from '../lib/achievements'
 import type { Achievement, AppState, Game } from '../types'
 import { achievementIconUrl } from '../lib/media'
@@ -54,8 +54,12 @@ function Overall({ h, perfect }: { h: Headline; perfect: boolean }) {
 function AchievementRow({ gameId, appId, a }: { gameId: string; appId?: number; a: Achievement }) {
   const rarity = rarityLabel(a.globalPercent)
   const progress = !a.unlocked && a.progress && a.progress.max > 0 ? a.progress : null
+  // Unlocked while this tab is open: the row arrives at the top with a brief warm wash, its icon
+  // turning from grey to colour. Kept once seen, so the class (and its one-off animation) stays put.
+  const [fresh, setFresh] = useState(false)
+  if (!fresh && a.unlocked && isFreshUnlock(gameId, a.id)) setFresh(true)
   return (
-    <li className={`ach${a.unlocked ? ' is-unlocked' : ' is-locked'}`}>
+    <li className={`ach${a.unlocked ? ' is-unlocked' : ' is-locked'}${fresh ? ' is-fresh' : ''}`}>
       <AchievementIcon gameId={gameId} appId={appId} achievement={a} />
       <div className="ach-text">
         <strong className="ach-name">{a.name}</strong>

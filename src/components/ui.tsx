@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { errorText } from '../api'
+import { EXIT_MS, useExitRef } from '../lib/motion'
 import type { Tone } from '../lib/library'
 
 // ---- icons ---------------------------------------------------------------------------
@@ -281,6 +282,9 @@ export function Modal(props: {
   const titleId = useId()
   const live = useRef({ close: props.onClose, busy })
   live.current = { close: props.onClose, busy }
+  // However the dialog is closed (its own buttons, Escape, the owner unmounting it), a picture of
+  // it fades and sinks for a moment; the dialog itself, its focus and its key handling are gone at once.
+  const exit = useExitRef<HTMLDivElement>(EXIT_MS.modal)
 
   // Focus the first control on open; give focus back to whatever opened the dialog on close.
   useEffect(() => {
@@ -324,7 +328,7 @@ export function Modal(props: {
   })
 
   return createPortal(
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && props.onClose()}>
+    <div ref={exit} className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && props.onClose()}>
       <div ref={dialog} className={`modal modal-${props.size ?? 'medium'}`} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={busy} tabIndex={-1}>
         <header className="modal-head">
           <div className="modal-titles">
@@ -373,6 +377,7 @@ export function Menu(props: {
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const listRef = useExitRef(EXIT_MS.menu, list)
   const want = props.place ?? 'below-start'
   // Where it really opens: flipped to the other side of the button when it would not fit in
   // the window where it was asked to, and made to scroll when it fits on neither side.
@@ -454,7 +459,7 @@ export function Menu(props: {
         {props.label}
       </button>
       {open && (
-        <div ref={list} className={`menu menu-${fit.place}`} role="menu" style={fit.maxHeight ? { maxHeight: fit.maxHeight, overflowY: 'auto' } : undefined}>
+        <div ref={listRef} className={`menu menu-${fit.place}`} role="menu" style={fit.maxHeight ? { maxHeight: fit.maxHeight, overflowY: 'auto' } : undefined}>
           {props.items.map((item) => {
             // A key starting "---" is a rule; "###" is a group heading. Items with `checked` set are choices.
             if (item.key.startsWith('---')) return <div key={item.key} className="menu-rule" role="separator" />
@@ -498,6 +503,7 @@ export function Menu(props: {
 export function FloatingMenu(props: { x: number; y: number; label: string; items: MenuItem[]; /** What the menu was opened on; focus goes back to it. */ anchor?: HTMLElement | null; onClose: () => void }) {
   const { onClose } = props
   const list = useRef<HTMLDivElement>(null)
+  const listRef = useExitRef(EXIT_MS.menu, list)
   const [pos, setPos] = useState({ left: props.x, top: props.y })
   const opener = useRef<HTMLElement | null>(null)
 
@@ -556,7 +562,7 @@ export function FloatingMenu(props: { x: number; y: number; label: string; items
   }
 
   return createPortal(
-    <div ref={list} className="menu menu-floating" role="menu" aria-label={props.label} style={pos} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={listRef} className="menu menu-floating" role="menu" aria-label={props.label} style={pos} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
       {props.items.map((item) =>
         item.key.startsWith('---') ? (
           <div key={item.key} className="menu-rule" role="separator" />
@@ -583,6 +589,43 @@ export function FloatingMenu(props: { x: number; y: number; label: string; items
     </div>,
     document.body
   )
+}
+
+// ---- tabs ----------------------------------------------------------------------------
+
+/**
+ * The mark of the selected tab of `list`: one element that slides to whichever tab is
+ * `[aria-selected="true"]`, moved with a transform. As a `line` it is an underline (only its left
+ * end and width follow the tab, trimmed by `inset` at both ends); otherwise it is a fill behind the tab.
+ */
+export function TabIndicator({ list, selected, line = false, inset = 0 }: { list: RefObject<HTMLElement | null>; selected: string; line?: boolean; inset?: number }) {
+  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  useLayoutEffect(() => {
+    const l = list.current
+    if (!l) return
+    const read = () => {
+      const el = l.querySelector<HTMLElement>('[aria-selected="true"]')
+      const next = el ? { x: el.offsetLeft + inset, y: el.offsetTop, w: el.offsetWidth - inset * 2, h: el.offsetHeight } : null
+      setBox((b) => (b && next && b.x === next.x && b.y === next.y && b.w === next.w && b.h === next.h ? b : next))
+    }
+    read()
+    // Tabs change size with the window, a dot appearing, the narrow layout.
+    const observer = new ResizeObserver(read)
+    observer.observe(l)
+    Array.from(l.children).forEach((c) => c.classList.contains('tab-indicator') || observer.observe(c))
+    return () => observer.disconnect()
+  }, [list, selected, inset])
+  if (!box) return null
+  const style = line ? { transform: `translateX(${box.x}px)`, width: box.w } : { transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h }
+  return <span className={`tab-indicator${line ? ' is-line' : ''}`} aria-hidden="true" style={style} />
+}
+
+/** True once `key` has changed since mount: a panel shown by switching tabs rises in; the first does not. */
+export function useSwitched(key: string): boolean {
+  const first = useRef(key)
+  const switched = useRef(false)
+  if (key !== first.current) switched.current = true
+  return switched.current
 }
 
 // ---- form pieces ---------------------------------------------------------------------
