@@ -91,6 +91,7 @@ impl AppCtx {
     }
 
     fn remember_fingerprint(&self, game_id: &str, exe: &str, print: ExeFingerprint) {
+        let _one = fingerprint_lock().lock().unwrap();
         let mut all = self.load_fingerprints();
         // Games removed from the library are forgotten here too.
         let ids: HashSet<String> = self.library.lock().unwrap().list().into_iter().map(|g| g.id).collect();
@@ -106,9 +107,25 @@ impl AppCtx {
     /// the saves are backed up first as a "Before update" backup. A backup that fails
     /// does not stop the game: the user is told, and it is tried again next launch.
     pub(crate) fn back_up_before_update(self: &Arc<Self>, game: &Game, exe: &str) -> Result<()> {
-        let _one = fingerprint_lock().lock().unwrap();
+        // A game already running, or held by a backup or restore, is not launched anyway:
+        // say so now, rather than try a backup that can only be refused and report that
+        // as a failed "before update" backup.
+        {
+            let activity = self.activity.lock().unwrap();
+            if activity.running.contains_key(&game.id) {
+                return Err(Error::validation("This game is already running."));
+            }
+            if activity.busy.contains(&game.id) {
+                return Err(Error::validation("A backup or restore is running for this game. Wait for it to finish, then play."));
+            }
+        }
         let Some(now) = fingerprint(Path::new(exe)) else { return Ok(()) };
-        let prior = self.load_fingerprints().get(&game.id).and_then(|m| m.get(&paths::compare_key(exe)).cloned());
+        // The fingerprint file is locked only while it is read or written, never across
+        // the backup: that may take a while, and other games' launches must not wait.
+        let prior = {
+            let _one = fingerprint_lock().lock().unwrap();
+            self.load_fingerprints().get(&game.id).and_then(|m| m.get(&paths::compare_key(exe)).cloned())
+        };
         match prior {
             Some(prior) if prior == now => return Ok(()),
             Some(_) if !game.save_folders.is_empty() => {}
@@ -295,6 +312,24 @@ mod tests {
         fs::write(r.saves.join("slot1.sav"), b"level 4").unwrap();
         r.play(None);
         assert_eq!(r.count(BackupKind::PreUpdate), 1);
+    }
+
+    #[test]
+    fn a_game_already_running_is_neither_backed_up_before_update_nor_started_again() {
+        let r = rig("/c exit 0");
+        r.play(None);
+        let mut bytes = fs::read(&r.exe).unwrap();
+        bytes.extend_from_slice(b"patch");
+        fs::write(&r.exe, bytes).unwrap();
+        fs::write(r.saves.join("slot1.sav"), b"level 2").unwrap();
+        r.ctx.activity.lock().unwrap().running.insert(r.id.clone(), RunningGame { started_at: Utc::now(), stopper: None });
+        let err = r.ctx.launch_game_with(&r.id, None).unwrap_err();
+        assert_eq!(err.to_string(), "This game is already running.");
+        assert!(!r.ctx.snapshot().notices.iter().any(|n| n.kind == "preUpdateBackupFailed"), "no failed backup to report: none was tried");
+        r.ctx.activity.lock().unwrap().running.remove(&r.id);
+        // Once it is closed, the update is noticed as usual.
+        r.play(None);
+        assert_eq!(r.count(BackupKind::PreUpdate), 1, "{:?}", r.kinds());
     }
 
     impl Rig {

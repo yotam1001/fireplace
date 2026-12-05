@@ -320,6 +320,9 @@ impl BackupProvider for Observed<'_> {
     fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
         self.see(self.inner.list(game_key))
     }
+    fn list_for_cleanup(&self, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
+        self.see(self.inner.list_for_cleanup(game_key))
+    }
     fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup> {
         self.see(self.inner.upload(game_key, file_name, zip_path, meta))
     }
@@ -867,7 +870,26 @@ impl AppCtx {
         if let Some(folders) = &patch.save_folders {
             Self::check_backup_folder_outside(folders, &self.settings().local_folder, "")?;
         }
+        // Where the saves are and where their backups go cannot change under a backup,
+        // restore or upload of the game, while it runs, or while a restore of it is
+        // unsettled (its leftovers sit beside the folders it was restoring).
+        let moves_saves = patch.save_folders.as_ref().is_some_and(|f| *f != before.save_folders)
+            || patch.backup_key.as_ref().is_some_and(|k| *k != before.backup_key);
+        let activity = moves_saves.then(|| self.activity.lock().unwrap());
+        if let Some(activity) = &activity {
+            if activity.running.contains_key(id) {
+                return Err(Error::validation("Close the game before changing its save folders."));
+            }
+            if activity.busy.contains(id) || activity.uploading.contains(id) {
+                return Err(Error::validation("A backup, restore or upload is running for this game. Wait for it to finish before changing its save folders."));
+            }
+            if before.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
+                return Err(Error::validation(backup::UNFINISHED_RESTORE));
+            }
+        }
+        // Held (when the saves move) until the change is stored, so nothing can start in between.
         let game = self.library.lock().unwrap().update(id, patch)?;
+        drop(activity);
         let game = if !paths::same_path(&before.exe_path, &game.exe_path) {
             let _ = fs::remove_file(self.icon_path(id));
             self.note_steam_app(game)
@@ -1006,7 +1028,7 @@ impl AppCtx {
     /// Start a game with its own settings, or with one of its launch profiles (by id).
     pub fn launch_game_with(self: &Arc<Self>, id: &str, profile: Option<&str>) -> Result<()> {
         let game = self.game(id)?;
-        if game.exe_path.is_empty() && profile.is_none() {
+        if game.exe_path.is_empty() && profile.is_none_or(str::is_empty) {
             return Err(Error::validation(EXE_NOT_SET));
         }
         let spec = fireplace_core::launching::launch_spec(&game, profile)?;
@@ -1497,9 +1519,21 @@ impl AppCtx {
             return result;
         }
         // A backup during play that did not happen (nothing changed, or the game was
-        // writing) says nothing new about the saves: the status stays as it was.
-        if kind == BackupKind::Session && matches!(&result, Ok(o) if o.state == BackupState::Skipped) {
-            return result;
+        // writing) says nothing new about the saves: the status stays as it was. Nor does
+        // one that failed: the saves are as safe as the last real backup left them, and
+        // the next try (or the backup when the game closes) says how things stand. The
+        // failure is logged and told quietly, once per game.
+        if kind == BackupKind::Session {
+            match &result {
+                Ok(o) if o.state == BackupState::Skipped => return result,
+                Err(e) => {
+                    crate::logging::warn(format!("Backup during play of {} failed: {e}", game.name));
+                    self.notify("sessionBackupFailed", Some(id), format!("A backup during play of {} did not work this time: {e} Fireplace tries again later.", game.name));
+                    self.emit();
+                    return result;
+                }
+                _ => {}
+            }
         }
         let recorded = match &result {
             Ok(outcome) => status(outcome.state, outcome.message.clone(), outcome.queue_reason),
@@ -1507,7 +1541,10 @@ impl AppCtx {
         };
         let _ = self.library.lock().unwrap().set_backup_status(id, recorded);
         self.emit();
-        if kind == BackupKind::Manual && self.queued_count() > 0 {
+        if matches!(&result, Err(Error::MissingBlobs(_))) {
+            // Kept on this PC; the next round of uploads puts it right and sends it.
+            self.flush_in_background();
+        } else if kind == BackupKind::Manual && self.queued_count() > 0 {
             // A manual backup is a good moment to retry whatever is waiting.
             self.flush_in_background();
         }
@@ -1557,6 +1594,8 @@ impl AppCtx {
                 "Restore refused: this game's save folder \"{mine}\" overlaps the save folder \"{theirs}\" of {other}, so restoring would also replace that game's saves. Give each game a save folder of its own, then restore."
             )));
         }
+        // Pending work until the game's status is written (see `delete_backup`).
+        let _working = Working::new(self);
         let outcome = {
             let _busy = self.begin_while_closed(id, "Close the game before restoring a backup.")?;
             // An upload of this game already in flight is let finish first, and none
@@ -1601,11 +1640,15 @@ impl AppCtx {
 
     pub fn delete_backup(&self, id: &str, backup_id: &str) -> Result<()> {
         let game = self.game(id)?;
+        // Pending work until the game's status is written: closing the window meanwhile
+        // must not end the app with the status describing a backup that is gone.
+        let _working = Working::new(self);
         let listing = {
             let _busy = self.begin(id)?;
-            // A queued backup may be in the flush worker's hands right now: wait for
-            // that upload to finish (and keep new ones out) before touching its file.
-            let _uploading = backup_id.starts_with(fireplace_core::provider::PENDING_PREFIX).then(|| self.begin_upload(id));
+            // An upload of this game may be under way right now (a queued backup going up,
+            // its pruning, its clean-up of stored files): wait for it to finish, and keep
+            // new ones out, before deleting anything.
+            let _uploading = self.begin_upload(id);
             self.with_ctx(None, |ctx| {
                 backup::delete_backup(ctx, &game, backup_id)?;
                 let (backups, error, _) = backup::backups_overview(ctx, &game, false);
@@ -1712,6 +1755,33 @@ impl AppCtx {
                 ctx.views,
             )
         });
+        // Queued backups that can no longer go up as they are (content they count on was
+        // removed from the destination meanwhile): put right, then sent in a second round.
+        let repaired = self.repair_stale(&report.stale_keys);
+        if !repaired.is_empty() {
+            let again = self.with_ctx(None, |ctx| {
+                backup::flush_queue_cached(
+                    ctx.provider,
+                    &self.queue,
+                    ctx.retention,
+                    |key| match (repaired.iter().any(|k| k == key), id_of(key)) {
+                        (false, _) => None,
+                        (true, Some(id)) => self.try_begin_upload(&id).map(Some),
+                        (true, None) => Some(None),
+                    },
+                    &progress,
+                    ctx.caches,
+                    ctx.views,
+                )
+            });
+            report.failures.retain(|f| !repaired.contains(&f.game_key));
+            report.failures.extend(again.failures);
+            report.uploaded += again.uploaded;
+            report.uploaded_keys.extend(again.uploaded_keys);
+            report.remaining = again.remaining;
+            report.needs_reconnect |= again.needs_reconnect;
+            report.error = report.failures.first().map(|f| f.message.clone());
+        }
         for failure in &mut report.failures {
             failure.game_id = id_of(&failure.game_key);
         }
@@ -1748,6 +1818,37 @@ impl AppCtx {
         }
         self.emit();
         Ok(report)
+    }
+
+    /// Put right the queued backups of these games (by backup folder name) that cannot go
+    /// up because content they count on is gone from the destination: see
+    /// [`backup::repair_queued`]. Only games that are closed and free right now are
+    /// touched; the rest wait for the next round. Returns the games put right.
+    fn repair_stale(&self, keys: &[String]) -> Vec<String> {
+        let games = self.library.lock().unwrap().list();
+        let mut repaired = Vec::new();
+        for key in keys {
+            let Some(game) = games.iter().find(|g| &g.backup_key == key) else { continue };
+            let Ok(_busy) = self.begin_while_closed(&game.id, "running") else { continue };
+            match self.with_ctx(None, |ctx| backup::repair_queued(ctx, game, Utc::now())) {
+                Ok(repair) => {
+                    if repair.replaced > 0 {
+                        self.notify(
+                            "queuedBackupRebuilt",
+                            Some(&game.id),
+                            format!(
+                                "A backup of {} waiting on this PC could no longer be sent: some of the files it needed had been removed from {} meanwhile (most likely by Fireplace on another PC). Its saves were backed up again as they are now, and that backup is sent instead.",
+                                game.name,
+                                self.provider().label()
+                            ),
+                        );
+                    }
+                    repaired.push(key.clone());
+                }
+                Err(e) => crate::logging::warn(format!("Could not put right the waiting backups of {}: {e}", game.name)),
+            }
+        }
+        repaired
     }
 
     /// Runs for the life of the app: uploads queued backups once things are reachable.

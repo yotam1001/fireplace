@@ -955,3 +955,33 @@ fn the_game_folders_in_drive_are_listed_for_a_new_pc() {
     assert_eq!(found[0].backup_key, "Other Game");
     assert_eq!(found[0].folders[0].stored, r"%APPDATA%\Studio\Test Game");
 }
+
+#[test]
+fn a_backup_with_no_new_blobs_still_checks_the_blob_folder_it_counted_on() {
+    let r = rig();
+    let g = game(&[&r.saves]);
+    create_backup(&r.ctx(10), &g, BackupKind::Manual, t(0)).unwrap();
+    // A listing shows the blobs a new backup will count on...
+    assert!(!r.provider.list_blobs("Test Game").unwrap().is_empty());
+    // ...then the game's folder goes to the trash, the blobs with it. A backup that adds
+    // no blob of its own must still not be stored as if they were there.
+    r.fake.trash(&folder_id(&r, "Test Game"));
+    let sent = r.provider.upload_blobs("Test Game", &[], &|_, _| {});
+    assert!(matches!(&sent, Err(Error::Remote { status: 409, .. })), "{sent:?}");
+    // With nothing listed (so nothing counted on), nothing is checked or created.
+    assert!(r.provider.list_blobs("Other Game").unwrap().is_empty());
+    assert!(r.provider.upload_blobs("Other Game", &[], &|_, _| {}).unwrap().is_empty());
+}
+
+#[test]
+fn which_pc_made_a_backup_is_listed_for_retention() {
+    let r = rig();
+    let g = game(&[&r.saves]);
+    let pc = crate::model::MachineTag { id: "abcd1234abcd1234".into(), name: "Desk PC".into() };
+    let ctx = BackupContext { machine: Some(&pc), ..r.ctx(10) };
+    let backup = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let file = r.fake.files().into_iter().find(|f| f.id == backup.id).unwrap();
+    assert_eq!(file.app_properties["machine"], "abcd1234abcd1234", "the id only; the name stays in the list of files");
+    let listed = r.provider.list("Test Game").unwrap();
+    assert_eq!(listed[0].meta.machine.as_ref().map(|m| m.id.as_str()), Some("abcd1234abcd1234"));
+}

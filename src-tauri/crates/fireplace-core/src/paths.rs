@@ -37,6 +37,16 @@ fn is_drive_root(p: &str) -> bool {
     b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
 }
 
+/// A path in the form Windows hands back a resolved one (`\\?\C:\...`,
+/// `\\?\UNC\server\...`), turned into its everyday form (`C:\...`, `\\server\...`) so
+/// that it compares with paths typed or stored.
+pub fn strip_verbatim(p: &str) -> String {
+    match p.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
+    }
+}
+
 /// Case-insensitive form used to compare Windows paths.
 pub fn compare_key(p: &str) -> String {
     normalize(p).to_lowercase()

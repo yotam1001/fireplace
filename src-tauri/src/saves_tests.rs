@@ -231,3 +231,66 @@ fn a_newer_save_from_another_pc_is_offered_before_play_and_never_restored_by_its
     fs::write(r.saves.join("slot1.sav"), b"level 21 here").unwrap();
     assert!(r.ctx.check_newer_save(&r.id).unwrap().is_none());
 }
+
+#[test]
+fn exports_go_to_everyday_folders_but_never_into_save_folders_or_windows() {
+    let r = rig("/c exit");
+    let b = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    // The Desktop (or Downloads, Documents, the user's own folder) is a fine place for an export.
+    let desktop = r.tmp.path().join("home").join("Desktop");
+    fs::create_dir_all(&desktop).unwrap();
+    let e = r.ctx.export_backup(&r.id, &b.id, &desktop.to_string_lossy(), ExportFormat::Folder).unwrap();
+    assert!(Path::new(&e.path).starts_with(&desktop) && Path::new(&e.path).join("slot1.sav").is_file(), "{e:?}");
+
+    // Never into any game's save folder, not even another game's.
+    let other_saves = r.tmp.path().join("home").join("Saved Games").join("Other");
+    fs::create_dir_all(other_saves.join("sub")).unwrap();
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let other_exe = r.tmp.path().join("games").join("Other").join("other.exe");
+    fs::create_dir_all(other_exe.parent().unwrap()).unwrap();
+    fs::copy(std::env::var("ComSpec").unwrap(), &other_exe).unwrap();
+    r.ctx.add_game(&GameInput { name: "Other".into(), exe_path: text(&other_exe), args: None, cwd: None, save_folders: Some(vec![text(&other_saves)]) }).unwrap();
+    for inside in [other_saves.join("sub"), r.saves.clone()] {
+        let err = r.ctx.export_backup(&r.id, &b.id, &text(&inside), ExportFormat::Folder).unwrap_err();
+        assert!(err.to_string().contains("outside the games' save folders"), "{err}");
+    }
+    let windows = std::env::var("SystemRoot").unwrap();
+    assert!(r.ctx.export_backup(&r.id, &b.id, &windows, ExportFormat::Folder).is_err());
+}
+
+#[test]
+fn a_copied_data_folder_gives_the_new_pc_an_id_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let here = saves::load_machine_with(tmp.path(), Some("{guid-of-this-pc}"));
+    assert_eq!(saves::load_machine_with(tmp.path(), Some("{guid-of-this-pc}")).id, here.id, "the same PC keeps its id");
+    let stored = fs::read_to_string(tmp.path().join("machine.json")).unwrap();
+    assert!(!stored.contains("guid-of-this-pc"), "only a hash of Windows' id is kept: {stored}");
+    // The data folder copied to another PC: that PC is told apart.
+    let there = saves::load_machine_with(tmp.path(), Some("{guid-of-another-pc}"));
+    assert_ne!(there.id, here.id);
+    assert_eq!(saves::load_machine_with(tmp.path(), Some("{guid-of-another-pc}")).id, there.id);
+    // An id from before the hash was kept is taken to be this PC's, and from then on checked.
+    fs::write(tmp.path().join("machine.json"), br#"{"id":"0123456789abcdef"}"#).unwrap();
+    assert_eq!(saves::load_machine_with(tmp.path(), Some("{guid-a}")).id, "0123456789abcdef");
+    assert_ne!(saves::load_machine_with(tmp.path(), Some("{guid-b}")).id, "0123456789abcdef");
+    // Without a Windows id to go by, the stored id stands.
+    let kept = saves::load_machine_with(tmp.path(), None).id;
+    assert_eq!(saves::load_machine_with(tmp.path(), None).id, kept);
+}
+
+#[test]
+fn a_failed_backup_during_play_leaves_the_games_status_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let r = rig("/c exit");
+    r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    let before = r.ctx.game(&r.id).unwrap().last_backup.unwrap();
+    assert_eq!(before.state, BackupState::Ok);
+    fs::write(r.saves.join("slot1.sav"), b"level 2").unwrap();
+    // The game holds its save open while it plays.
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(r.saves.join("slot1.sav")).unwrap();
+    assert!(r.ctx.backup(&r.id, BackupKind::Session).is_err());
+    drop(held);
+    let after = r.ctx.game(&r.id).unwrap().last_backup.unwrap();
+    assert_eq!((after.state, after.message), (before.state, before.message), "the saves are as safe as before");
+    assert!(r.ctx.snapshot().notices.iter().any(|n| n.kind == "sessionBackupFailed"), "told quietly instead");
+}

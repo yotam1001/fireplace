@@ -262,9 +262,15 @@ struct AccessToken {
 /// The result of a code exchange that has not been made permanent yet. The refresh
 /// token is only written to the secret store by [`DriveAuth::save_grant`], after the
 /// caller has proved the sign-in actually works against Drive.
-#[derive(Debug)]
 pub struct Grant {
     refresh_token: String,
+}
+
+/// Never prints the token: a grant can end up in a log or an error report.
+impl std::fmt::Debug for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grant").field("refresh_token", &"<redacted>").finish()
+    }
 }
 
 /// Holds the OAuth client identity and hands out access tokens, refreshing as needed.
@@ -500,6 +506,14 @@ mod tests {
     use super::*;
     use crate::fake_drive::FakeDrive;
     use std::io::Read;
+
+    #[test]
+    fn a_grant_never_prints_its_token() {
+        let grant = Grant { refresh_token: "1//very-secret-refresh-token".into() };
+        let printed = format!("{grant:?}");
+        assert!(!printed.contains("very-secret"), "{printed}");
+        assert!(printed.contains("redacted"));
+    }
 
     #[test]
     fn pkce_matches_rfc_7636_appendix_b() {

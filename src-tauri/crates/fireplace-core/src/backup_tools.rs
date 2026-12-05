@@ -313,16 +313,36 @@ fn free_name(dir: &Path, name: &str, ext: &str) -> PathBuf {
 /// content hash; for a zip, every entry's checksum), and nothing is written outside
 /// `dest`: the work happens in a hidden folder there, which becomes the export (or is
 /// removed) at the end. The save folders are not touched.
+/// Where a path really leads (links resolved), in its everyday form, for comparing.
+fn real_text(path: &Path) -> String {
+    match archive::real_location(path) {
+        Ok((real, _)) => paths::strip_verbatim(&real.to_string_lossy()),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// An export must not land in a save folder (a restore would sweep it away, and a
+/// backup would take it in): `dest` may be neither inside one of `save_folders` nor
+/// lead into one through a link. Both sides are compared as written and as resolved.
+pub fn check_export_outside(dest: &Path, save_folders: &[String]) -> Result<()> {
+    let written = dest.to_string_lossy().into_owned();
+    let real = real_text(dest);
+    for folder in save_folders {
+        let folder_real = real_text(Path::new(folder));
+        if [folder.as_str(), folder_real.as_str()].iter().any(|f| paths::is_inside(f, &written) || paths::is_inside(f, &real)) {
+            return Err(Error::validation("Choose a folder outside the games' save folders to export into."));
+        }
+    }
+    Ok(())
+}
+
 pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &Path, format: ExportFormat) -> Result<ExportOutcome> {
     let key = game.backup_key.as_str();
     if !dest.is_absolute() || !dest.is_dir() {
         return Err(Error::validation("Choose a folder to export into."));
     }
-    let (real_dest, _) = archive::real_location(dest)?;
-    if game.save_folders.iter().any(|f| paths::is_inside(f, &real_dest.to_string_lossy()) || paths::is_inside(f, &dest.to_string_lossy())) {
-        return Err(Error::validation("Choose a folder outside the game's save folders to export into."));
-    }
-    let (found, view) = find_backup(ctx, key, backup_id)?;
+    check_export_outside(dest, &game.save_folders)?;
+    let (found, mut view) = find_backup(ctx, key, backup_id)?;
     let name = export_name(game, &found.meta.created_at);
     let work = TempDir(dest.join(format!(".fireplace-export-{}", random_hex(6))));
     fs::create_dir(&work.0).map_err(|e| Error::validation(format!("Fireplace cannot write to that folder: {e}")))?;
@@ -334,19 +354,33 @@ pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &P
         let targets = export_targets(&root, &manifest.base.sources);
         let blob_dir = work.0.join(BLOBS_DIR);
         fs::create_dir_all(&blob_dir)?;
-        let queued = match ctx.queue {
-            Some(q) => snapshot::list_blob_dir(&q.blobs_dir(key)?)?,
-            None => BTreeMap::new(),
-        };
-        let stored = view.map(|v| v.blobs).unwrap_or_default();
         let needed = manifest.blob_hashes();
-        let mut fetch = Vec::new();
-        for hash in &needed {
-            if queued.contains_key(hash) {
-                let (from, to) = (ctx.queue.ok_or_else(not_found)?.blob_path(key, hash)?, blob_dir.join(hash));
+        // The queue's blobs are taken under the game's lock, so that its clean-up cannot
+        // remove one between listing and linking.
+        let mut linked: BTreeSet<String> = BTreeSet::new();
+        if let Some(q) = ctx.queue {
+            let _lock = lock_game(key);
+            let queued = snapshot::list_blob_dir(&q.blobs_dir(key)?)?;
+            for hash in needed.iter().filter(|h| queued.contains_key(*h)) {
+                let (from, to) = (q.blob_path(key, hash)?, blob_dir.join(hash));
                 if fs::hard_link(&from, &to).is_err() {
                     fs::copy(&from, &to)?;
                 }
+                linked.insert(hash.clone());
+            }
+        }
+        // A queued backup counts on blobs already at the destination: list them afresh
+        // (a remembered listing may predate another PC's clean-up).
+        if view.is_none() && needed.iter().any(|h| !linked.contains(h)) {
+            let fresh = remote_view(ctx.provider, key)?;
+            ctx.remember(key, &fresh);
+            view = Some(fresh);
+        }
+        let stored = view.map(|v| v.blobs).unwrap_or_default();
+        let mut fetch = Vec::new();
+        for hash in &needed {
+            if linked.contains(hash) {
+                continue;
             } else if let Some(blob) = stored.get(hash) {
                 fetch.push(blob.clone());
             } else {

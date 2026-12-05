@@ -70,6 +70,15 @@ impl FileStamp {
             GetFileInformationByHandleEx(handle, FileBasicInfo, (&mut basic as *mut FILE_BASIC_INFO).cast(), size_of::<FILE_BASIC_INFO>() as u32)
                 .map_err(io::Error::other)?;
         }
+        // FAT and exFAT keep no change time (it reads as zero): a write there could leave
+        // the stamp as it was, so such a file is never stamped.
+        if basic.ChangeTime <= 0 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "this volume keeps no change time"));
+        }
+        #[cfg(test)]
+        if testing::no_change_time() {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "this volume keeps no change time (test)"));
+        }
         let bytes = id.FileId.Identifier;
         Ok(FileStamp {
             volume: id.VolumeSerialNumber,
@@ -94,6 +103,30 @@ impl FileStamp {
 
     fn key(&self) -> String {
         format!("{:x}:{:x}:{:x}", self.volume, self.id_high, self.id_low)
+    }
+
+    /// Which file this is (volume and file id), whatever its name or content.
+    pub fn file_id(&self) -> (u64, u64, u64) {
+        (self.volume, self.id_high, self.id_low)
+    }
+}
+
+/// Tests: act, on this thread, as if every file were on a volume without change times
+/// (FAT, exFAT).
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        static NO_CHANGE_TIME: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn no_change_time() -> bool {
+        NO_CHANGE_TIME.with(|c| c.get())
+    }
+
+    pub fn set_no_change_time(on: bool) {
+        NO_CHANGE_TIME.with(|c| c.set(on));
     }
 }
 
