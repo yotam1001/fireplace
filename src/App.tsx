@@ -290,7 +290,8 @@ function Shell() {
           {view.kind === 'saves' && <SavesPage games={state.games} state={state} onOpenSettings={() => go({ kind: 'settings' })} />}
           {view.kind === 'settings' && <SettingsPage state={state} />}
         </main>
-        <UnlockToasts games={state.games} onOpen={openAchievements} />
+        {/* Unlocks are announced by the pop-up over the game; this toast only stands in when that is off. */}
+        <UnlockToasts games={state.games} onOpen={openAchievements} enabled={state.settings.achievementPopups === false} />
         <Adding exePath={adding} folder={scanning} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
       </div>
     </GameActionsProvider>

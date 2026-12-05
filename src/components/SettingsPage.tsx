@@ -3,7 +3,7 @@ import { checkClientId, CLOUD_LINKS } from '../lib/drive'
 import { describeFlush, destinationUsable } from '../lib/library'
 import { api, errorText } from '../api'
 import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
-import type { AppState, Diagnostics } from '../types'
+import type { AppState, Diagnostics, SettingsPatch } from '../types'
 import { ConfirmDialog } from './dialogs'
 import { Chip, Field, Icon, Notice, Spinner, usePickerOpen, useToast, withPicker, type IconName } from './ui'
 import { UpdatesSection } from './Updates'
@@ -623,6 +623,32 @@ export function SettingsPage({ state }: { state: AppState }) {
       setAchToggling(false)
     }
   }
+  // Pop-ups, progress and the chime: one switch each, saved as it is flipped.
+  const [popupSaving, setPopupSaving] = useState(false)
+  const setPopupSetting = async (patch: Pick<SettingsPatch, 'achievementPopups' | 'achievementProgress' | 'achievementSound'>) => {
+    if (popupSaving) return
+    setPopupSaving(true)
+    try {
+      await api.updateSettings(patch)
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      setPopupSaving(false)
+    }
+  }
+  const [previewing, setPreviewing] = useState(false)
+  const previewPopups = async () => {
+    setPreviewing(true)
+    try {
+      await api.previewPopups()
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      // The button rests while the examples play, so a second press does not queue them twice.
+      window.setTimeout(() => setPreviewing(false), 4000)
+    }
+  }
+  const popupsOn = settings.achievementPopups !== false
   const [matching, setMatching] = useState(false)
   const withoutArt = state.games.filter((g) => !g.artwork && !g.coverFile).length
   const matchAll = async () => {
@@ -916,6 +942,37 @@ export function SettingsPage({ state }: { state: AppState }) {
                 </span>
                 <input type="checkbox" role="switch" className="switch" checked={settings.achievements !== false} onChange={(e) => void setAchievements(e.target.checked)} disabled={achToggling} />
               </label>
+              {settings.achievements !== false && (
+                <>
+                  <h3 className="settings-subhead">While you play</h3>
+                  <label className="switch-row">
+                    <span>
+                      <strong>Pop up over the game</strong>
+                      <small>When you earn one, it appears in the corner of the screen for a few seconds. It never takes focus or a click from the game. Windowed and borderless games show it; a game in exclusive full-screen mode covers it, and you see it in Fireplace afterwards.</small>
+                    </span>
+                    <input type="checkbox" role="switch" className="switch" checked={popupsOn} onChange={(e) => void setPopupSetting({ achievementPopups: e.target.checked })} disabled={popupSaving} />
+                  </label>
+                  <label className={`switch-row${popupsOn ? '' : ' is-disabled'}`}>
+                    <span>
+                      <strong>Show progress</strong>
+                      <small>Also pops up when an achievement that counts something (kills, pages, hours) gets a quarter of the way further.</small>
+                    </span>
+                    <input type="checkbox" role="switch" className="switch" checked={popupsOn && settings.achievementProgress !== false} onChange={(e) => void setPopupSetting({ achievementProgress: e.target.checked })} disabled={popupSaving || !popupsOn} />
+                  </label>
+                  <label className="switch-row">
+                    <span>
+                      <strong>Play a sound</strong>
+                      <small>A short chime with each unlock, a brighter one for rare achievements, and a longer one when you earn every achievement in a game.</small>
+                    </span>
+                    <input type="checkbox" role="switch" className="switch" checked={settings.achievementSound !== false} onChange={(e) => void setPopupSetting({ achievementSound: e.target.checked })} disabled={popupSaving} />
+                  </label>
+                  <div className="row">
+                    <button className="btn" onClick={() => void previewPopups()} disabled={!popupsOn || previewing}>
+                      <Icon name="trophy" /> {previewing ? 'Look in the corner of your screen…' : 'Show an example'}
+                    </button>
+                  </div>
+                </>
+              )}
             </section>
           )}
 

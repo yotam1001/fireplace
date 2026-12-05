@@ -70,6 +70,17 @@ export interface Unlock {
 
 let queue: Unlock[] = []
 let nextKey = 1
+/** False while the pop-ups over the game announce unlocks: the window's own toast then stays quiet. */
+let toasts = true
+
+export function setUnlockToasts(on: boolean): void {
+  if (toasts === on) return
+  toasts = on
+  if (!on && queue.length > 0) {
+    queue = []
+    changed()
+  }
+}
 
 /** Called for every `achievement-unlocked` event. */
 export function recordUnlock(event: AchievementUnlocked): void {
@@ -82,7 +93,7 @@ export function recordUnlock(event: AchievementUnlocked): void {
     entries.set(event.gameId, { ...entry, list: { ...entry.list, items } })
   }
   // The same achievement is never announced twice in a row.
-  if (!queue.some((u) => u.gameId === event.gameId && u.achievement.id === unlocked.id)) queue = [...queue, { key: nextKey++, gameId: event.gameId, achievement: unlocked }]
+  if (toasts && !queue.some((u) => u.gameId === event.gameId && u.achievement.id === unlocked.id)) queue = [...queue, { key: nextKey++, gameId: event.gameId, achievement: unlocked }]
   changed()
 }
 

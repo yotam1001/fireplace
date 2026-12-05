@@ -2,7 +2,7 @@ import { relativeInSentence } from '../format'
 import type { AppState, FlushReport, Game } from '../types'
 
 export type SortKey = 'recent' | 'name' | 'playtime' | 'added' | 'achievements'
-export type FilterKey = 'all' | 'favorites' | 'unplayed' | 'attention'
+export type FilterKey = 'all' | 'favorites' | 'unplayed' | 'attention' | 'perfect'
 
 export const SORT_LABEL: Record<SortKey, string> = {
   recent: 'Recently played',
@@ -16,7 +16,8 @@ export const FILTER_LABEL: Record<FilterKey, string> = {
   all: 'All',
   favorites: 'Favourites',
   unplayed: 'Not played',
-  attention: 'Needs attention'
+  attention: 'Needs attention',
+  perfect: '100%'
 }
 
 const byName = (a: Game, b: Game) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
@@ -245,6 +246,8 @@ export function filterGames(games: readonly Game[], filter: FilterKey, state: Ap
       return games.filter((g) => !g.lastPlayedAt && g.playtimeSeconds === 0)
     case 'attention':
       return games.filter((g) => needsAttention(saveHealth(g, state).kind))
+    case 'perfect':
+      return games.filter((g) => Boolean(g.achievements?.completedAt))
   }
 }
 

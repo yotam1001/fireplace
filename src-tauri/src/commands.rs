@@ -194,6 +194,28 @@ pub async fn refresh_achievements(app: AppHandle, game_id: String) -> CmdResult<
     run(&app, move |c| c.refresh_achievements(&game_id)).await
 }
 
+/// The pop-up window takes the pop-ups waiting for it.
+#[tauri::command]
+pub async fn take_popups(app: AppHandle) -> Vec<crate::app::achievements::Popup> {
+    ctx(&app).take_popups()
+}
+
+/// The pop-up window has nothing left on screen.
+#[tauri::command]
+pub async fn popups_done(app: AppHandle) {
+    ctx(&app).popups_done()
+}
+
+#[tauri::command]
+pub fn play_chime(app: AppHandle, chime: crate::app::achievements::Chime) {
+    ctx(&app).play_chime(chime)
+}
+
+#[tauri::command]
+pub async fn preview_popups(app: AppHandle) -> CmdResult<()> {
+    run(&app, move |c| c.preview_popups()).await
+}
+
 #[tauri::command]
 pub async fn launch_game(app: AppHandle, id: String, profile: Option<String>) -> CmdResult<()> {
     check_id(&id)?;

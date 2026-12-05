@@ -159,7 +159,7 @@ fn reference_session_media_and_state_bytes() {
         let art = Artwork { source: "steam".into(), app_id, name: format!("Reference Game {i}"), cover: true, hero: true, logo: true, icon: true, icon_checked: true, rev: "a1b2c3d4".into(), tint: None };
         let mut library = ctx.library.lock().unwrap();
         library.set_artwork(&game.id, Some(art)).unwrap();
-        library.set_achievements(&game.id, Some(fireplace_core::model::AchievementSummary { total: ACHIEVEMENTS as u32, unlocked: 12, updated_at: iso(Utc::now()) })).unwrap();
+        library.set_achievements(&game.id, Some(fireplace_core::model::AchievementSummary { total: ACHIEVEMENTS as u32, unlocked: 12, updated_at: iso(Utc::now()), completed_at: None })).unwrap();
         library.record_session(&game.id, Utc::now() - chrono::Duration::days(i as i64), 3600 * (i as u64 + 1)).unwrap();
         drop(library);
         // Steam's achievement list and its icons, as fetched earlier.

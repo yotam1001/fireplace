@@ -198,7 +198,8 @@ export function installMockBackend(): void {
   }
   const summarize = (g: MockGame) => {
     const list = settings.achievements ? achievementsOf(g) : null
-    g.achievements = list && list.items.length > 0 ? { total: list.items.length, unlocked: list.items.filter((a) => a.unlocked).length, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } : null
+    const unlocked = list ? list.items.filter((a) => a.unlocked).length : 0
+    g.achievements = list && list.items.length > 0 ? { total: list.items.length, unlocked, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), ...(unlocked === list.items.length ? { completedAt: new Date(Date.now() - 9 * 86_400_000).toISOString() } : {}) } : null
   }
   // Earn the next locked achievement of a running game and announce it, as the real app does.
   const unlockNext = (g: MockGame) => {
@@ -659,6 +660,10 @@ export function installMockBackend(): void {
       if (!settings.achievements) return { appId: g.artwork?.appId ?? null, source: null, items: [], error: 'Achievements are turned off.' }
       return structuredClone(achievementsOf(g))
     },
+    take_popups: async () => [],
+    popups_done: async () => undefined,
+    play_chime: async () => undefined,
+    preview_popups: async () => undefined,
     refresh_achievements: async (a) => {
       const g = find(String(a.gameId))
       await wait(1100)

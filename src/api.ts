@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
-  AchievementList, AchievementUnlocked, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, Diagnostics, DriveStatus, FlushReport, Game, GameInput, GamePatch,
+  AchievementList, AchievementPopup, AchievementUnlocked, Chime, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, Diagnostics, DriveStatus, FlushReport, Game, GameInput, GamePatch,
   RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged, LaunchCommand, LaunchProfileInput, DetectedApp,
   AdoptInput, BackupChange, BackupContents, BackupSummary, ExportFormat, ExportOutcome, FolderStats, NewerSave, RestorableGame, RestorePick
 } from './types'
@@ -52,6 +52,14 @@ export const api = {
   /** The same, re-reading the local files and re-fetching Steam's list. */
   refreshAchievements: (gameId: string) => invoke<AchievementList>('refresh_achievements', { gameId }),
   /** Fired for each achievement earned while a game runs (never for ones already earned). */
+  /** The pop-up window takes what is waiting for it. */
+  takePopups: () => invoke<AchievementPopup[]>('take_popups'),
+  /** The pop-up window has nothing left on screen (it is closed unless more came). */
+  popupsDone: () => invoke<void>('popups_done'),
+  /** Play an achievement chime (nothing when sound is off in Settings). */
+  playChime: (chime: Chime) => invoke<void>('play_chime', { chime }),
+  /** Show example pop-ups in the corner of the screen. */
+  previewPopups: () => invoke<void>('preview_popups'),
   onAchievementUnlocked: (handler: (event: AchievementUnlocked) => void) =>
     listen<AchievementUnlocked>('achievement-unlocked', (e) => handler(e.payload)),
 

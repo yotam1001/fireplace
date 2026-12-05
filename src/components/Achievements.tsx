@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { formatRelative } from '../format'
-import { dismissUnlock, refreshAchievements, useAchievementList, useUnlockQueue } from '../lib/achievementStore'
+import { api } from '../api'
+import { dismissUnlock, refreshAchievements, setUnlockToasts, useAchievementList, useUnlockQueue } from '../lib/achievementStore'
 import {
   ACHIEVEMENT_SORT_LABEL, completion, countsOf, filterAchievements, isMasked, isRare, latestUnlocks, rarityLabel, sortAchievements,
   type AchievementFilter, type AchievementSort
 } from '../lib/achievements'
 import type { Achievement, AppState, Game } from '../types'
 import { achievementIconUrl } from '../lib/media'
+import { isPerfect, PerfectMedal } from './Badge'
 import { Thumb, useSeen } from './Cover'
 import { useGameActions } from './GameActions'
 import { Ember, Icon, Menu, Notice, Spinner } from './ui'
@@ -230,7 +232,11 @@ export function AchievementsPanel({ game, state, onOpenSettings }: { game: Game;
           <div className="panel-titles">
             <h2 id="ach-head">Achievements</h2>
             <p className="ach-sub">
-              {counts.unlocked === counts.total ? 'Every one unlocked.' : counts.unlocked === 0 ? 'None unlocked yet.' : `${percent}% complete, ${counts.total - counts.unlocked} to go.`}
+              {isPerfect(game.achievements) ? (
+                <span className="ach-perfect">
+                  <PerfectMedal size={18} /> 100%: every achievement is yours.
+                </span>
+              ) : counts.unlocked === counts.total ? 'Every one unlocked.' : counts.unlocked === 0 ? 'None unlocked yet.' : `${percent}% complete, ${counts.total - counts.unlocked} to go.`}
               {running && (
                 <span className="ach-live">
                   <Ember /> Updating as you play
@@ -370,8 +376,14 @@ export function AchievementsCard({ game, state }: { game: Game; state: AppState 
               <span className="arch-total">of {summary.total}</span>
             </ArchMeter>
             <p>
-              <strong>{summary.unlocked === summary.total ? 'All unlocked' : `${Math.round((fraction ?? 0) * 100)}% complete`}</strong>
-              <span className="muted">{summary.unlocked === 0 ? 'None unlocked yet.' : summary.unlocked === summary.total ? `All ${summary.total} are yours.` : `${summary.total - summary.unlocked} still to earn.`}</span>
+              {isPerfect(summary) ? (
+                <strong className="ach-perfect">
+                  <PerfectMedal size={18} /> 100% badge
+                </strong>
+              ) : (
+                <strong>{summary.unlocked === summary.total ? 'All unlocked' : `${Math.round((fraction ?? 0) * 100)}% complete`}</strong>
+              )}
+              <span className="muted">{isPerfect(summary) ? `Every achievement earned, ${formatRelative(summary.completedAt).toLowerCase()}.` : summary.unlocked === 0 ? 'None unlocked yet.' : summary.unlocked === summary.total ? `All ${summary.total} are yours.` : `${summary.total - summary.unlocked} still to earn.`}</span>
             </p>
           </div>
           {latest.length > 0 && (
@@ -401,10 +413,18 @@ const SHOW_MS = 6500
  * The announcement when an achievement is earned. One at a time: several earned together wait
  * their turn (with a count of how many are waiting) instead of stacking into a wall.
  */
-export function UnlockToasts({ games, onOpen }: { games: readonly Game[]; onOpen: (gameId: string) => void }) {
+export function UnlockToasts({ games, onOpen, enabled }: { games: readonly Game[]; onOpen: (gameId: string) => void; enabled: boolean }) {
   const queue = useUnlockQueue()
   const current = queue[0]
   const [paused, setPaused] = useState(false)
+  useEffect(() => setUnlockToasts(enabled), [enabled])
+  // Each one rings as it appears (the backend stays silent when sound is off in Settings).
+  const ringing = current?.key
+  useEffect(() => {
+    if (ringing === undefined || !current) return
+    void api.playChime(isRare(current.achievement.globalPercent) ? 'rare' : 'unlock').catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ringing])
 
   useEffect(() => {
     if (!current || paused) return

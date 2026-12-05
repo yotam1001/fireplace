@@ -1,3 +1,4 @@
+import { PerfectBadge } from './Badge'
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { api, errorText } from '../api'
 import { formatDateTime, formatPlaytime, formatRelative, formatSession } from '../format'
@@ -283,6 +284,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           )}
           <div className="game-hero-info">
             <GameTitle game={game} className="game-title" />
+            <PerfectBadge game={game} />
           </div>
         </div>
       </section>

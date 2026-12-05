@@ -2,11 +2,13 @@
 
 mod app;
 mod art;
+mod chime;
 mod commands;
 mod history;
 mod instance;
 mod launch;
 mod logging;
+mod overlay;
 mod secrets;
 mod sessions;
 mod tray;
@@ -127,6 +129,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Only the main window's closing means anything; the pop-up window comes and goes.
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let ctx = window.state::<Arc<AppCtx>>().inner().clone();
                 // A game is running, or a backup is under way: closing now would lose
@@ -165,6 +171,10 @@ pub fn run() {
             commands::list_sessions,
             commands::get_achievements,
             commands::refresh_achievements,
+            commands::take_popups,
+            commands::popups_done,
+            commands::play_chime,
+            commands::preview_popups,
             commands::launch_game,
             commands::suggest_save_folders_for_exe,
             commands::steam_app_preview,

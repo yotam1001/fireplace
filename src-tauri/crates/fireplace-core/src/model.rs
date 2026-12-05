@@ -123,6 +123,11 @@ pub struct AchievementSummary {
     pub total: u32,
     pub unlocked: u32,
     pub updated_at: String,
+    /// When every achievement was earned (the latest unlock time, else when it was
+    /// noticed). Only set when Steam's full list is known, so that a copy whose files
+    /// name just the few achievements it has earned never reads as complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +279,16 @@ pub struct Settings {
     /// update check is made unless the user asks for one.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
+    /// Pop up over the game when an achievement is earned. Left out of what is sent
+    /// while on (the default), like the two below.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub achievement_popups: bool,
+    /// Pop up when an achievement that counts up (kills, pages found...) gets further.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub achievement_progress: bool,
+    /// Play a chime with each unlock pop-up.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub achievement_sound: bool,
     /// Back up a running game's saves during long sessions (off by default). Left out
     /// of what is sent while it has its default value (the interface knows the default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -295,6 +310,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -308,6 +327,9 @@ impl Default for Settings {
             auto_artwork: true,
             achievements: true,
             auto_update_check: true,
+            achievement_popups: true,
+            achievement_progress: true,
+            achievement_sound: true,
             session_backups: false,
             session_backup_minutes: 30,
         }
@@ -326,6 +348,9 @@ pub struct SettingsPatch {
     pub auto_artwork: Option<bool>,
     pub achievements: Option<bool>,
     pub auto_update_check: Option<bool>,
+    pub achievement_popups: Option<bool>,
+    pub achievement_progress: Option<bool>,
+    pub achievement_sound: Option<bool>,
     pub session_backups: Option<bool>,
     pub session_backup_minutes: Option<u32>,
 }

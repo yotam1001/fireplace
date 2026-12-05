@@ -37,6 +37,48 @@ struct StoredList {
     items: Vec<SteamAchievement>,
 }
 
+/// Under one player in ten: the rarer chime (the interface's `isRare` agrees).
+const RARE_PERCENT: f64 = 10.0;
+/// Pop-ups waiting at most; more than this at once are not shown.
+const MAX_QUEUED_POPUPS: usize = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PopupKind {
+    Unlock,
+    Progress,
+    Complete,
+}
+
+/// Which chime is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Chime {
+    Unlock,
+    Rare,
+    Complete,
+}
+
+/// One pop-up for the window shown over the game.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Popup {
+    pub id: u64,
+    pub kind: PopupKind,
+    pub game_id: String,
+    pub game_name: String,
+    /// Versions the achievement icon's address, like the main window does.
+    pub app_id: Option<u32>,
+    /// The achievement (none for "every achievement earned").
+    pub achievement: Option<Achievement>,
+    /// How many of the game's achievements are earned, of how many (0 of 0 when
+    /// Steam's list is not known).
+    pub unlocked: u32,
+    pub total: u32,
+    /// The chime to play as it appears; none when sound is off.
+    pub sound: Option<Chime>,
+}
+
 const OFF: &str = "Achievements are switched off in Settings.";
 const NO_MATCH: &str = "This game has no Steam match yet, so its achievements are not known. Match its artwork to Steam first.";
 
@@ -81,16 +123,33 @@ impl AppCtx {
 
     /// Keep the game's cached summary in step with what was just worked out. The
     /// library is only written (and state only reported) when the numbers changed.
-    fn set_achievement_summary(&self, game_id: &str, items: &[Achievement]) {
-        let next = (!items.is_empty()).then(|| (items.len() as u32, items.iter().filter(|a| a.unlocked).count() as u32));
-        let current = self.game(game_id).ok().and_then(|g| g.achievements).map(|s| (s.total, s.unlocked));
+    /// `list_known`: Steam's full list was part of `items`, so "all unlocked" means
+    /// every achievement the game has (not just every one a file happens to name).
+    /// Returns true when this made the game complete (it was not before).
+    fn set_achievement_summary(&self, game_id: &str, items: &[Achievement], list_known: bool) -> bool {
+        let previous = self.game(game_id).ok().and_then(|g| g.achievements);
+        let total = items.len() as u32;
+        let unlocked = items.iter().filter(|a| a.unlocked).count() as u32;
+        let was_complete = previous.as_ref().is_some_and(|p| p.completed_at.is_some());
+        // A badge, once earned, stays: the unlock files can go (a reinstall, another PC)
+        // without the achievements having been lost. Only new achievements (a game
+        // update or DLC raising the total) take it away, as on Steam.
+        let kept = was_complete && previous.as_ref().is_some_and(|p| p.total == total);
+        let complete = (list_known && total > 0 && unlocked == total) || kept;
+        let next = (total > 0).then_some((total, unlocked, complete));
+        let current = previous.as_ref().map(|s| (s.total, s.unlocked, s.completed_at.is_some()));
         if next == current {
-            return;
+            return false;
         }
-        let summary = next.map(|(total, unlocked)| AchievementSummary { total, unlocked, updated_at: iso(Utc::now()) });
+        let completed_at = complete.then(|| {
+            // Kept once known: the badge's date does not move with each look.
+            previous.as_ref().and_then(|p| p.completed_at.clone()).or_else(|| items.iter().filter_map(|a| a.unlocked_at.clone()).max()).unwrap_or_else(|| iso(Utc::now()))
+        });
+        let summary = next.map(|(total, unlocked, _)| AchievementSummary { total, unlocked, updated_at: iso(Utc::now()), completed_at });
         if self.library.lock().unwrap().set_achievements(game_id, summary).is_ok() {
             self.emit();
         }
+        complete && !was_complete
     }
 
     /// Work out a game's achievements. The second value is the error from Steam, if
@@ -111,7 +170,7 @@ impl AppCtx {
             (Some(list), _) if list.is_empty() => Some("Steam lists no achievements for this game.".to_string()),
             _ => None,
         };
-        self.set_achievement_summary(&game.id, &items);
+        self.set_achievement_summary(&game.id, &items, steam.as_ref().is_some_and(|l| !l.is_empty()));
         (AchievementList { app_id: Some(app_id), source: local.source_label(), items, error }, fetch_error)
     }
 
@@ -199,23 +258,149 @@ impl AppCtx {
         }
     }
 
-    /// Look at a running game's unlock files once and report what is newly earned.
+    /// Look at a running game's unlock files once and report what is newly earned,
+    /// what got a step further, and the game becoming complete.
     /// Uses only what is on disk: no request is made from here.
     pub(super) fn watch_step(&self, game_id: &str, app_id: u32, watcher: &mut UnlockWatcher) {
         let Some((local, new)) = watcher.poll() else { return };
+        let progressed = watcher.take_progressed();
         let steam = self.stored_list(app_id).map(|l| l.items);
+        let list_known = steam.as_ref().is_some_and(|l| !l.is_empty());
         let items = achievements::combine(steam.as_deref(), &local);
-        for id in new {
+        let find = |id: &str| {
             // Shown with its real name when Steam's list is on disk, otherwise by its id.
-            let known = items.iter().find(|a| a.id.to_lowercase() == id).cloned();
-            let fallback = || {
-                achievements::combine(None, &local).into_iter().find(|a| a.id.to_lowercase() == id)
-            };
-            if let Some(achievement) = known.or_else(fallback) {
+            items.iter().find(|a| a.id.to_lowercase() == id).cloned().or_else(|| achievements::combine(None, &local).into_iter().find(|a| a.id.to_lowercase() == id))
+        };
+        let mut earned = Vec::new();
+        for id in &new {
+            if let Some(achievement) = find(id) {
+                earned.push(achievement.clone());
                 self.emit_unlocked(UnlockedEvent { game_id: game_id.to_string(), achievement });
             }
         }
-        self.set_achievement_summary(game_id, &items);
+        let completed = self.set_achievement_summary(game_id, &items, list_known);
+        let counts = if list_known { (items.iter().filter(|a| a.unlocked).count() as u32, items.len() as u32) } else { (0, 0) };
+        for achievement in earned {
+            let sound = if achievement.global_percent.is_some_and(|p| p < RARE_PERCENT) { Chime::Rare } else { Chime::Unlock };
+            self.announce(PopupKind::Unlock, game_id, Some(achievement), counts, Some(sound));
+        }
+        if self.settings().achievement_progress {
+            for id in progressed {
+                if let Some(achievement) = find(&id).filter(|a| !a.unlocked && a.progress.is_some()) {
+                    self.announce(PopupKind::Progress, game_id, Some(achievement), counts, None);
+                }
+            }
+        }
+        // Only an unlock seen just now completes a game: one that was already complete
+        // the first time it was looked at is shown with its badge, not announced.
+        if completed && !new.is_empty() {
+            self.announce(PopupKind::Complete, game_id, None, counts, Some(Chime::Complete));
+        }
+    }
+
+    // ---- pop-ups over the game ---------------------------------------------------
+
+    /// Queue a pop-up and make sure the pop-up window is there to show it. Does nothing
+    /// when pop-ups are off (the main window then shows its own toast for unlocks).
+    fn announce(&self, kind: PopupKind, game_id: &str, achievement: Option<Achievement>, (unlocked, total): (u32, u32), sound: Option<Chime>) {
+        let settings = self.settings();
+        if !settings.achievement_popups {
+            return;
+        }
+        let game = self.game(game_id).ok();
+        let popup = Popup {
+            id: self.popup_seq.fetch_add(1, Ordering::SeqCst) + 1,
+            kind,
+            game_id: game_id.to_string(),
+            game_name: game.as_ref().map(|g| g.name.clone()).unwrap_or_default(),
+            app_id: game.as_ref().and_then(Self::app_id_of),
+            achievement,
+            unlocked,
+            total,
+            sound: sound.filter(|_| settings.achievement_sound),
+        };
+        {
+            let mut queue = self.popups.lock().unwrap();
+            // A flood (a game granting dozens at once) is cut short rather than shown for minutes.
+            if queue.len() >= MAX_QUEUED_POPUPS {
+                return;
+            }
+            queue.push_back(popup);
+        }
+        self.wake_popups();
+    }
+
+    fn wake_popups(&self) {
+        if let Some(app) = self.app.get() {
+            crate::overlay::wake(app);
+        }
+    }
+
+    /// The pop-up window takes what is waiting.
+    pub fn take_popups(&self) -> Vec<Popup> {
+        self.popups.lock().unwrap().drain(..).collect()
+    }
+
+    /// The pop-up window has shown everything it had. It is closed unless more came in
+    /// meanwhile, in which case it is told to take them.
+    pub fn popups_done(&self) {
+        let Some(app) = self.app.get() else { return };
+        let queue = self.popups.lock().unwrap();
+        if queue.is_empty() {
+            // Closed while the queue is held: a pop-up queued from now on finds the
+            // window closing and opens a new one.
+            crate::overlay::close(app);
+        } else {
+            drop(queue);
+            crate::overlay::wake(app);
+        }
+    }
+
+    /// Play the chime for a pop-up (or the main window's toast), unless sound is off.
+    pub fn play_chime(&self, chime: Chime) {
+        if self.settings().achievement_sound && self.app.get().is_some() {
+            crate::chime::play(chime);
+        }
+    }
+
+    /// Settings' "Show an example": what an unlock, a step of progress and a finished
+    /// game look like, in the corner of the screen.
+    pub fn preview_popups(&self) -> Result<()> {
+        if !self.settings().achievement_popups {
+            return Err(Error::validation("Pop-ups are switched off."));
+        }
+        let sample = |id: &str, name: &str, description: &str, unlocked: bool, progress: Option<(u64, u64)>| Achievement {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+            hidden: false,
+            unlocked,
+            unlocked_at: unlocked.then(|| iso(Utc::now())),
+            global_percent: Some(if unlocked { 4.2 } else { 31.0 }),
+            progress: progress.map(|(current, max)| fireplace_core::model::AchievementProgress { current, max }),
+        };
+        let settings = self.settings();
+        let push = |kind, achievement, sound: Option<Chime>| {
+            let popup = Popup {
+                id: self.popup_seq.fetch_add(1, Ordering::SeqCst) + 1,
+                kind,
+                game_id: String::new(),
+                game_name: "Fireplace".into(),
+                app_id: None,
+                achievement,
+                unlocked: if kind == PopupKind::Complete { 24 } else { 17 },
+                total: 24,
+                sound: sound.filter(|_| settings.achievement_sound),
+            };
+            self.popups.lock().unwrap().push_back(popup);
+        };
+        push(PopupKind::Unlock, Some(sample("PREVIEW_UNLOCK", "Kindling", "This is how an unlock looks over your game.", true, None)), Some(Chime::Rare));
+        if settings.achievement_progress {
+            push(PopupKind::Progress, Some(sample("PREVIEW_PROGRESS", "Long Night", "Play for 10 hours.", false, Some((5, 10)))), None);
+        }
+        push(PopupKind::Complete, None, Some(Chime::Complete));
+        self.wake_popups();
+        Ok(())
     }
 
     /// Follow a running game's unlock files on a thread of its own until `stop` is

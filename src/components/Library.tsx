@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { formatPlaytime, formatRelative, formatSession, relativeInSentence } from '../format'
+import { isPerfect, perfectLine, PerfectMedal } from './Badge'
 import { FILTER_LABEL, SORT_LABEL, continueGames, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, rowAlert, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
 import { usePrefs } from '../lib/prefs'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
@@ -24,7 +25,7 @@ interface Props {
   onScan: () => void
 }
 
-const FILTERS: FilterKey[] = ['all', 'favorites', 'unplayed', 'attention']
+const FILTERS: FilterKey[] = ['all', 'favorites', 'unplayed', 'attention', 'perfect']
 const SORTS: SortKey[] = ['recent', 'name', 'playtime', 'added', 'achievements']
 /** Three steps instead of a slider: nobody needs a cover 4px wider. */
 const COVER_SIZES: [string, number][] = [
@@ -37,7 +38,8 @@ const coverSizeName = (size: number) => (size < 152 ? 'Small' : size < 196 ? 'Me
 const EMPTY_FILTER: Record<Exclude<FilterKey, 'all'>, { title: string; body: string }> = {
   favorites: { title: 'No favourites yet', body: 'Star a game on its cover or its page and it is pinned here and at the top of the sidebar.' },
   unplayed: { title: 'Nothing left unplayed', body: 'Every game on the shelf has been started at least once.' },
-  attention: { title: 'Every save is backed up', body: 'No game is missing a save folder, a destination or a finished backup.' }
+  attention: { title: 'Every save is backed up', body: 'No game is missing a save folder, a destination or a finished backup.' },
+  perfect: { title: 'No 100% games yet', body: 'Earn every achievement in a game and it gets a gold badge, and a place here.' }
 }
 
 function playedLine(game: Game, running: boolean): string {
@@ -123,8 +125,10 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
           {/* Words, not pills. Only "Needs attention" carries a number, because that number is a to-do list.
               What is running is in the sidebar and the Continue row, so it is not a filter. */}
           <div className="filters" role="group" aria-label="Show">
-            {FILTERS.map((f) => (
+            {/* "100%" only appears once a game has earned its badge (or while it is the chosen filter). */}
+            {FILTERS.filter((f) => f !== 'perfect' || counts.perfect > 0 || prefs.filter === 'perfect').map((f) => (
               <button key={f} className={`filter${prefs.filter === f ? ' is-on' : ''}`} aria-pressed={prefs.filter === f} onClick={() => setPrefs({ filter: f })}>
+                {f === 'perfect' && <PerfectMedal size={15} />}
                 {FILTER_LABEL[f]}
                 {f === 'attention' && counts.attention > 0 && <span className="filter-count">{counts.attention}</span>}
               </button>
@@ -236,11 +240,16 @@ const GameCard = memo(
           data-index={index}
           tabIndex={tabbable ? 0 : -1}
           onClick={() => actions.open(game.id, true)}
-          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${game.achievements.unlocked} of ${game.achievements.total} achievements.` : ''}${game.favorite ? ' Favourite.' : ''}`}
+          aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${game.achievements.unlocked} of ${game.achievements.total} achievements.` : ''}${isPerfect(game.achievements) ? ' 100% badge.' : ''}${game.favorite ? ' Favourite.' : ''}`}
           aria-keyshortcuts="P"
         >
           <Cover game={game} style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
         </button>
+        {!running && isPerfect(game.achievements) && (
+          <span className="card-medal">
+            <PerfectMedal size={26} />
+          </span>
+        )}
         {running ? (
           <span className="card-flag">
             <Ember /> Running
@@ -380,9 +389,10 @@ const ListRow = memo(
           {running ? 'Running now' : formatRelative(game.lastPlayedAt)}
         </span>
         <span className="lrow-time">{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : '—'}</span>
-        <span className="lrow-ach" title={game.achievements ? `${game.achievements.unlocked} of ${game.achievements.total} achievements` : undefined}>
+        <span className="lrow-ach" title={game.achievements ? (isPerfect(game.achievements) ? perfectLine(game.achievements) : `${game.achievements.unlocked} of ${game.achievements.total} achievements`) : undefined}>
           {game.achievements && (
             <>
+              {isPerfect(game.achievements) && <PerfectMedal size={18} />}
               <span className="lrow-ach-count">
                 {game.achievements.unlocked}/{game.achievements.total}
               </span>

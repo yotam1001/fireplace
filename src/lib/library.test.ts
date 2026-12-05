@@ -61,6 +61,15 @@ describe('saveHealth and filters', () => {
     expect(matchesQuery(played, 'road ni')).toBe(true)
     expect(matchesQuery(fresh, 'night')).toBe(false)
   })
+
+  it('the 100% filter holds only games with the badge, not every game whose files are all earned', () => {
+    const perfect = game({ id: 'p', achievements: { total: 3, unlocked: 3, updatedAt: '2026-03-01T00:00:00Z', completedAt: '2026-02-01T00:00:00Z' } })
+    // All earned per the local file, but Steam's full list was never known: no badge.
+    const unknown = game({ id: 'u', achievements: { total: 2, unlocked: 2, updatedAt: '2026-03-01T00:00:00Z' } })
+    const partway = game({ id: 'w', achievements: { total: 9, unlocked: 4, updatedAt: '2026-03-01T00:00:00Z' } })
+    const s = state({ games: [perfect, unknown, partway] })
+    expect(filterGames(s.games, 'perfect', s).map((g) => g.id)).toEqual(['p'])
+  })
 })
 
 describe('needs attention (one definition)', () => {

@@ -130,6 +130,19 @@ are and still list, restore and count towards retention.
 10. **Launch profiles and a before-launch program.** A game can have several ways to start
     (each with its own executable, arguments and folder), picked from the Play button, and
     a program to run first (a trainer, a mod manager), optionally waited for.
+11. **Achievement pop-ups over the game** (on by default). When you earn an achievement
+    while playing, a pop-up rises in the corner of the screen with its icon, name and how
+    many of the game's achievements you now have, with a short chime (brighter for rare
+    ones). Achievements that count something (kills, pages, hours) also pop up as they pass
+    each quarter of the way. The pop-up never takes focus or a click from the game; it shows
+    over windowed and borderless games, not over exclusive full-screen mode. Pop-ups,
+    progress and sound each have a switch in Settings, Achievements, with "Show an example".
+    The chimes are made by Fireplace itself; no sound files ship with it.
+12. **100% badges.** Earn every achievement in a game (counted against Steam's full list,
+    not just the ones a file names) and it gets a gold badge: on its cover, beside its name
+    on its page, and under a "100%" filter in the library, with a pop-up of its own when it
+    happens. The badge stays if the achievement files later go (a reinstall, another PC); a
+    game update that adds achievements takes it away until those are earned too.
 
 **Redesigned**
 

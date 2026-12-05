@@ -334,6 +334,107 @@ fn unlocks_earned_while_watching_are_reported_once_each_with_their_names() {
 }
 
 #[test]
+fn pop_ups_announce_unlocks_progress_and_a_finished_game_and_the_badge_is_kept() {
+    let r = rig();
+    r.steam.on("GetGameAchievements", 200, steam_answer());
+    let game = r.game("Glimmerwood", Some(APP));
+    r.put(1, APP, r#"{"CH1": {"earned": true, "earned_time": 1782649458}, "CH2": {"earned": false, "progress": 1, "max_progress": 4}}"#);
+    r.ctx.get_achievements(&game.id).unwrap();
+    let mut watcher = UnlockWatcher::start(r.locations(), APP);
+    let kinds = |p: &[achievements::Popup]| p.iter().map(|p| (p.kind, p.achievement.as_ref().map(|a| a.id.clone()), p.unlocked, p.total, p.sound)).collect::<Vec<_>>();
+
+    // A step of progress: shown, without a chime.
+    std::thread::sleep(Duration::from_millis(20));
+    r.put(1, APP, r#"{"CH1": {"earned": true, "earned_time": 1782649458}, "CH2": {"earned": false, "progress": 2, "max_progress": 4}}"#);
+    r.ctx.watch_step(&game.id, APP, &mut watcher);
+    let popups = r.ctx.take_popups();
+    assert_eq!(kinds(&popups), vec![(achievements::PopupKind::Progress, Some("CH2".into()), 1, 3, None)]);
+    assert_eq!(popups[0].game_name, "Glimmerwood");
+    assert_eq!(popups[0].achievement.as_ref().unwrap().progress.as_ref().map(|p| (p.current, p.max)), Some((2, 4)));
+    assert!(r.ctx.take_popups().is_empty(), "taken once");
+
+    // Two more: an ordinary one, then the rare last one, which finishes the game.
+    std::thread::sleep(Duration::from_millis(20));
+    r.put(1, APP, r#"{"CH1": {"earned": true}, "CH2": {"earned": true, "earned_time": 1783000000}, "SECRET": {"earned": true, "earned_time": 1783100000}}"#);
+    r.ctx.watch_step(&game.id, APP, &mut watcher);
+    assert_eq!(
+        kinds(&r.ctx.take_popups()),
+        vec![
+            (achievements::PopupKind::Unlock, Some("CH2".into()), 3, 3, Some(achievements::Chime::Unlock)),
+            (achievements::PopupKind::Unlock, Some("SECRET".into()), 3, 3, Some(achievements::Chime::Rare)),
+            (achievements::PopupKind::Complete, None, 3, 3, Some(achievements::Chime::Complete)),
+        ]
+    );
+    let badge = r.ctx.game(&game.id).unwrap().achievements.unwrap();
+    assert_eq!(badge.completed_at.as_deref(), Some("2026-07-03T17:33:20Z"), "the badge is dated by the last unlock");
+    // Looked at again later: the badge and its date stay, and nothing is announced again.
+    r.ctx.refresh_achievements(&game.id).unwrap();
+    assert_eq!(r.ctx.game(&game.id).unwrap().achievements.unwrap().completed_at, badge.completed_at);
+    assert!(r.ctx.take_popups().is_empty());
+
+    // The unlock file goes (a reinstall): the badge stays, the count follows the files.
+    fs::remove_file(r.locations()[1].path(APP)).unwrap();
+    r.ctx.refresh_achievements(&game.id).unwrap();
+    let after = r.ctx.game(&game.id).unwrap().achievements.unwrap();
+    assert_eq!((after.unlocked, after.completed_at.clone()), (0, badge.completed_at.clone()));
+    // A game update adds an achievement: the badge is gone until that one is earned too.
+    let mut more: serde_json::Value = serde_json::from_str(&steam_answer()).unwrap();
+    more["response"]["achievements"].as_array_mut().unwrap().push(serde_json::json!({ "internal_name": "DLC1", "localized_name": "New Ground", "localized_desc": "", "icon": "c4.jpg", "icon_gray": "g4.jpg", "hidden": false, "player_percent_unlocked": "5.0" }));
+    // (The mock answers with its first matching rule, so the update is seen through a
+    // second app sharing this one's library: same game, same summary, the longer list.)
+    let updated = MockSteam::new();
+    updated.on("GetGameAchievements", 200, more.to_string());
+    let ctx = Arc::new(AppCtx::new(r.tmp.path().join("data"), r.known.clone(), Arc::new(updated), Arc::new(MemorySecretStore::default())));
+    ctx.refresh_achievements(&game.id).unwrap();
+    let summary = ctx.game(&game.id).unwrap().achievements.unwrap();
+    assert_eq!((summary.total, summary.completed_at), (4, None));
+}
+
+#[test]
+fn a_game_is_only_complete_against_steams_full_list_and_pop_ups_follow_the_settings() {
+    let r = rig();
+    // Steam is away: the file names two achievements, both earned. That is not "all".
+    r.steam.on("GetGameAchievements", 503, "");
+    let game = r.game("Offline Game", Some(777));
+    let mut watcher = UnlockWatcher::start(r.locations(), 777);
+    r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}}"#);
+    r.ctx.watch_step(&game.id, 777, &mut watcher);
+    let popups = r.ctx.take_popups();
+    assert_eq!(popups.iter().map(|p| (p.kind, p.total)).collect::<Vec<_>>(), vec![(achievements::PopupKind::Unlock, 0), (achievements::PopupKind::Unlock, 0)], "no count and no 'all done' without Steam's list");
+    assert_eq!(r.ctx.game(&game.id).unwrap().achievements.unwrap().completed_at, None);
+
+    // Sound off: the pop-up comes without a chime. Pop-ups off: nothing is queued
+    // (the main window's own toast takes over), but the unlock is still reported.
+    r.ctx.update_settings(&SettingsPatch { achievement_sound: Some(false), ..Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}, "C": {"earned": true}}"#);
+    r.ctx.watch_step(&game.id, 777, &mut watcher);
+    assert_eq!(r.ctx.take_popups().iter().map(|p| p.sound).collect::<Vec<_>>(), vec![None]);
+    r.ctx.update_settings(&SettingsPatch { achievement_popups: Some(false), ..Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}, "C": {"earned": true}, "D": {"earned": true}}"#);
+    r.ctx.watch_step(&game.id, 777, &mut watcher);
+    assert!(r.ctx.take_popups().is_empty());
+    assert_eq!(r.unlocked().len(), 4);
+    assert!(r.ctx.preview_popups().is_err(), "no example while pop-ups are off");
+
+    // Progress pop-ups can be switched off on their own.
+    r.ctx.update_settings(&SettingsPatch { achievement_popups: Some(true), achievement_progress: Some(false), ..Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}, "C": {"earned": true}, "D": {"earned": true}, "E": {"earned": false, "progress": 1, "max_progress": 2}}"#);
+    r.ctx.watch_step(&game.id, 777, &mut watcher);
+    r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}, "C": {"earned": true}, "D": {"earned": true}, "E": {"earned": false, "progress": 1, "max_progress": 3}}"#);
+    std::thread::sleep(Duration::from_millis(20));
+    r.put(1, 777, r#"{"A": {"earned": true}, "B": {"earned": true}, "C": {"earned": true}, "D": {"earned": true}, "E": {"earned": false, "progress": 2, "max_progress": 3}}"#);
+    r.ctx.watch_step(&game.id, 777, &mut watcher);
+    assert!(r.ctx.take_popups().is_empty());
+
+    // The example in Settings: an unlock and a finished game (progress is off).
+    r.ctx.preview_popups().unwrap();
+    assert_eq!(r.ctx.take_popups().iter().map(|p| p.kind).collect::<Vec<_>>(), vec![achievements::PopupKind::Unlock, achievements::PopupKind::Complete]);
+}
+
+#[test]
 fn a_running_game_is_watched_until_it_exits_and_sessions_are_kept() {
     let r = rig();
     r.steam.on("GetGameAchievements", 200, steam_answer());

@@ -55,6 +55,8 @@ export interface AchievementSummary {
   unlocked: number
   /** ISO time the summary was last worked out. */
   updatedAt: string
+  /** When every achievement was earned; only set against Steam's full list. Shown as the 100% badge. */
+  completedAt?: string
 }
 
 export interface Achievement {
@@ -80,6 +82,24 @@ export interface AchievementList {
   /** Why the list is empty or incomplete ("no Steam match", offline, ...). Not a rejection. */
   error: string | null
 }
+
+/** One pop-up for the window shown over the game (`take_popups`). */
+export interface AchievementPopup {
+  id: number
+  kind: 'unlock' | 'progress' | 'complete'
+  gameId: string
+  gameName: string
+  appId: number | null
+  /** Null for "every achievement earned". */
+  achievement: Achievement | null
+  /** Earned, of how many; 0 of 0 when Steam's list is not known. */
+  unlocked: number
+  total: number
+  /** The chime to play as it appears; null when sound is off. */
+  sound: Chime | null
+}
+
+export type Chime = 'unlock' | 'rare' | 'complete'
 
 /** Payload of the `achievement-unlocked` event. */
 export interface AchievementUnlocked {
@@ -148,6 +168,12 @@ export interface Settings {
   achievements: boolean
   /** Look for a new version of Fireplace at start and every six hours. Default true. */
   autoUpdateCheck: boolean
+  /** Pop up over the game when an achievement is earned. Default true (left out while true). */
+  achievementPopups?: boolean
+  /** Pop up when a counting achievement gets a step further. Default true (left out while true). */
+  achievementProgress?: boolean
+  /** Play a chime with each unlock. Default true (left out while true). */
+  achievementSound?: boolean
   /** Back up a running game's saves during long sessions. Default false. */
   sessionBackups: boolean
   /** Minutes between those backups (10-240). Default 30. */

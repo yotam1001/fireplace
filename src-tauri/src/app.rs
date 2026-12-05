@@ -184,6 +184,9 @@ pub struct AppCtx {
     /// The queue feeding the one thread that refreshes achievement summaries.
     achievement_queue: Mutex<Option<mpsc::Sender<String>>>,
     achievement_pending: AtomicUsize,
+    /// Pop-ups waiting for the window shown over the game (`app_achievements.rs`).
+    popups: Mutex<std::collections::VecDeque<achievements::Popup>>,
+    popup_seq: std::sync::atomic::AtomicU64,
     notices: Mutex<Vec<Notice>>,
     /// Set when the window was closed while work was pending: exit once it is done.
     close_requested: AtomicBool,
@@ -429,6 +432,8 @@ impl AppCtx {
             history: SessionHistory::new(data_dir.join("session-history.json")),
             achievement_queue: Mutex::new(None),
             achievement_pending: AtomicUsize::new(0),
+            popups: Mutex::new(std::collections::VecDeque::new()),
+            popup_seq: std::sync::atomic::AtomicU64::new(0),
             data_dir,
             known,
             activity: Mutex::new(Activity::default()),

@@ -7,6 +7,7 @@ import { installGrain } from './lib/grain'
 import './styles.css'
 import './styles/import.css'
 import './styles/saves.css'
+import './styles/badges.css'
 
 async function start() {
   // In a plain browser during development there is no Rust backend, so a mock one answers instead.

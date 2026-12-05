@@ -399,6 +399,28 @@ pub struct UnlockWatcher {
     earned: BTreeSet<String>,
     /// Whether any file has been seen yet.
     seen_any: bool,
+    /// The furthest progress seen per lower-cased id, for achievements still locked.
+    progress: BTreeMap<String, (u64, u64)>,
+    /// Ids whose progress passed a milestone at the last look (see [`progress_step`]).
+    progressed: Vec<String>,
+}
+
+/// How far along a counting achievement is, in the steps worth announcing: every one
+/// when there are only a few (5 or fewer), otherwise each quarter of the way.
+/// Finishing is not a step: the unlock itself is announced.
+pub fn progress_step(current: u64, max: u64) -> u64 {
+    if max == 0 || current >= max {
+        return 0;
+    }
+    if max <= 5 {
+        current
+    } else {
+        current.saturating_mul(4) / max
+    }
+}
+
+fn progress_of_locked(local: &LocalData) -> BTreeMap<String, (u64, u64)> {
+    local.unlocks.iter().filter(|(_, u)| !u.unlocked).filter_map(|(id, u)| u.progress.map(|p| (id.clone(), p))).collect()
 }
 
 impl UnlockWatcher {
@@ -406,7 +428,7 @@ impl UnlockWatcher {
     pub fn start(locations: Vec<UnlockLocation>, app_id: u32) -> Self {
         let stamp = stamp(&locations, app_id);
         let local = read_local(&locations, app_id);
-        UnlockWatcher { app_id, earned: local.earned(), seen_any: !local.sources.is_empty(), locations, stamp }
+        UnlockWatcher { app_id, earned: local.earned(), seen_any: !local.sources.is_empty(), progress: progress_of_locked(&local), progressed: Vec::new(), locations, stamp }
     }
 
     /// Look again. Costs one `stat` per location unless a file changed. Returns the
@@ -429,7 +451,32 @@ impl UnlockWatcher {
         if first_sight && new.len() > FIRST_SIGHT_BURST {
             new.clear();
         }
+        // Counting achievements that got a step further. The first file seen is a
+        // baseline, like the unlocks in it; so is a game's first value for an id.
+        let now_progress = progress_of_locked(&local);
+        self.progressed = now_progress
+            .iter()
+            .filter(|(id, (current, max))| {
+                !first_sight
+                    && !self.earned.contains(*id)
+                    && self.progress.get(*id).is_some_and(|(was, was_max)| *current > *was && progress_step(*current, *max) > progress_step((*was).min(*max), *max) && was_max == max)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for (id, value) in now_progress {
+            let entry = self.progress.entry(id).or_insert(value);
+            // Progress only goes forward (a half-written file must not reset it).
+            if value.0 > entry.0 || value.1 != entry.1 {
+                *entry = value;
+            }
+        }
         Some((local, new))
+    }
+
+    /// Lower-cased ids of counting achievements that passed a milestone at the last
+    /// look that found a change. Each is handed out once.
+    pub fn take_progressed(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.progressed)
     }
 }
 
@@ -785,6 +832,42 @@ mod tests {
         put(&locations[1].path(42), r#"{"NEW_2": {"earned": true}, "NEW_3": {"earned": true, "earned_time": 1783551111}, "LOCKED": {"earned": false}}"#);
         assert_eq!(watcher.poll().map(|(_, new)| new), Some(vec!["new_3".to_string()]));
         assert_eq!(watcher.poll(), None);
+    }
+
+    #[test]
+    fn progress_is_announced_at_milestones_only() {
+        assert_eq!((progress_step(0, 4), progress_step(3, 4), progress_step(4, 4)), (0, 3, 0), "few steps: each one, but not the finish");
+        assert_eq!((progress_step(24, 100), progress_step(25, 100), progress_step(99, 100)), (0, 1, 3));
+        assert_eq!(progress_step(5, 0), 0);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let locations = unlock_locations(&dirs(tmp.path()));
+        let file = locations[1].path(42);
+        let write = |kills: u64, pages: u64| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            put(&file, &format!(r#"{{"KILLS": {{"earned": false, "progress": {kills}, "max_progress": 100}}, "PAGES": {{"earned": false, "progress": {pages}, "max_progress": 3}}, "DONE": {{"earned": true}}}}"#));
+        };
+        write(10, 0);
+        let mut watcher = UnlockWatcher::start(locations.clone(), 42);
+        write(20, 1);
+        watcher.poll().unwrap();
+        assert_eq!(watcher.take_progressed(), vec!["pages"], "10 -> 20 of 100 passes no quarter; 0 -> 1 of 3 is a step");
+        assert!(watcher.take_progressed().is_empty(), "each is handed out once");
+        write(26, 1);
+        watcher.poll().unwrap();
+        assert_eq!(watcher.take_progressed(), vec!["kills"]);
+        // A half-written file reads lower, then the real value comes back: not a new step.
+        write(0, 0);
+        watcher.poll().unwrap();
+        write(27, 1);
+        watcher.poll().unwrap();
+        assert!(watcher.take_progressed().is_empty());
+        // Earned: announced as an unlock, not as progress.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        put(&file, r#"{"KILLS": {"earned": false, "progress": 30, "max_progress": 100}, "PAGES": {"earned": true, "progress": 3, "max_progress": 3}, "DONE": {"earned": true}}"#);
+        let (_, new) = watcher.poll().unwrap();
+        assert_eq!(new, vec!["pages"]);
+        assert!(watcher.take_progressed().is_empty());
     }
 
     #[test]

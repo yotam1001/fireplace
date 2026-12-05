@@ -206,6 +206,15 @@ pub fn apply_settings_patch(current: &Settings, patch: &SettingsPatch) -> Result
     if let Some(v) = patch.auto_update_check {
         next.auto_update_check = v;
     }
+    if let Some(v) = patch.achievement_popups {
+        next.achievement_popups = v;
+    }
+    if let Some(v) = patch.achievement_progress {
+        next.achievement_progress = v;
+    }
+    if let Some(v) = patch.achievement_sound {
+        next.achievement_sound = v;
+    }
     if let Some(v) = patch.session_backups {
         next.session_backups = v;
     }
@@ -929,7 +938,7 @@ mod tests {
         let mut lib = store(dir.path());
         let g = lib.add(&input("C:\\Games\\A\\a.exe"), Utc::now()).unwrap();
         assert_eq!(g.achievements, None);
-        let summary = AchievementSummary { total: 54, unlocked: 14, updated_at: "2026-12-04T10:00:00Z".into() };
+        let summary = AchievementSummary { total: 54, unlocked: 14, updated_at: "2026-12-04T10:00:00Z".into(), completed_at: None };
         lib.set_achievements(&g.id, Some(summary.clone())).unwrap();
         assert_eq!(store(dir.path()).get(&g.id).unwrap().achievements, Some(summary));
         let raw = fs::read_to_string(dir.path().join("library.json")).unwrap();
@@ -1041,6 +1050,13 @@ mod tests {
         s.update(&SettingsPatch { auto_update_check: Some(false), ..Default::default() }).unwrap();
         assert!(!SettingsStore::load(&file).get().auto_update_check);
         s.update(&SettingsPatch { auto_update_check: Some(true), ..Default::default() }).unwrap();
+        let on = s.get();
+        assert!(on.achievement_popups && on.achievement_progress && on.achievement_sound, "pop-ups, progress and the chime are on by default");
+        assert!(!serde_json::to_string(&on).unwrap().contains("achievementPopups"), "left out while on");
+        s.update(&SettingsPatch { achievement_popups: Some(false), achievement_sound: Some(false), ..Default::default() }).unwrap();
+        let off = SettingsStore::load(&file).get();
+        assert!(!off.achievement_popups && !off.achievement_sound && off.achievement_progress);
+        s.update(&SettingsPatch { achievement_popups: Some(true), achievement_sound: Some(true), ..Default::default() }).unwrap();
 
         assert!(s.update(&SettingsPatch { retention: Some(0), ..Default::default() }).is_err());
         assert!(s.update(&SettingsPatch { local_folder: Some("relative".into()), ..Default::default() }).is_err());
