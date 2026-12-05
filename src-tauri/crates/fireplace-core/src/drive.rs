@@ -8,12 +8,13 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use url::form_urlencoded;
 
 use crate::error::{Error, Result};
+use crate::fsutil::random_hex;
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
 use crate::model::BackupKind;
 use crate::oauth::DriveAuth;
@@ -31,19 +32,43 @@ const MAX_CHUNK_RETRIES: u32 = 4;
 const MAX_RETRIES: u32 = 4;
 const MAX_BACKOFF: Duration = Duration::from_secs(32);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+/// Files smaller than this go up in one multipart request; larger ones resumably, in chunks.
+pub const MULTIPART_LIMIT: u64 = 5 * 1024 * 1024;
+/// Line break of a multipart body.
+const CRLF: &str = "\u{000D}\u{000A}";
+/// A folder id confirmed (found by name, or checked) this recently is used for reading
+/// without asking Drive again. Anything older is checked first.
+const READ_TRUST: Duration = Duration::from_secs(10 * 60);
+/// Writing must never land in a folder that has been trashed (Drive accepts uploads
+/// into the trash), so a folder is always checked right before anything is uploaded
+/// into it, however recently it was seen.
+const WRITE_TRUST: Duration = Duration::ZERO;
 
 type Sleeper = Box<dyn Fn(Duration) + Send + Sync>;
+
+/// A folder id, and when Drive last confirmed it is there and not in the trash.
+#[derive(Clone)]
+struct Folder {
+    id: String,
+    confirmed: Instant,
+}
 
 pub struct DriveProvider {
     http: Arc<dyn HttpClient>,
     auth: Arc<DriveAuth>,
     root_folder: String,
-    /// Folder ids found so far: "" is the root folder, anything else a game key.
-    folders: Mutex<HashMap<String, String>>,
+    /// Folder ids found so far: "" is the root folder, `<game key>` a game's folder and
+    /// `<game key>/blobs` its blob folder.
+    folders: Mutex<HashMap<String, Folder>>,
+    /// The blob folder each game's blobs were last listed from. A backup counts on the
+    /// blobs a listing showed, so its new blobs must go into that same folder.
+    listed_blobs_in: Mutex<HashMap<String, Option<String>>>,
     /// Held while a folder is looked up or created, so two uploads starting together
     /// cannot both decide the folder is missing and create it twice.
     resolving: Mutex<()>,
     chunk_size: usize,
+    /// Files below this size are uploaded in one multipart request.
+    multipart_limit: u64,
     retry_delay: Duration,
     sleep: Sleeper,
 }
@@ -110,12 +135,19 @@ pub fn escape_query_value(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
+/// A query string for a Drive API call. Always asks for compact JSON: Google's APIs
+/// indent their answers unless told not to.
 fn query(pairs: &[(&str, &str)]) -> String {
     let mut s = form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {
         s.append_pair(k, v);
     }
+    s.append_pair("prettyPrint", "false");
     s.finish()
+}
+
+fn not_found(e: &Error) -> bool {
+    matches!(e, Error::Remote { status: 404, .. })
 }
 
 fn is_drive_id(id: &str) -> bool {
@@ -233,8 +265,10 @@ impl DriveProvider {
             auth,
             root_folder,
             folders: Mutex::new(HashMap::new()),
+            listed_blobs_in: Mutex::new(HashMap::new()),
             resolving: Mutex::new(()),
             chunk_size: DEFAULT_CHUNK_SIZE,
+            multipart_limit: MULTIPART_LIMIT,
             retry_delay: Duration::from_secs(1),
             sleep: Box::new(std::thread::sleep),
         })
@@ -245,6 +279,12 @@ impl DriveProvider {
     pub fn with_upload_tuning(mut self, chunk_size: usize, retry_delay: Duration) -> Self {
         self.chunk_size = (chunk_size / CHUNK_UNIT).max(1) * CHUNK_UNIT;
         self.retry_delay = retry_delay;
+        self
+    }
+
+    /// For tests: upload files from this size on resumably (0: every file).
+    pub fn with_multipart_limit(mut self, limit: u64) -> Self {
+        self.multipart_limit = limit;
         self
     }
 
@@ -304,7 +344,7 @@ impl DriveProvider {
         } else {
             if response.status == 404 {
                 // A cached folder id may be stale (deleted in Drive's web UI).
-                self.folders.lock().unwrap().clear();
+                self.forget_folders();
             }
             Err(api_error(&response))
         }
@@ -362,8 +402,31 @@ impl DriveProvider {
         }
     }
 
-    fn remembered(&self, cache_key: &str) -> Option<String> {
-        self.folders.lock().unwrap().get(cache_key).cloned()
+    fn forget_folders(&self) {
+        self.folders.lock().unwrap().clear();
+    }
+
+    /// A remembered folder id, if it was confirmed within `trust`, or (checked now) is
+    /// still there. A folder found gone or trashed is forgotten, with every other id
+    /// (whatever is under it may be gone too). `also` are the folders above it: a folder
+    /// that is not in the trash proves they are not either.
+    fn remembered(&self, key: &str, trust: Duration, also: &[&str]) -> Result<Option<String>> {
+        let Some(folder) = self.folders.lock().unwrap().get(key).cloned() else { return Ok(None) };
+        if folder.confirmed.elapsed() < trust {
+            return Ok(Some(folder.id));
+        }
+        if !self.folder_is_live(&folder.id)? {
+            self.forget_folders();
+            return Ok(None);
+        }
+        let now = Instant::now();
+        let mut folders = self.folders.lock().unwrap();
+        for k in std::iter::once(key).chain(also.iter().copied()) {
+            if let Some(f) = folders.get_mut(k) {
+                f.confirmed = now;
+            }
+        }
+        Ok(Some(folder.id))
     }
 
     fn find_or_create(&self, cache_key: &str, name: &str, parent: &str, create: bool) -> Result<Option<String>> {
@@ -372,26 +435,28 @@ impl DriveProvider {
             None if create => self.create_folder(name, parent)?,
             None => return Ok(None),
         };
-        self.folders.lock().unwrap().insert(cache_key.to_string(), id.clone());
+        // Found by a query for folders not in the trash: confirmed.
+        self.folders.lock().unwrap().insert(cache_key.to_string(), Folder { id: id.clone(), confirmed: Instant::now() });
         Ok(Some(id))
     }
 
     /// Id of `<root folder>/<game key>`, found or (when `create`) created. One caller
-    /// at a time, and never an id that Drive has since trashed or deleted.
-    fn game_folder(&self, game_key: &str, create: bool) -> Result<Option<String>> {
+    /// at a time. A remembered id is used as it is while it was confirmed within
+    /// `trust`, and checked with Drive otherwise.
+    fn game_folder(&self, game_key: &str, create: bool, trust: Duration) -> Result<Option<String>> {
         check_game_key(game_key)?;
         let _one_at_a_time = self.resolving.lock().unwrap();
-        if let Some(id) = self.remembered(game_key) {
-            if self.folder_is_live(&id)? {
-                return Ok(Some(id));
-            }
-            // Gone or trashed (possibly along with the root): start over from the top.
-            self.folders.lock().unwrap().clear();
+        self.game_folder_locked(game_key, create, trust)
+    }
+
+    fn game_folder_locked(&self, game_key: &str, create: bool, trust: Duration) -> Result<Option<String>> {
+        if let Some(id) = self.remembered(game_key, trust, &[""])? {
+            return Ok(Some(id));
         }
-        let root = match self.remembered("") {
-            Some(id) if self.folder_is_live(&id)? => id,
-            _ => {
-                self.folders.lock().unwrap().clear();
+        let root = match self.remembered("", trust, &[])? {
+            Some(id) => id,
+            None => {
+                self.forget_folders();
                 match self.find_or_create("", &self.root_folder, "root", create)? {
                     Some(id) => id,
                     None => return Ok(None),
@@ -401,19 +466,29 @@ impl DriveProvider {
         self.find_or_create(game_key, game_key, &root, create)
     }
 
-    /// Blob folder id for the game, found or (when `create`) created; checked like the
-    /// game folder itself.
-    fn blob_folder(&self, game_key: &str, create: bool) -> Result<Option<String>> {
-        let Some(game) = self.game_folder(game_key, create)? else { return Ok(None) };
+    /// Blob folder id for the game, found or (when `create`) created; trusted and
+    /// checked like the game folder. Checking it checks the folders above it too.
+    fn blob_folder(&self, game_key: &str, create: bool, trust: Duration) -> Result<Option<String>> {
+        check_game_key(game_key)?;
         let cache_key = format!("{game_key}/{BLOBS_DIR}");
         let _one_at_a_time = self.resolving.lock().unwrap();
-        if let Some(id) = self.remembered(&cache_key) {
-            if self.folder_is_live(&id)? {
-                return Ok(Some(id));
-            }
-            self.folders.lock().unwrap().remove(&cache_key);
+        if let Some(id) = self.remembered(&cache_key, trust, &[game_key, ""])? {
+            return Ok(Some(id));
         }
+        let Some(game) = self.game_folder_locked(game_key, create, trust)? else { return Ok(None) };
         self.find_or_create(&cache_key, BLOBS_DIR, &game, create)
+    }
+
+    /// Run `f`; if Drive says something it needed is not there (a remembered folder was
+    /// deleted), find the folders again and run it once more.
+    fn again_if_gone<T>(&self, f: impl Fn() -> Result<T>) -> Result<T> {
+        match f() {
+            Err(e) if not_found(&e) => {
+                self.forget_folders();
+                f()
+            }
+            other => other,
+        }
     }
 
     /// Every file directly in `folder` (not trashed), all pages, with the given fields.
@@ -451,9 +526,48 @@ impl DriveProvider {
         Ok((done.json()?, total, done.status))
     }
 
+    /// Upload a small file in one request: its metadata and its bytes as the two parts
+    /// of a `multipart/related` body. If Drive answers with a temporary error the whole
+    /// request is sent again, which could in rare cases store the file twice; that is
+    /// only used for blobs, where a second copy under the same name changes nothing.
+    fn upload_multipart(&self, folder: &str, name: &str, path: &Path, properties: Value, progress: &dyn Fn(u64, u64)) -> Result<(Value, u64, u16)> {
+        let bytes = std::fs::read(path)?;
+        let total = bytes.len() as u64;
+        if total == 0 {
+            return Err(Error::validation("Refusing to upload an empty backup."));
+        }
+        progress(0, total);
+        let mime = mime_for(name);
+        let meta = json!({ "name": name, "parents": [folder], "mimeType": mime, "appProperties": properties }).to_string();
+        let boundary = loop {
+            let candidate = format!("fireplace-{}", random_hex(12));
+            // Never a boundary that occurs in the content.
+            if !bytes.windows(candidate.len()).any(|w| w == candidate.as_bytes()) {
+                break candidate;
+            }
+        };
+        let mut body = Vec::with_capacity(bytes.len() + meta.len() + 256);
+        let head = format!("--{boundary}{CRLF}Content-Type: application/json; charset=UTF-8{CRLF}{CRLF}{meta}{CRLF}--{boundary}{CRLF}Content-Type: {mime}{CRLF}{CRLF}");
+        body.extend_from_slice(head.as_bytes());
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("{CRLF}--{boundary}--{CRLF}").as_bytes());
+        drop(bytes);
+        let url = format!("{UPLOAD_URL}?{}", query(&[("uploadType", "multipart"), ("fields", "id,name,size")]));
+        let response = self.send_ok(Retry::Transient, &|| {
+            HttpRequest::new("POST", url.clone()).header("Content-Type", format!("multipart/related; boundary={boundary}")).body(body.clone())
+        })?;
+        progress(total, total);
+        Ok((response.json()?, total, response.status))
+    }
+
     fn upload_blob_to(&self, folder: &str, hash: &str, path: &Path, progress: &dyn Fn(u64, u64)) -> Result<StoredBlob> {
         check_blob_name(hash)?;
-        let (json, total, status) = self.upload_file(folder, hash, path, json!({ "app": "fireplace", "blob": "1" }), progress)?;
+        let properties = json!({ "app": "fireplace", "blob": "1" });
+        let (json, total, status) = if std::fs::metadata(path)?.len() < self.multipart_limit {
+            self.upload_multipart(folder, hash, path, properties, progress)?
+        } else {
+            self.upload_file(folder, hash, path, properties, progress)?
+        };
         let id = json["id"].as_str().filter(|id| is_drive_id(id)).ok_or_else(|| Error::Remote {
             status,
             message: "Google Drive did not confirm the uploaded file.".into(),
@@ -588,26 +702,36 @@ impl BackupProvider for DriveProvider {
     }
 
     fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
-        let Some(folder) = self.game_folder(game_key, false)? else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
-        self.list_children(&folder, "id,name,size,createdTime,appProperties", |file| {
-            if let Some(stored) = stored_from(file, parse_meta(file)) {
-                out.push(stored);
-            }
-        })?;
-        Ok(out)
+        self.again_if_gone(|| {
+            let Some(folder) = self.game_folder(game_key, false, READ_TRUST)? else { return Ok(Vec::new()) };
+            let mut out = Vec::new();
+            self.list_children(&folder, "id,name,size,createdTime,appProperties", |file| {
+                if let Some(stored) = stored_from(file, parse_meta(file)) {
+                    out.push(stored);
+                }
+            })?;
+            Ok(out)
+        })
     }
 
     fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
-        let Some(folder) = self.blob_folder(game_key, false)? else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
-        self.list_children(&folder, "id,name,size", |file| {
-            let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) else { return };
-            if is_drive_id(id) && is_blob_name(name) {
-                out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file) });
+        self.again_if_gone(|| {
+            self.listed_blobs_in.lock().unwrap().remove(game_key);
+            let Some(folder) = self.blob_folder(game_key, false, READ_TRUST)? else { return Ok(Vec::new()) };
+            let mut out = Vec::new();
+            self.list_children(&folder, "id,name,size", |file| {
+                let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) else { return };
+                if is_drive_id(id) && is_blob_name(name) {
+                    out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file) });
+                }
+            })?;
+            // Only a listing that showed blobs can be counted on (an empty one may be a
+            // folder in the trash, which lists as empty).
+            if !out.is_empty() {
+                self.listed_blobs_in.lock().unwrap().insert(game_key.to_string(), Some(folder));
             }
-        })?;
-        Ok(out)
+            Ok(out)
+        })
     }
 
     fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
@@ -625,7 +749,20 @@ impl BackupProvider for DriveProvider {
         if blobs.is_empty() {
             return Ok(Vec::new());
         }
-        let folder = self.blob_folder(game_key, true)?.expect("create = true always yields a folder");
+        let folder = self.again_if_gone(|| self.blob_folder(game_key, true, WRITE_TRUST))?.expect("create = true always yields a folder");
+        // The blobs the caller left out are the ones a listing showed. If that listing was
+        // of another folder (the one it read has since been trashed or deleted, and this
+        // is its replacement), they are not here: the backup must be worked out again.
+        let listed = self.listed_blobs_in.lock().unwrap().get(game_key).cloned().flatten();
+        if let Some(listed) = listed {
+            if listed != folder {
+                self.listed_blobs_in.lock().unwrap().remove(game_key);
+                return Err(Error::Remote {
+                    status: 409,
+                    message: "The backup folder in Google Drive changed while this backup was being made. It is kept on this PC and will be sent again.".into(),
+                });
+            }
+        }
         let mut done = 0u64;
         let mut out = Vec::with_capacity(blobs.len());
         for ((hash, path), size) in blobs.iter().zip(sizes) {
@@ -654,7 +791,7 @@ impl BackupProvider for DriveProvider {
         if std::fs::metadata(zip_path)?.len() == 0 {
             return Err(Error::validation("Refusing to upload an empty backup."));
         }
-        let folder = self.game_folder(game_key, true)?.expect("create = true always yields a folder");
+        let folder = self.again_if_gone(|| self.game_folder(game_key, true, WRITE_TRUST))?.expect("create = true always yields a folder");
         let mut properties = json!({
             "app": "fireplace",
             "createdAt": meta.created_at,
