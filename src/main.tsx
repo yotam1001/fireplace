@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { installGrain } from './lib/grain'
 import './styles.css'
+import './styles/import.css'
 
 async function start() {
   // In a plain browser during development there is no Rust backend, so a mock one answers instead.

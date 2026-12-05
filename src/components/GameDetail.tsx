@@ -10,7 +10,8 @@ import { ActivityCard, ActivityPanel } from './Activity'
 import { Backdrop, Cover, GameTitle, useTint } from './Cover'
 import { ConfirmDialog } from './dialogs'
 import { useGameActions, useLaunching } from './GameActions'
-import { Chip, Ember, Icon, Menu, Notice, Spinner, Working, usePickerOpen, useToast, withPicker } from './ui'
+import { PlayButton } from './PlayButton'
+import { Chip, Icon, Menu, Notice, Spinner, Working, usePickerOpen, useToast, withPicker } from './ui'
 
 interface Props {
   game: Game
@@ -33,7 +34,7 @@ const TABS: [GameTab, string][] = [
   ['activity', 'Activity']
 ]
 
-const KIND_LABEL: Record<BackupSummary['kind'], string> = { manual: 'Manual', auto: 'After playing', safety: 'Before a restore' }
+const KIND_LABEL: Record<BackupSummary['kind'], string> = { manual: 'Manual', auto: 'After playing', safety: 'Before a restore', preUpdate: 'Before an update' }
 
 type Op = 'backup' | 'restore' | 'upload'
 
@@ -278,10 +279,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           <div className="game-hero-info">
             <GameTitle game={game} className="game-title" />
             <div className="game-actions">
-              <button className={`btn-play${running ? ' is-running' : ''}`} onClick={() => actions.play(game.id)} disabled={running || launching || working} title={working && !running ? 'Wait for the backup or restore to finish' : undefined}>
-                {running ? <Ember /> : launching ? <Spinner size={16} /> : <Icon name="play" size={22} />}
-                {running ? (session ? `Running · ${session}` : 'Running') : launching ? 'Starting…' : 'Play'}
-              </button>
+              <PlayButton game={game} running={running} launching={launching} working={working} session={session || null} />
               {/* Play is the only loud thing here. Stop appears only while the game runs; everything
                   else about the game lives in the one menu (and the same items on right-click). */}
               <div className="game-links">

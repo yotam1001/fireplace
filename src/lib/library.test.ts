@@ -9,7 +9,7 @@ import type { AppState, Game } from '../types'
 
 const game = (over: Partial<Game>): Game => ({
   id: 'a', name: 'Alpha', exePath: 'D:\\Games\\Alpha\\Alpha.exe', args: '', cwd: '', coverFile: '', saveFolders: [], backupKey: 'alpha',
-  addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, achievements: null, ...over
+  addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, achievements: null, steamApp: null, launchProfiles: [], preLaunch: null, ...over
 })
 const state = (over: Partial<AppState> = {}): AppState => ({
   games: [], running: [], uploading: [], runningSince: {}, queueBytes: 0, queueWarning: null, notices: [], busy: [], pendingUploads: 0, destinationReady: true,

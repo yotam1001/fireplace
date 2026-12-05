@@ -14,7 +14,8 @@ import { FloatingMenu, useToast, type MenuItem } from './ui'
 export interface GameActions {
   /** `fromCover`: opened by pressing a cover in the grid, so that cover may grow into the page. `tab`: start on that tab. */
   open: (id: string, fromCover?: boolean, tab?: GameTab) => void
-  play: (id: string) => void
+  /** `profile`: a launch profile's id; the game's own settings when left out. */
+  play: (id: string, profile?: string) => void
   /** Asks first. */
   stop: (game: Game) => void
   backup: (game: Game) => Promise<void>
@@ -73,10 +74,10 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
     }
     return {
       open: (id, fromCover, tab) => live.current.onOpen(id, fromCover, tab),
-      play: (id) => {
+      play: (id, profile) => {
         if (live.current.launching.includes(id)) return
         setLaunching((l) => [...l, id])
-        void guard(() => api.launchGame(id)).finally(() => setLaunching((l) => l.filter((x) => x !== id)))
+        void guard(() => api.launchGame(id, profile)).finally(() => setLaunching((l) => l.filter((x) => x !== id)))
       },
       stop: (game) => setDialog({ kind: 'stop', id: game.id }),
       backup: (game) =>

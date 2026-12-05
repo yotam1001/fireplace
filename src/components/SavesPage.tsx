@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { api, errorText } from '../api'
 import { formatBytes, formatRelative } from '../format'
 import { destinationUsable, saveHealth, sortGames, type SaveHealth } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
+import { applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
 import type { AppState, Game, SaveSuggestion } from '../types'
 import { Thumb } from './Cover'
 import { useGameActions } from './GameActions'
+import { PathText, SuggestionSource } from './SuggestionBits'
 import { Chip, Ember, Icon, Notice, Spinner, useToast } from './ui'
 
 interface Props {
@@ -47,6 +49,23 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
   const groups: Record<Group, typeof rows> = { attention: [], protected: [], unset: [] }
   for (const r of rows) groups[groupOf(r.health)].push(r)
   const withFolders = rows.filter((r) => r.health.kind !== 'none')
+  // Suggestions for every game without a save folder, shared by the rows and "Use suggested for all".
+  const suggested = useSuggestions(groups.unset.map((r) => r.game))
+  const picks = groups.unset.flatMap(({ game }) => {
+    const best = suggested[game.id]?.[0]
+    return isConfident(best) ? [{ game, suggestion: best }] : []
+  })
+  const [applying, setApplying] = useState<{ done: number; total: number } | null>(null)
+  const stillLooking = groups.unset.some(({ game }) => suggested[game.id] === null)
+
+  const useAllSuggested = async () => {
+    if (applying || picks.length === 0) return
+    setApplying({ done: 0, total: picks.length })
+    const { applied, problems } = await applySuggestions(picks, (done) => setApplying({ done, total: picks.length }))
+    setApplying(null)
+    if (problems.length > 0) notify('error', `${applied > 0 ? `Set up ${applied}. ` : ''}${problems.length} could not be set up. ${problems.slice(0, 4).join(' ')}${problems.length > 4 ? ' …' : ''}`)
+    else notify('ok', `Set up ${applied} ${applied === 1 ? 'game' : 'games'}. ${applied === 1 ? 'Its saves are' : 'Their saves are'} backed up whenever ${applied === 1 ? 'it closes' : 'they close'}.`)
+  }
   const eligible = withFolders.filter((r) => !state.running.includes(r.game.id) && !state.busy.includes(r.game.id))
 
   const backupOne = async (game: Game) => {
@@ -226,12 +245,25 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
                 <span className="section-count">{all.length}</span>
               </h2>
               <p className="muted">{GROUP_HEAD[group].note}</p>
+              {group === 'unset' && (picks.length > 0 || stillLooking) && (
+                <div className="unset-bulk">
+                  <button className="btn" onClick={useAllSuggested} disabled={applying !== null || picks.length === 0} title="Sets each game’s best match shown below. Nothing changes until you press this.">
+                    {applying && <Spinner />}
+                    {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : picks.length > 0 ? `Use suggested for all ${picks.length}` : 'Looking for save folders…'}
+                  </button>
+                  {picks.length > 0 && picks.length < all.length && !stillLooking && (
+                    <span className="muted small">
+                      {all.length - picks.length} {all.length - picks.length === 1 ? 'game has' : 'games have'} no likely match and {all.length - picks.length === 1 ? 'needs' : 'need'} a look of {all.length - picks.length === 1 ? 'its' : 'their'} own.
+                    </span>
+                  )}
+                </div>
+              )}
             </header>
             <ul className="save-rows">
               {visible.map(({ game, health }) => {
                 const running = state.running.includes(game.id)
                 const working = pending.includes(game.id) || health.kind === 'working' || sweep?.id === game.id
-                if (health.kind === 'none') return <UnsetRow key={game.id} game={game} running={running} />
+                if (health.kind === 'none') return <UnsetRow key={game.id} game={game} running={running} found={suggested[game.id] ?? null} locked={applying !== null} />
                 return (
                   <li key={game.id} className="save-row" onContextMenu={(e) => actions.menu(e, game)}>
                     <Thumb game={game} />
@@ -280,25 +312,13 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
 }
 
 /**
- * A game with no save folder: its best detected folder is offered with one button. Choosing it is
- * the user's confirmation; nothing is applied without that click.
+ * A game with no save folder: its best detected folder is offered with one button, with where it was found and how
+ * sure Fireplace is. Choosing it is the user's confirmation; nothing is applied without that click.
  */
-function UnsetRow({ game, running }: { game: Game; running: boolean }) {
+function UnsetRow({ game, running, found, locked }: { game: Game; running: boolean; found: SaveSuggestion[] | null; locked: boolean }) {
   const actions = useGameActions()
-  const [found, setFound] = useState<SaveSuggestion[] | null>(null)
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-
-  useEffect(() => {
-    let alive = true
-    api
-      .suggestSaveFolders(game.id)
-      .then((s) => alive && setFound([...s].sort((a, b) => b.score - a.score)))
-      .catch(() => alive && setFound([]))
-    return () => {
-      alive = false
-    }
-  }, [game.id])
 
   const best = found?.[0]
   const use = async () => {
@@ -314,36 +334,50 @@ function UnsetRow({ game, running }: { game: Game; running: boolean }) {
   }
 
   return (
-    <li className="save-row" onContextMenu={(e) => actions.menu(e, game)}>
+    <li className="save-row unset-row" onContextMenu={(e) => actions.menu(e, game)}>
       <Thumb game={game} />
       <div className="save-row-main">
         <button className="save-row-name" onClick={() => actions.open(game.id)}>
           <span>{game.name}</span>
         </button>
-        <p className="save-row-detail">
-          {running && (
-            <>
-              <Ember /> Running.{' '}
-            </>
-          )}
-          {problem ? (
+        {problem ? (
+          <p className="save-row-detail">
             <span className="field-error">{problem}</span>
-          ) : found === null ? (
-            'Looking for its save folder…'
-          ) : best ? (
-            <>
-              <span className="tag">{best.origin}</span> <span className="mono path">{best.path}</span>
-              {found.length > 1 && <span className="muted"> and {found.length - 1} more</span>}
-            </>
-          ) : (
-            'No save folder found yet. Games often create one on first play.'
-          )}
-        </p>
+          </p>
+        ) : found === null ? (
+          <p className="save-row-detail">
+            {running && (
+              <>
+                <Ember /> Running.{' '}
+              </>
+            )}
+            Looking for its save folder…
+          </p>
+        ) : best ? (
+          <div className="unset-suggestion">
+            <SuggestionSource suggestion={best} />
+            <PathText path={best.displayPath} full={best.path} className="unset-path" />
+            {found.length > 1 && (
+              <span className="muted small">
+                {found.length - 1} other {found.length - 1 === 1 ? 'match' : 'matches'} on the game’s page
+              </span>
+            )}
+          </div>
+        ) : (
+          <p className="save-row-detail">
+            {running && (
+              <>
+                <Ember /> Running.{' '}
+              </>
+            )}
+            No save folder found yet. Games often create one on first play.
+          </p>
+        )}
       </div>
       <div className="save-row-action">
         {best ? (
           <>
-            <button className="btn btn-small" onClick={use} disabled={saving} title="Back up this folder for this game">
+            <button className="btn btn-small" onClick={use} disabled={saving || locked} title="Back up this folder for this game">
               {saving && <Spinner size={11} />}
               Use this folder
             </button>

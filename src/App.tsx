@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { api, errorText } from './api'
 import { pruneCoverCache } from './components/Cover'
 import { AddGameDialog, ScanDialog } from './components/dialogs'
-import { GameActionsProvider, useGameActions } from './components/GameActions'
+import { GameActionsProvider } from './components/GameActions'
 import { UnlockToasts } from './components/Achievements'
 import { GameDetail, type GameTab } from './components/GameDetail'
 import { Library } from './components/Library'
@@ -320,9 +320,8 @@ function Shell() {
   )
 }
 
-/** The two ways in: one executable, or a scanned folder. Either one ends by offering the detected save folders. */
+/** The two ways in: one executable, or a scanned folder. Both dialogs offer each game's detected save folder themselves. */
 function Adding(props: { exePath: string | null; folder: string | null; welcome: boolean; onDoneAdding: () => void; onDoneScanning: () => void; onOpen: (id: string) => void }) {
-  const actions = useGameActions()
   return (
     <>
       {props.exePath && (
@@ -333,7 +332,6 @@ function Adding(props: { exePath: string | null; folder: string | null; welcome:
             props.onDoneAdding()
             // During first run, stay in the flow; otherwise go straight to the new game.
             if (!props.welcome) props.onOpen(game.id)
-            void actions.protect([game])
           }}
         />
       )}
@@ -341,10 +339,7 @@ function Adding(props: { exePath: string | null; folder: string | null; welcome:
         <ScanDialog
           folder={props.folder}
           onClose={props.onDoneScanning}
-          onImported={(added) => {
-            props.onDoneScanning()
-            void actions.protect(added)
-          }}
+          onImported={() => props.onDoneScanning()}
         />
       )}
     </>

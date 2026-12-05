@@ -368,3 +368,10 @@ pub async fn set_launch_options(
     check_id(&id)?;
     run(&app, move |c| c.set_launch_options(&id, &profiles, pre_launch.as_ref())).await
 }
+
+/// The Steam app id named by the files around an executable (the add dialog), or null.
+#[tauri::command]
+pub fn detect_steam_app(exe_path: String) -> CmdResult<Option<fireplace_core::model::DetectedApp>> {
+    let exe = clean_exe_path(&exe_path).map_err(|e| e.to_string())?;
+    Ok(fireplace_core::gamefiles::detect_app_id(std::path::Path::new(&exe), None))
+}

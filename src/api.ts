@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
   AchievementList, AchievementUnlocked, AppState, ArtKind, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch,
-  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus
+  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, LaunchCommand, LaunchProfileInput, DetectedApp
 } from './types'
 
 /** Every call into the Rust backend. The UI holds no logic of its own beyond presentation. */
@@ -56,7 +56,8 @@ export const api = {
   onAchievementUnlocked: (handler: (event: AchievementUnlocked) => void) =>
     listen<AchievementUnlocked>('achievement-unlocked', (e) => handler(e.payload)),
 
-  launchGame: (id: string) => invoke<void>('launch_game', { id }),
+  /** Start the game, with one of its launch profiles when `profile` (an id) is given. */
+  launchGame: (id: string, profile?: string) => invoke<void>('launch_game', { id, profile: profile ?? null }),
   /** End a running game (and everything it started). Playtime and the exit backup then run as usual. */
   stopGame: (gameId: string) => invoke<void>('stop_game', { gameId }),
   setFavorite: (gameId: string, favorite: boolean) => invoke<Game>('set_favorite', { gameId, favorite }),
@@ -85,7 +86,16 @@ export const api = {
    * runs or a backup, restore or upload is in flight, unless `whenIdle`: then it installs by itself once that is done.
    */
   installUpdate: (whenIdle: boolean) => invoke<UpdateStatus>('install_update', { whenIdle }),
-  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle')
+  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle'),
+
+  /** Save folders for a game not in the library yet (add and scan dialogs). Best first, at most 4. */
+  suggestSaveFoldersForExe: (name: string, exePath: string) => invoke<SaveSuggestion[]>('suggest_save_folders_for_exe', { name, exePath }),
+  /** Steam's name and capsule for an app id found in a game's files. Null when automatic artwork is off or Steam has no such app. */
+  steamAppPreview: (appId: number) => invoke<ArtworkMatch | null>('steam_app_preview', { appId }),
+  /** The Steam app id named by the files around an executable (steam_appid.txt and the like), or null. Reads local files only. */
+  detectSteamApp: (exePath: string) => invoke<DetectedApp | null>('detect_steam_app', { exePath }),
+  /** Replace a game's launch profiles and its pre-launch program (null or an empty exePath: none). */
+  setLaunchOptions: (id: string, profiles: LaunchProfileInput[], preLaunch: LaunchCommand | null) => invoke<Game>('set_launch_options', { id, profiles, preLaunch })
 }
 
 /** Rust commands reject with a plain string. */

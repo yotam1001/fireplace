@@ -137,6 +137,7 @@ pub fn run() {
             commands::suggest_save_folders_for_exe,
             commands::steam_app_preview,
             commands::set_launch_options,
+            commands::detect_steam_app,
             commands::stop_game,
             commands::set_favorite,
             commands::dismiss_notice,
