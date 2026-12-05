@@ -9,7 +9,7 @@ import { Thumb } from './Cover'
 import { useGameActions } from './GameActions'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { FoundBackups } from './NewPcSetup'
-import { Chip, Ember, Icon, Notice, Spinner, useToast } from './ui'
+import { Chip, Ember, Icon, Notice, Spinner, useAction, useToast } from './ui'
 
 interface Props {
   games: Game[]
@@ -38,7 +38,6 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
   const actions = useGameActions()
   const [pending, setPending] = useState<string[]>([])
   const [sweep, setSweep] = useState<{ done: number; total: number; id: string; name: string } | null>(null)
-  const [retrying, setRetrying] = useState(false)
   const [expanded, setExpanded] = useState<Group[]>([])
   const sweepProgress = useProgress(sweep?.id ?? null)
 
@@ -100,24 +99,16 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
     else notify('ok', `Backed up ${ok} ${ok === 1 ? 'game' : 'games'}${unchanged > 0 ? `; ${unchanged} had no changes` : ''}${waiting > 0 ? `; ${waiting} waiting to upload` : ''}.`)
   }
 
-  const retryUploads = async () => {
-    if (retrying) return
-    setRetrying(true)
-    try {
-      const report = await api.retryUploads()
-      const failed = report.failures?.length ?? 0
-      if (failed > 0) {
-        const named = report.failures.slice(0, 4).map((f) => `${games.find((g) => g.id === f.gameId)?.name ?? f.gameKey}: ${f.message}`)
-        notify('error', `${report.uploaded > 0 ? `Uploaded ${report.uploaded}. ` : ''}${failed} ${failed === 1 ? 'game' : 'games'} could not be uploaded. ${named.join(' ')}`)
-      } else if (report.error && report.uploaded === 0) notify(destReady ? 'error' : 'info', report.error)
-      else if (report.uploaded > 0) notify('ok', `Uploaded ${report.uploaded} waiting backup${report.uploaded === 1 ? '' : 's'}.${report.skippedBusy > 0 ? ` ${report.skippedBusy} skipped while a backup is running.` : ''}`)
-      else notify('info', report.remaining > 0 ? `${report.remaining} still waiting to upload.` : 'Nothing was waiting to upload.')
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setRetrying(false)
-    }
-  }
+  const [retryUploads, retrying] = useAction(async () => {
+    const report = await api.retryUploads()
+    const failed = report.failures?.length ?? 0
+    if (failed > 0) {
+      const named = report.failures.slice(0, 4).map((f) => `${games.find((g) => g.id === f.gameId)?.name ?? f.gameKey}: ${f.message}`)
+      notify('error', `${report.uploaded > 0 ? `Uploaded ${report.uploaded}. ` : ''}${failed} ${failed === 1 ? 'game' : 'games'} could not be uploaded. ${named.join(' ')}`)
+    } else if (report.error && report.uploaded === 0) notify(destReady ? 'error' : 'info', report.error)
+    else if (report.uploaded > 0) notify('ok', `Uploaded ${report.uploaded} waiting backup${report.uploaded === 1 ? '' : 's'}.${report.skippedBusy > 0 ? ` ${report.skippedBusy} skipped while a backup is running.` : ''}`)
+    else notify('info', report.remaining > 0 ? `${report.remaining} still waiting to upload.` : 'Nothing was waiting to upload.')
+  })
 
   const summary = savesSummary({ protected: groups.protected.length, attention: groups.attention.length, unset: groups.unset.length })
 

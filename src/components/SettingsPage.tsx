@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { checkClientId, CLOUD_LINKS } from '../lib/drive'
-import { describeFlush, destinationUsable } from '../lib/library'
+import { destinationUsable } from '../lib/library'
 import { api, errorText } from '../api'
 import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
 import type { AppState, Diagnostics, SettingsPatch } from '../types'
+import { useRetryUploads } from './BackgroundActivity'
 import { ConfirmDialog } from './dialogs'
-import { Chip, Field, Icon, Notice, Spinner, usePickerOpen, useToast, withPicker, type IconName } from './ui'
+import { Chip, Field, Icon, Notice, Panel, Spinner, SwitchRow, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker, type IconName } from './ui'
 import { UpdatesSection } from './Updates'
 
 // ---- one way to save a text setting -----------------------------------------------------
@@ -230,9 +231,8 @@ function CloudSteps({ done }: { done: boolean }) {
 export function DriveConnect({ state, guide = false }: { state: AppState; guide?: boolean }) {
   const { settings, drive } = state
   const notify = useToast()
-  const [starting, setStarting] = useState(false)
+  const guard = useGuard()
   const [disconnecting, setDisconnecting] = useState(false)
-  const [clearing, setClearing] = useState(false)
 
   const clientId = useCommitField(settings.gdriveClientId, (value) => api.updateSettings({ gdriveClientId: value }), checkClientId)
   // The saved secret is never sent back to the interface, so its "saved value" is always empty.
@@ -241,48 +241,26 @@ export function DriveConnect({ state, guide = false }: { state: AppState; guide?
     secret.setDraft('')
   })
 
-  const locked = drive.connecting || starting
-  const hasSecret = drive.hasClientSecret || secret.draft.trim() !== ''
-  const canConnect = clientId.draft.trim() !== '' && hasSecret && !locked
-
-  const connect = async () => {
-    if (locked) return
-    setStarting(true)
-    try {
+  const [connect, starting] = useAction(
+    async () => {
+      if (drive.connecting) return
       // Nothing opens in the browser unless both values were accepted.
       if (!(await clientId.commit())) return
       if (!(await secret.commit())) return
-      try {
-        await api.connectDrive()
-        notify('ok', 'Google Drive connected.')
-      } catch (e) {
-        // A sign-in the user cancelled is not a failure, wherever in the app they cancelled it from.
-        if (!/cancel/i.test(errorText(e))) notify('error', errorText(e))
-      }
-    } finally {
-      setStarting(false)
+      await api.connectDrive()
+      notify('ok', 'Google Drive connected.')
+    },
+    (e) => {
+      // A sign-in the user cancelled is not a failure, wherever in the app they cancelled it from.
+      if (!/cancel/i.test(errorText(e))) notify('error', errorText(e))
     }
-  }
+  )
+  const cancel = () => guard(api.cancelConnectDrive)
+  const [clearSecret, clearing] = useAction(() => api.setDriveSecret(''))
 
-  const cancel = async () => {
-    try {
-      await api.cancelConnectDrive()
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
-
-  const clearSecret = async () => {
-    if (clearing) return
-    setClearing(true)
-    try {
-      await api.setDriveSecret('')
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setClearing(false)
-    }
-  }
+  const locked = drive.connecting || starting
+  const hasSecret = drive.hasClientSecret || secret.draft.trim() !== ''
+  const canConnect = clientId.draft.trim() !== '' && hasSecret && !locked
 
   const idDone = settings.gdriveClientId !== ''
   const secretDone = drive.hasClientSecret
@@ -294,14 +272,7 @@ export function DriveConnect({ state, guide = false }: { state: AppState; guide?
       confirmLabel="Disconnect"
       workingLabel="Disconnecting…"
       onClose={() => setDisconnecting(false)}
-      onConfirm={async () => {
-        try {
-          await api.disconnectDrive()
-          setDisconnecting(false)
-        } catch (e) {
-          notify('error', errorText(e))
-        }
-      }}
+      onConfirm={api.disconnectDrive}
     >
       <p>Fireplace will forget its sign-in and ask Google to revoke it. Backups already in your Drive stay where they are.</p>
       <p className="muted">Until you connect again, saves are not backed up.</p>
@@ -432,21 +403,10 @@ export function DriveConnect({ state, guide = false }: { state: AppState; guide?
 // ---- destination choice ------------------------------------------------------------------
 
 export function DestinationChoice({ state }: { state: AppState }) {
-  const notify = useToast()
-  const [switching, setSwitching] = useState(false)
+  const [switchTo, switching] = useAction((destination: 'gdrive' | 'local') => api.updateSettings({ destination }))
   const group = useRef<HTMLDivElement>(null)
   const current = state.settings.destination
-  const choose = async (destination: 'gdrive' | 'local') => {
-    if (switching || destination === state.settings.destination) return
-    setSwitching(true)
-    try {
-      await api.updateSettings({ destination })
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setSwitching(false)
-    }
-  }
+  const choose = (destination: 'gdrive' | 'local') => (destination === current ? undefined : switchTo(destination))
   // A radio group is one tab stop; the arrow keys move between (and choose) its options.
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) return
@@ -475,22 +435,16 @@ export function DestinationChoice({ state }: { state: AppState }) {
 
 export function LocalFolderPicker({ state }: { state: AppState }) {
   const picking = usePickerOpen()
-  const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const choose = async () => {
-    if (saving) return
-    setSaving(true)
-    setProblem(null)
-    try {
+  const [choose, saving] = useAction(
+    async () => {
+      setProblem(null)
       const picked = await withPicker(() => api.pickFolder('Choose where backups are stored'))
       if (picked) await api.updateSettings({ localFolder: picked })
-    } catch (e) {
-      // e.g. a folder inside one of the save folders, or a network path.
-      setProblem(errorText(e))
-    } finally {
-      setSaving(false)
-    }
-  }
+    },
+    // e.g. a folder inside one of the save folders, or a network path.
+    (e) => setProblem(errorText(e))
+  )
   return (
     <Field label="Backup folder" group error={problem} hint="One subfolder per game. Unchanged files are stored once.">
       <div className="input-row">
@@ -509,40 +463,19 @@ export function LocalFolderPicker({ state }: { state: AppState }) {
 function AboutSection() {
   const notify = useToast()
   const [info, setInfo] = useState<Diagnostics | null>(null)
-  const [copying, setCopying] = useState(false)
-  useEffect(() => {
-    let alive = true
-    api
-      .getDiagnostics()
-      .then((d) => alive && setInfo(d))
-      .catch(() => undefined)
-    return () => {
-      alive = false
-    }
-  }, [])
-  const copy = async () => {
-    if (copying) return
-    setCopying(true)
-    try {
+  useLoad(api.getDiagnostics, [], setInfo)
+  const [copy, copying] = useAction(
+    async () => {
       // Fresh, so the log includes whatever just went wrong.
       const d = await api.getDiagnostics()
       setInfo(d)
       await navigator.clipboard.writeText(d.report)
       notify('ok', 'Diagnostics copied. Paste them into your bug report.')
-    } catch (e) {
-      notify('error', `Could not copy the diagnostics. ${errorText(e)}`)
-    } finally {
-      setCopying(false)
-    }
-  }
+    },
+    (e) => notify('error', `Could not copy the diagnostics. ${errorText(e)}`)
+  )
   return (
-    <section className="panel" aria-labelledby="set-about">
-      <header className="panel-head">
-        <div className="panel-titles">
-          <h2 id="set-about">About Fireplace</h2>
-          <p className="muted">{info ? `Version ${info.version}` : ' '}</p>
-        </div>
-      </header>
+    <Panel id="set-about" title="About Fireplace" sub={<p className="muted">{info ? `Version ${info.version}` : ' '}</p>}>
       <dl className="facts">
         <div>
           <dt>Library and settings</dt>
@@ -566,7 +499,7 @@ function AboutSection() {
           Copy diagnostics
         </button>
       </div>
-    </section>
+    </Panel>
   )
 }
 
@@ -602,78 +535,31 @@ function useNarrowSettings(): boolean {
 export function SettingsPage({ state }: { state: AppState }) {
   const { settings, drive } = state
   const notify = useToast()
+  const guard = useGuard()
   const [section, setSectionState] = useState<SectionKey>(lastSection)
   const setSection = (key: SectionKey) => {
     lastSection = key
     setSectionState(key)
   }
-  const [retrying, setRetrying] = useState(false)
-  const [toggling, setToggling] = useState(false)
-  const [artToggling, setArtToggling] = useState(false)
+  const [retryUploads, retrying] = useRetryUploads(state)
   const autoArtwork = autoArtworkOf(settings)
-  const [achToggling, setAchToggling] = useState(false)
-  const setAchievements = async (on: boolean) => {
-    if (achToggling) return
-    setAchToggling(true)
-    try {
-      await api.updateSettings({ achievements: on })
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setAchToggling(false)
-    }
-  }
+  const [setAchievements, achToggling] = useAction((on: boolean) => api.updateSettings({ achievements: on }))
   // Pop-ups, progress and the chime: one switch each, saved as it is flipped.
-  const [popupSaving, setPopupSaving] = useState(false)
-  const setPopupSetting = async (patch: Pick<SettingsPatch, 'achievementPopups' | 'achievementProgress' | 'achievementSound'>) => {
-    if (popupSaving) return
-    setPopupSaving(true)
-    try {
-      await api.updateSettings(patch)
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setPopupSaving(false)
-    }
-  }
+  const [setPopupSetting, popupSaving] = useAction((patch: Pick<SettingsPatch, 'achievementPopups' | 'achievementProgress' | 'achievementSound'>) => api.updateSettings(patch))
   const [previewing, setPreviewing] = useState(false)
   const previewPopups = async () => {
     setPreviewing(true)
-    try {
-      await api.previewPopups()
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      // The button rests while the examples play, so a second press does not queue them twice.
-      window.setTimeout(() => setPreviewing(false), 4000)
-    }
+    await guard(api.previewPopups)
+    // The button rests while the examples play, so a second press does not queue them twice.
+    window.setTimeout(() => setPreviewing(false), 4000)
   }
   const popupsOn = settings.achievementPopups !== false
-  const [matching, setMatching] = useState(false)
   const withoutArt = state.games.filter((g) => !g.artwork && !g.coverFile).length
-  const matchAll = async () => {
-    if (matching) return
-    setMatching(true)
-    try {
-      const queued = await artworkApi.matchAll()
-      notify('info', queued > 0 ? `Looking up artwork for ${queued} ${queued === 1 ? 'game' : 'games'}. Covers appear as they are found.` : 'There is nothing to look up.')
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setMatching(false)
-    }
-  }
-  const setArtwork = async (on: boolean) => {
-    if (artToggling) return
-    setArtToggling(true)
-    try {
-      await setAutoArtwork(on)
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setArtToggling(false)
-    }
-  }
+  const [matchAll, matching] = useAction(async () => {
+    const queued = await artworkApi.matchAll()
+    notify('info', queued > 0 ? `Looking up artwork for ${queued} ${queued === 1 ? 'game' : 'games'}. Covers appear as they are found.` : 'There is nothing to look up.')
+  })
+  const [setArtwork, artToggling] = useAction(setAutoArtwork)
 
   const rootFolder = useCommitField(settings.gdriveRootFolder, (value) => api.updateSettings({ gdriveRootFolder: value }), (v) => (v === '' ? 'Give the folder a name.' : null))
   const retention = useCommitField(
@@ -682,44 +568,8 @@ export function SettingsPage({ state }: { state: AppState }) {
     (v) => (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 200 ? null : 'Enter a whole number from 1 to 200.')
   )
 
-  const [sessionToggling, setSessionToggling] = useState(false)
-  const setSession = async (patch: { sessionBackups?: boolean; sessionBackupMinutes?: number }) => {
-    if (sessionToggling) return
-    setSessionToggling(true)
-    try {
-      await api.updateSettings(patch)
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setSessionToggling(false)
-    }
-  }
-
-  const setAuto = async (on: boolean) => {
-    if (toggling) return
-    setToggling(true)
-    try {
-      await api.updateSettings({ autoBackupOnExit: on })
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setToggling(false)
-    }
-  }
-
-  const retryUploads = async () => {
-    if (retrying) return
-    setRetrying(true)
-    try {
-      const report = await api.retryUploads()
-      const { kind, text } = describeFlush(report, destinationUsable(state), (key) => state.games.find((g) => g.backupKey === key)?.name ?? key)
-      notify(kind, text)
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setRetrying(false)
-    }
-  }
+  const [setSession, sessionToggling] = useAction((patch: { sessionBackups?: boolean; sessionBackupMinutes?: number }) => api.updateSettings(patch))
+  const [setAuto, toggling] = useAction((on: boolean) => api.updateSettings({ autoBackupOnExit: on }))
 
   const usesDrive = settings.destination === 'gdrive'
   const flags: Partial<Record<SectionKey, 'warn' | 'error'>> = {
@@ -782,13 +632,7 @@ export function SettingsPage({ state }: { state: AppState }) {
         <div className="settings-body tabpanel" role="tabpanel" id={`setpanel-${section}`} aria-labelledby={`settab-${section}`}>
           {section === 'backups' && (
             <>
-              <section className="panel" aria-labelledby="set-dest">
-                <header className="panel-head">
-                  <div className="panel-titles">
-                    <h2 id="set-dest">Where backups go</h2>
-                  </div>
-                  {usesDrive ? <DriveBadge drive={drive} /> : destinationUsable(state) ? <Chip tone="ok">Ready</Chip> : <Chip tone="warn">No folder chosen</Chip>}
-                </header>
+              <Panel id="set-dest" title="Where backups go" aside={usesDrive ? <DriveBadge drive={drive} /> : destinationUsable(state) ? <Chip tone="ok">Ready</Chip> : <Chip tone="warn">No folder chosen</Chip>}>
                 <DestinationChoice state={state} />
                 {usesDrive ? (
                   !drive.connected || drive.needsReconnect ? (
@@ -802,44 +646,34 @@ export function SettingsPage({ state }: { state: AppState }) {
                 ) : (
                   <LocalFolderPicker state={state} />
                 )}
-              </section>
+              </Panel>
 
               {state.pendingUploads > 0 && (
-                <section className="panel" aria-labelledby="set-queue">
-                  <header className="panel-head">
-                    <div className="panel-titles">
-                      <h2 id="set-queue">Waiting to upload</h2>
-                      <p className="muted">
-                        {state.pendingUploads} backup{state.pendingUploads === 1 ? ' is' : 's are'} on this PC until the destination can be reached. Fireplace retries every few minutes.
-                      </p>
-                    </div>
+                <Panel
+                  id="set-queue"
+                  title="Waiting to upload"
+                  sub={
+                    <p className="muted">
+                      {state.pendingUploads} backup{state.pendingUploads === 1 ? ' is' : 's are'} on this PC until the destination can be reached. Fireplace retries every few minutes.
+                    </p>
+                  }
+                  aside={
                     <button className="btn" onClick={retryUploads} disabled={retrying || !destinationUsable(state)} title={!destinationUsable(state) ? 'The destination has to be ready first' : undefined}>
                       {retrying && <Spinner />} {retrying ? 'Uploading…' : 'Retry now'}
                     </button>
-                  </header>
-                </section>
+                  }
+                />
               )}
 
-              <section className="panel" aria-labelledby="set-behaviour">
-                <header className="panel-head">
-                  <div className="panel-titles">
-                    <h2 id="set-behaviour">When to back up</h2>
-                  </div>
-                </header>
-                <label className="switch-row">
-                  <span>
-                    <strong>Back up when a game closes</strong>
-                    <small>Only when its saves changed.</small>
-                  </span>
-                  <input type="checkbox" role="switch" className="switch" checked={settings.autoBackupOnExit} onChange={(e) => void setAuto(e.target.checked)} disabled={toggling} />
-                </label>
-                <label className="switch-row">
-                  <span>
-                    <strong>Back up during long sessions</strong>
-                    <small>Every {settings.sessionBackupMinutes ?? 30} minutes while playing, once the saves are quiet. The last 3 are kept, apart from other backups.</small>
-                  </span>
-                  <input type="checkbox" role="switch" className="switch" checked={settings.sessionBackups ?? false} onChange={(e) => void setSession({ sessionBackups: e.target.checked })} disabled={sessionToggling} />
-                </label>
+              <Panel id="set-behaviour" title="When to back up">
+                <SwitchRow title="Back up when a game closes" note="Only when its saves changed." checked={settings.autoBackupOnExit} onChange={(on) => void setAuto(on)} disabled={toggling} />
+                <SwitchRow
+                  title="Back up during long sessions"
+                  note={`Every ${settings.sessionBackupMinutes ?? 30} minutes while playing, once the saves are quiet. The last 3 are kept, apart from other backups.`}
+                  checked={settings.sessionBackups ?? false}
+                  onChange={(on) => void setSession({ sessionBackups: on })}
+                  disabled={sessionToggling}
+                />
                 {settings.sessionBackups && (
                   <Field label="Minutes between backups while playing">
                     <select className="narrow" value={settings.sessionBackupMinutes ?? 30} onChange={(e) => void setSession({ sessionBackupMinutes: Number(e.target.value) })} disabled={sessionToggling}>
@@ -861,19 +695,12 @@ export function SettingsPage({ state }: { state: AppState }) {
                 <Field label="Backups to keep per game" status={<SaveState field={retention} />} error={retention.error} hint="1 to 200. Older ones are removed; pinned ones are kept.">
                   <input type="text" inputMode="numeric" {...retention.bind} className="narrow" maxLength={3} />
                 </Field>
-              </section>
+              </Panel>
             </>
           )}
 
           {section === 'drive' && (
-            <section className="panel" aria-labelledby="set-drive">
-              <header className="panel-head">
-                <div className="panel-titles">
-                  <h2 id="set-drive">Google Drive</h2>
-                  <p className="muted">Uses an OAuth client from your own Google Cloud project, and sees only the files Fireplace creates.</p>
-                </div>
-                <DriveBadge drive={drive} />
-              </header>
+            <Panel id="set-drive" title="Google Drive" sub={<p className="muted">Uses an OAuth client from your own Google Cloud project, and sees only the files Fireplace creates.</p>} aside={<DriveBadge drive={drive} />}>
               {!usesDrive && (
                 <Notice
                   tone="info"
@@ -894,27 +721,16 @@ export function SettingsPage({ state }: { state: AppState }) {
               <p className="muted small">
                 Sign-ins for a project in <em>Testing</em> expire after 7 days. <em>Publish app</em> under <em>Audience</em> removes the limit (no review needed).
               </p>
-            </section>
+            </Panel>
           )}
 
           {section === 'library' && (
-            <section className="panel" aria-labelledby="set-art">
-              <header className="panel-head">
-                <div className="panel-titles">
-                  <h2 id="set-art">Artwork</h2>
-                </div>
-              </header>
+            <Panel id="set-art" title="Artwork">
               {autoArtwork === undefined ? (
                 <p className="muted">Artwork settings are not available in this version.</p>
               ) : (
                 <>
-                  <label className="switch-row">
-                    <span>
-                      <strong>Find artwork automatically</strong>
-                      <small>Looks new games up on Steam for a cover, banner and logo. Only the title is sent.</small>
-                    </span>
-                    <input type="checkbox" role="switch" className="switch" checked={autoArtwork} onChange={(e) => void setArtwork(e.target.checked)} disabled={artToggling} />
-                  </label>
+                  <SwitchRow title="Find artwork automatically" note="Looks new games up on Steam for a cover, banner and logo. Only the title is sent." checked={autoArtwork} onChange={(on) => void setArtwork(on)} disabled={artToggling} />
                   {autoArtwork && withoutArt > 0 && (
                     <div className="row">
                       <button className="btn" onClick={matchAll} disabled={matching}>
@@ -925,47 +741,43 @@ export function SettingsPage({ state }: { state: AppState }) {
                   )}
                 </>
               )}
-            </section>
+            </Panel>
           )}
 
           {section === 'achievements' && (
-            <section className="panel" aria-labelledby="set-ach">
-              <header className="panel-head">
-                <div className="panel-titles">
-                  <h2 id="set-ach">Achievements</h2>
-                </div>
-              </header>
-              <label className="switch-row">
-                <span>
-                  <strong>Show achievements</strong>
-                  <small>Reads the achievement files games write on this PC, and asks Steam for names and icons by app ID. Nothing about you is sent.</small>
-                </span>
-                <input type="checkbox" role="switch" className="switch" checked={settings.achievements !== false} onChange={(e) => void setAchievements(e.target.checked)} disabled={achToggling} />
-              </label>
+            <Panel id="set-ach" title="Achievements">
+              <SwitchRow
+                title="Show achievements"
+                note="Reads the achievement files games write on this PC, and asks Steam for names and icons by app ID. Nothing about you is sent."
+                checked={settings.achievements !== false}
+                onChange={(on) => void setAchievements(on)}
+                disabled={achToggling}
+              />
               {settings.achievements !== false && (
                 <>
                   <h3 className="settings-subhead">While you play</h3>
-                  <label className="switch-row">
-                    <span>
-                      <strong>Pop up over the game</strong>
-                      <small>When you earn one, it appears in the corner of the screen for a few seconds. It never takes focus or a click from the game. Windowed and borderless games show it; a game in exclusive full-screen mode covers it, and you see it in Fireplace afterwards.</small>
-                    </span>
-                    <input type="checkbox" role="switch" className="switch" checked={popupsOn} onChange={(e) => void setPopupSetting({ achievementPopups: e.target.checked })} disabled={popupSaving} />
-                  </label>
-                  <label className={`switch-row${popupsOn ? '' : ' is-disabled'}`}>
-                    <span>
-                      <strong>Show progress</strong>
-                      <small>Also pops up when an achievement that counts something (kills, pages, hours) gets a quarter of the way further.</small>
-                    </span>
-                    <input type="checkbox" role="switch" className="switch" checked={popupsOn && settings.achievementProgress !== false} onChange={(e) => void setPopupSetting({ achievementProgress: e.target.checked })} disabled={popupSaving || !popupsOn} />
-                  </label>
-                  <label className="switch-row">
-                    <span>
-                      <strong>Play a sound</strong>
-                      <small>A short chime with each unlock, a brighter one for rare achievements, and a longer one when you earn every achievement in a game.</small>
-                    </span>
-                    <input type="checkbox" role="switch" className="switch" checked={settings.achievementSound !== false} onChange={(e) => void setPopupSetting({ achievementSound: e.target.checked })} disabled={popupSaving} />
-                  </label>
+                  <SwitchRow
+                    title="Pop up over the game"
+                    note="When you earn one, it appears in the corner of the screen for a few seconds. It never takes focus or a click from the game. Windowed and borderless games show it; a game in exclusive full-screen mode covers it, and you see it in Fireplace afterwards."
+                    checked={popupsOn}
+                    onChange={(on) => void setPopupSetting({ achievementPopups: on })}
+                    disabled={popupSaving}
+                  />
+                  <SwitchRow
+                    title="Show progress"
+                    note="Also pops up when an achievement that counts something (kills, pages, hours) gets a quarter of the way further."
+                    checked={popupsOn && settings.achievementProgress !== false}
+                    onChange={(on) => void setPopupSetting({ achievementProgress: on })}
+                    disabled={popupSaving || !popupsOn}
+                    dimmed={!popupsOn}
+                  />
+                  <SwitchRow
+                    title="Play a sound"
+                    note="A short chime with each unlock, a brighter one for rare achievements, and a longer one when you earn every achievement in a game."
+                    checked={settings.achievementSound !== false}
+                    onChange={(on) => void setPopupSetting({ achievementSound: on })}
+                    disabled={popupSaving}
+                  />
                   <div className="row">
                     <button className="btn" onClick={() => void previewPopups()} disabled={!popupsOn || previewing}>
                       <Icon name="trophy" /> {previewing ? 'Look in the corner of your screen…' : 'Show an example'}
@@ -973,7 +785,7 @@ export function SettingsPage({ state }: { state: AppState }) {
                   </div>
                 </>
               )}
-            </section>
+            </Panel>
           )}
 
           {section === 'updates' && <UpdatesSection state={state} />}

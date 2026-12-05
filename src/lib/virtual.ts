@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 // Windowing for long lists: only the rows near the viewport are in the DOM. Rows have a fixed
 // height (grids are windowed by row). The list can sit anywhere inside its scroll container.
 
-export interface VirtualRange {
+interface VirtualRange {
   /** First and one-past-last row to render. */
   start: number
   end: number

@@ -16,7 +16,7 @@ interface Variant {
 }
 
 /** Which sample games have achievements, and in what state. Games not listed have no Steam data. */
-export const ACHIEVEMENT_VARIANTS: Record<string, Variant> = {
+const ACHIEVEMENT_VARIANTS: Record<string, Variant> = {
   Lanternwake: { count: 32, unlocked: 12, hidden: 5, progress: 3, source: 'GSE Saves' },
   'Saltmarsh Cartographer': { count: 150, unlocked: 61, hidden: 12, progress: 6, source: 'GSE Saves' },
   'The Long Quiet Road': { count: 18, unlocked: 0, hidden: 2, source: 'Goldberg emulator' },

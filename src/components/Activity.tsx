@@ -4,7 +4,7 @@ import { formatPlaytime, relativeInSentence } from '../format'
 import { axisLabel, dailyTotals, formatDuration, playedSessions, summarizeActivity, timeAxis, type DayTotal } from '../lib/sessions'
 import { useWidth } from '../lib/virtual'
 import type { Game, Session } from '../types'
-import { Notice } from './ui'
+import { Notice, Panel } from './ui'
 
 const sessionCache = new Map<string, { stamp: string; sessions: Session[] }>()
 
@@ -199,12 +199,7 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
 
   if (!sessions) {
     return (
-      <section className="panel" aria-labelledby="act-head" aria-busy={!failed}>
-        <header className="panel-head">
-          <div className="panel-titles">
-            <h2 id="act-head">Activity</h2>
-          </div>
-        </header>
+      <Panel id="act-head" title="Activity" busy={!failed}>
         {failed ? (
           <Notice tone="error" title="The session history could not be read">
             {failed}
@@ -212,24 +207,19 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
         ) : (
           <span className="skeleton" style={{ height: 160 }} />
         )}
-      </section>
+      </Panel>
     )
   }
 
   if (sessions.length === 0) {
     const empty = noSessions(game, running)
     return (
-      <section className="panel" aria-labelledby="act-head">
-        <header className="panel-head">
-          <div className="panel-titles">
-            <h2 id="act-head">Activity</h2>
-          </div>
-        </header>
+      <Panel id="act-head" title="Activity">
         <div className="quiet-empty">
           <strong>{empty.title}</strong>
           <p>{empty.text}</p>
         </div>
-      </section>
+      </Panel>
     )
   }
 
@@ -238,12 +228,7 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
 
   return (
     <div className="activity" ref={head}>
-      <section className="panel" aria-labelledby="act-head">
-        <header className="panel-head">
-          <div className="panel-titles">
-            <h2 id="act-head">Activity</h2>
-          </div>
-        </header>
+      <Panel id="act-head" title="Activity">
         <dl className="tiles">
           <div>
             <dt>Last 7 days</dt>
@@ -271,16 +256,16 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
           <h3>Play time per day, last {span} days</h3>
           {playedInSpan ? <DayChart days={days} now={now} /> : <p className="muted chart-none">Nothing played in the last {span} days. The older sessions are listed below.</p>}
         </div>
-      </section>
+      </Panel>
 
-      <section className="panel" aria-labelledby="sessions-head">
-        <header className="panel-head">
-          <div className="panel-titles">
-            <h2 id="sessions-head">
-              Sessions <span className="section-count">{sessions.length}</span>
-            </h2>
-          </div>
-        </header>
+      <Panel
+        id="sessions-head"
+        title={
+          <>
+            Sessions <span className="section-count">{sessions.length}</span>
+          </>
+        }
+      >
         <table className="sessions">
           <thead>
             <tr>
@@ -309,7 +294,7 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
             Show older sessions <span className="muted">({sessions.length - shown} left)</span>
           </button>
         )}
-      </section>
+      </Panel>
     </div>
   )
 }
@@ -323,12 +308,7 @@ export function ActivityCard({ game, running }: { game: Game; running: boolean }
   const summary = useMemo(() => summarizeActivity(sessions ?? [], now), [sessions, now])
   const last = sessions?.[0]
   return (
-    <section className="panel card-panel" aria-labelledby="act-card-head">
-      <header className="panel-head">
-        <div className="panel-titles">
-          <h2 id="act-card-head">Activity</h2>
-        </div>
-      </header>
+    <Panel id="act-card-head" title="Activity" className="card-panel">
       {!sessions ? (
         <span className="skeleton" style={{ height: 64 }} />
       ) : sessions.length === 0 ? (
@@ -352,6 +332,6 @@ export function ActivityCard({ game, running }: { game: Game; running: boolean }
           <p className="muted small">Each column is a day; the last 14 are shown.</p>
         </>
       )}
-    </section>
+    </Panel>
   )
 }

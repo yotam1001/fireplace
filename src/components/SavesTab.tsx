@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { api, errorText } from '../api'
 import { formatBytes, formatDateTime, formatRelative } from '../format'
 import type { SaveHealth } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import type { AppState, BackupChange, BackupContents, BackupKind, BackupList, BackupSummary, ContentFile, ExportFormat, FolderStats, Game } from '../types'
 import { PathText } from './SuggestionBits'
-import { Chip, Field, Icon, Menu, Modal, Spinner, Working, useToast, withPicker, type IconName, type MenuItem } from './ui'
+import { Chip, DialogFooter, Field, Icon, Menu, Modal, Panel, Working, useAction, useGuard, useLoad, useToast, withPicker, type IconName, type MenuItem } from './ui'
 
 /** How each kind of backup is named and marked in the timeline. */
 export const KIND: Record<BackupKind, { label: string; icon: IconName }> = {
@@ -20,7 +20,7 @@ export const KIND: Record<BackupKind, { label: string; icon: IconName }> = {
 const inSentence = (relative: string) => (relative === 'Just now' || relative === 'Yesterday' ? relative.toLowerCase() : relative)
 
 /** A path as Windows writes it: one kind of slash, the backslash. */
-export const windowsPath = (path: string) => path.replace(/\//g, '\\')
+const windowsPath = (path: string) => path.replace(/\//g, '\\')
 
 /** A file's own size: small ones in bytes. */
 const fileSize = (bytes: number) => (bytes < 1024 ? `${bytes} B` : formatBytes(bytes))
@@ -36,20 +36,10 @@ export function changeText(change: BackupChange | undefined): string | null {
 }
 
 /** What changed per backup, loaded once per list (lists of files are kept on this PC after the first time). */
-export function useBackupChanges(gameId: string, list: BackupSummary[] | null): Record<string, BackupChange> {
+function useBackupChanges(gameId: string, list: BackupSummary[] | null): Record<string, BackupChange> {
   const [changes, setChanges] = useState<Record<string, BackupChange>>({})
   const key = list ? list.map((b) => b.id).join('|') : ''
-  useEffect(() => {
-    if (!key) return
-    let alive = true
-    api
-      .backupChanges(gameId)
-      .then((all) => alive && setChanges(Object.fromEntries(all.map((c) => [c.id, c]))))
-      .catch(() => undefined)
-    return () => {
-      alive = false
-    }
-  }, [gameId, key])
+  useLoad(() => (key ? api.backupChanges(gameId) : undefined), [gameId, key], (all) => setChanges(Object.fromEntries(all.map((c) => [c.id, c]))))
   return changes
 }
 
@@ -57,27 +47,23 @@ export function useBackupChanges(gameId: string, list: BackupSummary[] | null): 
 export function useFolderStats(game: Game, reloadKey: string): FolderStats[] | null {
   const [stats, setStats] = useState<FolderStats[] | null>(null)
   const folders = game.saveFolders.join('|')
-  useEffect(() => {
-    if (!folders) {
+  useLoad(
+    () => {
+      if (folders) return api.saveFolderStats(game.id)
       setStats([])
-      return
-    }
-    let alive = true
-    api
-      .saveFolderStats(game.id)
-      .then((s) => alive && setStats(s))
-      .catch(() => alive && setStats(null))
-    return () => {
-      alive = false
-    }
-  }, [game.id, folders, reloadKey])
+      return undefined
+    },
+    [game.id, folders, reloadKey],
+    setStats,
+    () => setStats(null)
+  )
   return stats
 }
 
 // ---- the Saves tab: header, timeline, folders ------------------------------------------------
 
 /** What an incomplete backup is, and what can still be done with it. */
-export const INCOMPLETE_WHY =
+const INCOMPLETE_WHY =
   'Some of its files are missing everywhere, so it stays on this PC and is never uploaded, and it cannot be restored whole. Use Browse files to restore the files it still has, or export them.'
 
 /** "+450 KB new": what a backup stored that no other backup shares. Nothing when nothing new, or when all of it is new (the size says it). */
@@ -128,7 +114,6 @@ export function BackupTotals({ backups, destinationName }: { backups: BackupList
 }
 
 export function BackupTimeline({ game, state, backups, locked, lockedWhy, running, destinationName, onRestore, onDelete, onChanged }: TimelineProps) {
-  const notify = useToast()
   const list = backups.backups
   // "Latest", and Restore in plain sight, go to the newest backup that restores whole.
   const latest = list.findIndex((b) => !b.incomplete)
@@ -138,19 +123,10 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
   const [labelling, setLabelling] = useState<BackupSummary | null>(null)
 
   // One pin change at a time per backup: a second click before the list reloads would undo the first.
-  const [pinning, setPinning] = useState<string | null>(null)
-  const togglePin = async (b: BackupSummary) => {
-    if (pinning) return
-    setPinning(b.id)
-    try {
-      await api.setBackupNote(game.id, b.id, !b.pinned, b.label ?? '')
-      onChanged()
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setPinning(null)
-    }
-  }
+  const [togglePin, pinning] = useAction(async (b: BackupSummary) => {
+    await api.setBackupNote(game.id, b.id, !b.pinned, b.label ?? '')
+    onChanged()
+  })
 
   return (
     <>
@@ -173,7 +149,7 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
             { key: 'export', label: 'Export…', icon: 'download', onSelect: () => setExporting(b) },
             { key: '---0', label: '', onSelect: () => undefined },
             // An incomplete backup is never pruned anyway: pinning it would change nothing.
-            ...(b.incomplete ? [] : [{ key: 'pin', label: b.pinned ? 'Unpin' : 'Pin', icon: 'pin' as const, disabled: pinning !== null, hint: pinning ? 'Saving…' : undefined, onSelect: () => void togglePin(b) }]),
+            ...(b.incomplete ? [] : [{ key: 'pin', label: b.pinned ? 'Unpin' : 'Pin', icon: 'pin' as const, disabled: pinning, hint: pinning ? 'Saving…' : undefined, onSelect: () => void togglePin(b) }]),
             { key: 'label', label: b.label ? 'Rename label…' : 'Add a label…', icon: 'pencil', onSelect: () => setLabelling(b) },
             { key: '---1', label: '', onSelect: () => undefined },
             { key: 'delete', label: 'Delete backup…', icon: 'trash', danger: true, disabled: locked, hint: locked ? 'Wait for the current work to finish' : undefined, onSelect: () => onDelete(b) }
@@ -319,13 +295,7 @@ export function SaveProtectionCard(props: {
       ? `The newest backup is incomplete: some of its files are missing everywhere. ${whole ? `The newest whole backup is from ${inSentence(formatRelative(whole.createdAt))}.` : 'No whole backup is left.'}`
       : health.detail
   return (
-    <section className="panel card-panel saves-card" aria-labelledby="saves-card-head">
-      <header className="panel-head">
-        <div className="panel-titles">
-          <h2 id="saves-card-head">Save protection</h2>
-        </div>
-        <Chip tone={health.tone}>{health.label}</Chip>
-      </header>
+    <Panel id="saves-card-head" title="Save protection" className="card-panel saves-card" aside={<Chip tone={health.tone}>{health.label}</Chip>}>
       {props.stage ? <Working label={props.stage} fraction={props.fraction} /> : <p className="saves-card-line">{line}</p>}
       {hasFolders && (
         <div className="protect-grid">
@@ -384,7 +354,7 @@ export function SaveProtectionCard(props: {
           </button>
         )}
       </div>
-    </section>
+    </Panel>
   )
 }
 
@@ -392,19 +362,14 @@ export function SaveProtectionCard(props: {
 
 function LabelDialog({ backup, onClose, onSave }: { backup: BackupSummary; onClose: () => void; onSave: (label: string) => Promise<void> }) {
   const [label, setLabel] = useState(backup.label ?? '')
-  const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const save = async () => {
-    if (busy) return
-    setBusy(true)
-    setProblem(null)
-    try {
+  const [save, busy] = useAction(
+    async () => {
+      setProblem(null)
       await onSave(label.trim())
-    } catch (e) {
-      setProblem(errorText(e))
-      setBusy(false)
-    }
-  }
+    },
+    (e) => setProblem(errorText(e))
+  )
   return (
     <Modal
       title={backup.label ? 'Rename label' : 'Add a label'}
@@ -412,17 +377,7 @@ function LabelDialog({ backup, onClose, onSave }: { backup: BackupSummary; onClo
       size="small"
       busy={busy}
       onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" onClick={save} disabled={busy}>
-            {busy && <Spinner />}
-            {busy ? 'Saving…' : 'Save'}
-          </button>
-        </>
-      }
+      footer={<DialogFooter label={busy ? 'Saving…' : 'Save'} onConfirm={save} onCancel={onClose} busy={busy} />}
     >
       <Field label="Label" hint="A few words to find it again, like “Before the final boss”. Leave empty for none." error={problem}>
         <input type="text" data-autofocus value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void save()} disabled={busy} />
@@ -475,7 +430,7 @@ export const filesUnder = (n: TreeNode): TreeNode[] => (n.file ? [n] : n.childre
 export const available = (n: TreeNode): TreeNode[] => filesUnder(n).filter((f) => !f.file?.missing)
 
 /** The files of one backup as a tree; pick files or folders and restore just those, safely. */
-export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onRestored }: { game: Game; backup: BackupSummary; locked: boolean; lockedWhy?: string; onClose: () => void; onRestored: () => void }) {
+function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onRestored }: { game: Game; backup: BackupSummary; locked: boolean; lockedWhy?: string; onClose: () => void; onRestored: () => void }) {
   const notify = useToast()
   const progress = useProgress(game.id)
   const [contents, setContents] = useState<BackupContents | null>(null)
@@ -483,29 +438,23 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [confirming, setConfirming] = useState(false)
-  const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    let alive = true
-    api
-      .backupContents(game.id, backup.id)
-      .then((c) => {
-        if (!alive) return
-        setContents(c)
-        // Small backups open fully; larger ones show their top level.
-        const tree = buildTree(c)
-        const keys = new Set<string>(tree.map((t) => t.key))
-        if (c.files.length <= 40) tree.forEach(function walk(n: TreeNode) {
-          if (!n.file) keys.add(n.key)
-          n.children.forEach(walk)
-        })
-        setOpen(keys)
+  useLoad(
+    () => api.backupContents(game.id, backup.id),
+    [game.id, backup.id],
+    (c) => {
+      setContents(c)
+      // Small backups open fully; larger ones show their top level.
+      const tree = buildTree(c)
+      const keys = new Set<string>(tree.map((t) => t.key))
+      if (c.files.length <= 40) tree.forEach(function walk(n: TreeNode) {
+        if (!n.file) keys.add(n.key)
+        n.children.forEach(walk)
       })
-      .catch((e) => alive && setProblem(errorText(e)))
-    return () => {
-      alive = false
-    }
-  }, [game.id, backup.id])
+      setOpen(keys)
+    },
+    (e) => setProblem(errorText(e))
+  )
 
   const tree = useMemo(() => (contents ? buildTree(contents) : []), [contents])
   const restorable = (n: TreeNode) => contents?.sources.find((s) => s.index === n.source)?.local != null
@@ -523,19 +472,18 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
       return next
     })
 
-  const restore = async () => {
-    setBusy(true)
-    try {
+  const [restore, busy] = useAction(
+    async () => {
       const out = await api.restoreFiles(game.id, backup.id, picked.map((n) => ({ source: n.source, path: n.path })), true)
       notify('ok', `Restored ${plural(out.filesWritten, 'file')} from ${formatDateTime(backup.createdAt)}. ${out.safetyMessage}`)
       onRestored()
       onClose()
-    } catch (e) {
+    },
+    (e) => {
       notify('error', errorText(e))
-      setBusy(false)
       setConfirming(false)
     }
-  }
+  )
 
   const row = (n: TreeNode, depth: number): ReactNode => {
     const files = filesUnder(n)
@@ -598,15 +546,7 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
       onClose={onClose}
       footer={
         confirming ? (
-          <>
-            <button className="btn" onClick={() => setConfirming(false)} disabled={busy}>
-              Back
-            </button>
-            <button className="btn btn-danger" onClick={restore} disabled={busy}>
-              {busy && <Spinner />}
-              {busy ? 'Restoring…' : `Restore ${plural(picked.length, 'file')}`}
-            </button>
-          </>
+          <DialogFooter label={busy ? 'Restoring…' : `Restore ${plural(picked.length, 'file')}`} onConfirm={restore} onCancel={() => setConfirming(false)} busy={busy} danger cancelLabel="Back" />
         ) : (
           <>
             <span className="foot-note">{picked.length > 0 ? `${plural(picked.length, 'file')} chosen · ${formatBytes(pickedBytes)}` : 'Tick the files or folders to bring back.'}</span>
@@ -666,51 +606,40 @@ export function BrowseDialog({ game, backup, locked, lockedWhy, onClose, onResto
 }
 
 /** Export a backup as plain files: a new folder, or a .zip, inside a folder of the user's choosing. */
-export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game; backup: BackupSummary; usesDrive: boolean; onClose: () => void }) {
+function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game; backup: BackupSummary; usesDrive: boolean; onClose: () => void }) {
   const notify = useToast()
+  const guard = useGuard()
   const progress = useProgress(game.id)
   const [dest, setDest] = useState('')
   const [format, setFormat] = useState<ExportFormat>('folder')
-  const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   // An incomplete backup: how many of its files are missing (and will be left out). `undefined`
   // while asked, `null` when it could not be told.
   const [missing, setMissing] = useState<number | null | undefined>(undefined)
-  useEffect(() => {
-    if (!backup.incomplete) return
-    let alive = true
-    api
-      .backupContents(game.id, backup.id)
-      .then((c) => alive && setMissing(c.files.filter((f) => f.missing).length))
-      .catch(() => alive && setMissing(null))
-    return () => {
-      alive = false
-    }
-  }, [game.id, backup.id, backup.incomplete])
+  useLoad(
+    () => (backup.incomplete ? api.backupContents(game.id, backup.id) : undefined),
+    [game.id, backup.id, backup.incomplete],
+    (c) => setMissing(c.files.filter((f) => f.missing).length),
+    () => setMissing(null)
+  )
 
-  const browse = async () => {
-    try {
+  const browse = () =>
+    guard(async () => {
       const picked = await withPicker(() => api.pickFolder('Export the backup into…'))
       if (picked) setDest(picked)
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
+    })
 
-  const run = async () => {
-    if (busy || !dest.trim()) return
-    setBusy(true)
-    setProblem(null)
-    try {
+  const [run, busy] = useAction(
+    async () => {
+      if (!dest.trim()) return
+      setProblem(null)
       const out = await api.exportBackup(game.id, backup.id, dest.trim(), format)
       const skipped = out.skipped > 0 ? ` ${plural(out.skipped, 'missing file')} ${out.skipped === 1 ? 'was' : 'were'} skipped.` : ''
       notify('ok', `Exported ${plural(out.files, 'file')} (${formatBytes(out.bytes)}) to ${windowsPath(out.path)}.${skipped}`)
       onClose()
-    } catch (e) {
-      setProblem(errorText(e))
-      setBusy(false)
-    }
-  }
+    },
+    (e) => setProblem(errorText(e))
+  )
 
   const label = progress && progress.op === 'export' ? progressText(progress, usesDrive ? 'Google Drive' : 'the backup folder') : 'Exporting…'
 
@@ -721,17 +650,7 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
       size="small"
       busy={busy}
       onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" onClick={run} disabled={busy || !dest.trim()}>
-            {busy && <Spinner />}
-            {busy ? 'Exporting…' : 'Export'}
-          </button>
-        </>
-      }
+      footer={<DialogFooter label={busy ? 'Exporting…' : 'Export'} onConfirm={run} onCancel={onClose} busy={busy} disabled={!dest.trim()} />}
     >
       <div className="form">
         <p className="muted">The save files as they are, readable without Fireplace. Every file is checked on the way; the game’s own save folders are not touched.</p>

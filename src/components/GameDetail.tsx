@@ -15,7 +15,7 @@ import { PlayButton } from './PlayButton'
 import { BackupTimeline, BackupTotals, FolderCards, SaveProtectionCard, useFolderStats } from './SavesTab'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { rankSuggestions } from '../lib/suggestions'
-import { Chip, Icon, Menu, Notice, Spinner, Working, usePickerOpen, useToast, withPicker } from './ui'
+import { Chip, Icon, Menu, Notice, Panel, Spinner, Working, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker } from './ui'
 
 interface Props {
   game: Game
@@ -67,7 +67,6 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   const [restoreTarget, setRestoreTarget] = useState<BackupSummary | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<BackupSummary | null>(null)
   const [op, setOp] = useState<Op | null>(null)
-  const [folderWork, setFolderWork] = useState(false)
   const [folderError, setFolderError] = useState<string | null>(null)
   const wantsRestore = useRef(restoreOnOpen)
   const [tab, setTab] = useState<GameTab>(restoreOnOpen ? 'saves' : (tabRequest?.tab ?? 'overview'))
@@ -90,25 +89,10 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
     e.currentTarget.querySelector<HTMLElement>(`#tab-${key}`)?.focus()
   }
 
-  const act = async (work: () => Promise<unknown>) => {
-    try {
-      await work()
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
+  const act = useGuard()
 
   const foldersKey = game.saveFolders.join('|')
-  useEffect(() => {
-    let alive = true
-    api
-      .suggestSaveFolders(game.id)
-      .then((s) => alive && setSuggestions(s))
-      .catch(() => alive && setSuggestions([]))
-    return () => {
-      alive = false
-    }
-  }, [game.id, game.name, game.exePath, foldersKey])
+  useLoad(() => api.suggestSaveFolders(game.id), [game.id, game.name, game.exePath, foldersKey], setSuggestions, () => setSuggestions([]))
 
   // Each request takes a number; only the newest one may write its answer into state.
   const request = useRef(0)
@@ -152,18 +136,14 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
     }
   }, [backups])
 
-  const changeFolders = async (work: () => Promise<unknown>) => {
-    if (folderWork) return
-    setFolderWork(true)
-    setFolderError(null)
-    try {
+  const [changeFolders, folderWork] = useAction(
+    async (work: () => Promise<unknown>) => {
+      setFolderError(null)
       await work()
-    } catch (e) {
-      // Rejected folders (inside the install folder, network paths, …) are explained in place.
-      setFolderError(errorText(e))
-    }
-    setFolderWork(false)
-  }
+    },
+    // Rejected folders (inside the install folder, network paths, …) are explained in place.
+    (e) => setFolderError(errorText(e))
+  )
   const addFolder = (path: string) => changeFolders(() => api.updateGame(game.id, { saveFolders: [...game.saveFolders, path] }))
   const browseFolder = () =>
     changeFolders(async () => {
@@ -205,10 +185,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
       const out = await api.restoreBackup(game.id, restoreTarget.id, true)
       const skipped = out.skippedSources.length > 0 ? ` ${out.skippedSources.length} folder(s) in the backup did not match this game's save folders and were skipped.` : ''
       notify('ok', `Restored ${out.filesWritten} file${out.filesWritten === 1 ? '' : 's'}. ${out.safetyMessage}${skipped}`)
-      setRestoreTarget(null)
       void loadBackups()
-    } catch (e) {
-      notify('error', errorText(e))
     } finally {
       setOp(null)
     }
@@ -216,13 +193,8 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
 
   const deleteBackup = async () => {
     if (!deleteTarget) return
-    try {
-      await api.deleteBackup(game.id, deleteTarget.id)
-      setDeleteTarget(null)
-      void loadBackups()
-    } catch (e) {
-      notify('error', errorText(e))
-    }
+    await api.deleteBackup(game.id, deleteTarget.id)
+    void loadBackups()
   }
 
   const status = game.lastBackup
@@ -418,25 +390,30 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
 
       {tab === 'saves' && (
       <div className="game-cols tabpanel" role="tabpanel" id="panel-saves" aria-labelledby="tab-saves">
-        <section className="panel saves-panel" id="saves" aria-labelledby="saves-head">
-          <header className="panel-head">
-            <div className="panel-titles">
-              <h2 id="saves-head">Backups</h2>
-              <p className="where" title={where}>
-                <Icon name={usesDrive ? 'cloud' : 'folder'} size={14} />
-                <span className="mono path">{where}</span>
-              </p>
-            </div>
-            {/* The list reloads itself whenever a backup lands or the queue drains. "Back up now" is in the
-                action bar above, on every tab; here is only a way to ask the destination afresh. */}
-            {hasFolders && !noDestination && (
+        {/* The list reloads itself whenever a backup lands or the queue drains. "Back up now" is in the
+            action bar above, on every tab; the head only offers to ask the destination afresh. */}
+        <Panel
+          id="saves-head"
+          title="Backups"
+          className="saves-panel"
+          sectionId="saves"
+          sub={
+            <p className="where" title={where}>
+              <Icon name={usesDrive ? 'cloud' : 'folder'} size={14} />
+              <span className="mono path">{where}</span>
+            </p>
+          }
+          aside={
+            hasFolders &&
+            !noDestination && (
               <div className="panel-tools">
                 <button className="icon-btn" onClick={() => void loadBackups(true)} disabled={loadingBackups} aria-label="Refresh the list of backups" title="Refresh">
                   {loadingBackups && backups ? <Spinner size={14} /> : <Icon name="refresh" size={16} />}
                 </button>
               </div>
-            )}
-          </header>
+            )
+          }
+        >
 
           {backups && hasFolders && <BackupTotals backups={backups} destinationName={destinationName} />}
           {stage && <Working label={stage} fraction={fraction} />}
@@ -564,18 +541,18 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               {state.settings.sessionBackups ? `, and the last 3 taken during play` : ''}.
             </p>
           )}
-        </section>
+        </Panel>
 
         <div className="game-side">
-          <section className="panel" aria-labelledby="folders-head">
-            <header className="panel-head">
-              <div className="panel-titles">
-                <h2 id="folders-head">Save folders</h2>
-              </div>
+          <Panel
+            id="folders-head"
+            title="Save folders"
+            aside={
               <button className="btn btn-small" onClick={browseFolder} disabled={folderWork || picking}>
                 Add folder
               </button>
-            </header>
+            }
+          >
             {hasFolders ? (
               <FolderCards game={game} stats={folderStats} disabled={folderWork || working} onOpen={(i) => void act(() => api.openSaveFolder(game.id, i))} onRemove={removeFolder} />
             ) : (
@@ -606,7 +583,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 </ul>
               </div>
             )}
-          </section>
+          </Panel>
         </div>
       </div>
       )}

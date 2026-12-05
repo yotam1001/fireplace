@@ -4,7 +4,7 @@ import type { Game, Settings } from '../types'
 // One place for the Steam artwork calls, so the components read the same way whether they are
 // asking about a game's own cover or its matched artwork.
 
-export type { ArtKind, Artwork, ArtworkMatch } from '../types'
+export type { ArtworkMatch } from '../types'
 
 export const artworkApi = {
   searchArtwork: api.searchArtwork,

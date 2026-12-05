@@ -65,7 +65,7 @@ function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   }
 }
 
-export interface TitleBarSearch {
+interface TitleBarSearch {
   query: string
   onQuery: (q: string) => void
   onSubmit: () => void

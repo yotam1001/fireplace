@@ -15,7 +15,7 @@ import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
 import { UpdateNotice } from './components/Updates'
 import { showUpdateNotice, useUpdateStatus } from './lib/updates'
-import { Icon, ToastProvider, useToast, withPicker } from './components/ui'
+import { Icon, ToastProvider, useAction, useGuard, useToast, withPicker } from './components/ui'
 import { attentionCount, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
@@ -48,7 +48,7 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
 
 function Shell() {
   const { state, error } = useAppState()
-  const notify = useToast()
+  const guard = useGuard()
   const [prefs, setPrefs] = usePrefs()
   const [view, setView] = useState<View>({ kind: 'library' })
   const [query, setQuery] = useState('')
@@ -131,7 +131,6 @@ function Shell() {
     if (view.kind === 'library') libraryScroll.current = 0
   }, [view])
 
-  // Decide where to start once the first state arrives.
   useEffect(() => {
     if (!state || started) return
     const link = devLink()
@@ -228,22 +227,16 @@ function Shell() {
   }
   if (!state) return <BootSkeleton />
 
-  const addByExe = async () => {
-    try {
+  const addByExe = () =>
+    guard(async () => {
       const exe = await withPicker(() => api.pickExe())
       if (exe) setAdding(exe)
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
-  const addByScan = async () => {
-    try {
+    })
+  const addByScan = () =>
+    guard(async () => {
       const folder = await withPicker(() => api.pickFolder('Choose the folder that holds your games'))
       if (folder) setScanning(folder)
-    } catch (e) {
-      notify('error', errorText(e))
-    }
-  }
+    })
 
   const onQuery = (q: string) => {
     setQuery(q)
@@ -372,22 +365,17 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
 function AbandonRestore({ gameId }: { gameId: string }) {
   const notify = useToast()
   const [armed, setArmed] = useState(false)
-  const [working, setWorking] = useState(false)
+  const [abandon, working] = useAction(async () => {
+    const folders = await api.abandonInterruptedRestore(gameId)
+    notify('info', folders.length > 0 ? `Kept the current saves. The older files are in ${folders.join(', ')}` : 'Kept the current saves.')
+  })
   const run = async () => {
     if (!armed) {
       setArmed(true)
       return
     }
-    setWorking(true)
-    try {
-      const folders = await api.abandonInterruptedRestore(gameId)
-      notify('info', folders.length > 0 ? `Kept the current saves. The older files are in ${folders.join(', ')}` : 'Kept the current saves.')
-    } catch (e) {
-      notify('error', errorText(e))
-    } finally {
-      setWorking(false)
-      setArmed(false)
-    }
+    await abandon()
+    setArmed(false)
   }
   return (
     <button className="btn btn-small" disabled={working} onClick={() => void run()} onBlur={() => setArmed(false)}>

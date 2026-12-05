@@ -107,7 +107,6 @@ export interface AchievementUnlocked {
   achievement: Achievement
 }
 
-/** One play session. */
 export interface Session {
   startedAt: string
   seconds: number
@@ -137,22 +136,9 @@ export interface ArtworkMatch {
   thumbnail: string | null
 }
 
-export interface GameInput {
-  name: string
-  exePath: string
-  args?: string
-  cwd?: string
-  saveFolders?: string[]
-}
+export type GameInput = Pick<Game, 'name' | 'exePath'> & Partial<Pick<Game, 'args' | 'cwd' | 'saveFolders'>>
 
-export interface GamePatch {
-  name?: string
-  exePath?: string
-  args?: string
-  cwd?: string
-  saveFolders?: string[]
-  backupKey?: string
-}
+export type GamePatch = Partial<Pick<Game, 'name' | 'exePath' | 'args' | 'cwd' | 'saveFolders' | 'backupKey'>>
 
 export interface Settings {
   destination: Destination
@@ -417,13 +403,7 @@ export interface LaunchCommand {
 }
 
 /** A profile as sent to `setLaunchOptions`; `id` is empty for a new one. */
-export interface LaunchProfileInput {
-  id: string
-  name: string
-  exePath: string
-  args: string
-  cwd: string
-}
+export type LaunchProfileInput = LaunchProfile
 
 /** What "Copy diagnostics" copies (Settings → About, the error screen). Already redacted by the backend. */
 export interface Diagnostics {

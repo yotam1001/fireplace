@@ -6,14 +6,14 @@ import type { GameTab } from './GameDetail'
 import { ArtworkDialog, ConfirmDialog, EditGameDialog } from './dialogs'
 import { formatDateTime, formatRelative } from '../format'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
-import { FloatingMenu, Icon, Modal, Spinner, Working, useToast, type MenuItem } from './ui'
+import { FloatingMenu, Icon, Modal, Spinner, Working, useGuard, useToast, type MenuItem } from './ui'
 
 /**
  * Everything that can be done to a game, from anywhere a game appears: the cover grid, the list,
  * the sidebar, the shelf, the game page and the right-click menu all call the same functions,
  * and the dialogs those actions need are rendered here once.
  */
-export interface GameActions {
+interface GameActions {
   /** `fromCover`: opened by pressing a cover in the grid, so that cover may grow into the page. `tab`: start on that tab. */
   open: (id: string, fromCover?: boolean, tab?: GameTab) => void
   /** `profile`: a launch profile's id; the game's own settings when left out. */
@@ -49,6 +49,7 @@ type Dialog =
 
 export function GameActionsProvider({ state, onOpen, initialDialog, children }: { state: AppState; onOpen: (id: string, fromCover?: boolean, tab?: GameTab) => void; initialDialog?: Dialog; children: ReactNode }) {
   const notify = useToast()
+  const guard = useGuard()
   const [launching, setLaunching] = useState<string[]>([])
   const [dialog, setDialog] = useState<Dialog | null>(initialDialog ?? null)
   const [menu, setMenu] = useState<{ x: number; y: number; id: string; anchor: HTMLElement; onPage: boolean } | null>(null)
@@ -61,13 +62,6 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
   }, [initialDialog])
 
   const actions = useMemo<GameActions>(() => {
-    const guard = async (work: () => Promise<unknown>) => {
-      try {
-        await work()
-      } catch (e) {
-        notify('error', errorText(e))
-      }
-    }
     return {
       open: (id, fromCover, tab) => live.current.onOpen(id, fromCover, tab),
       play: (id, profile) => {
@@ -113,7 +107,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
         setMenu({ x: keyboard ? box.left + 24 : event.clientX, y: keyboard ? box.top + 24 : event.clientY, id: game.id, anchor: event.currentTarget as HTMLElement, onPage })
       }
     }
-  }, [notify])
+  }, [notify, guard])
 
   const closeMenu = useCallback(() => setMenu(null), [])
   const find = (id: string) => state.games.find((g) => g.id === id)
@@ -173,14 +167,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
             workingLabel="Removing…"
             danger
             onClose={close}
-            onConfirm={async () => {
-              try {
-                await api.removeGame(target.id)
-                close()
-              } catch (e) {
-                notify('error', errorText(e))
-              }
-            }}
+            onConfirm={() => api.removeGame(target.id)}
           >
             <p>This removes the game from Fireplace, along with its playtime record.</p>
             <p className="muted">The game’s files, its saves and any existing backups are not touched.</p>
@@ -193,14 +180,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
             workingLabel="Stopping…"
             danger
             onClose={close}
-            onConfirm={async () => {
-              try {
-                await api.stopGame(target.id)
-                close()
-              } catch (e) {
-                notify('error', errorText(e))
-              }
-            }}
+            onConfirm={() => api.stopGame(target.id)}
           >
             <p>
               Fireplace will end the game and everything it started{session && session !== 'just started' ? `, ${session} into this session` : ''}. <strong>Anything the game has not saved is lost.</strong>
@@ -232,7 +212,8 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
           />
         )}
         {dialog?.kind === 'noexe' && target && (
-          <ConfirmDialog title="Choose the game’s executable first" confirmLabel="Edit game…" onClose={close} onConfirm={() => setDialog({ kind: 'edit', id: target.id })}>
+          // Confirming swaps this dialog for the editor, so the close that follows must leave that open.
+          <ConfirmDialog title="Choose the game’s executable first" confirmLabel="Edit game…" onClose={() => setDialog((d) => (d?.kind === 'noexe' ? null : d))} onConfirm={() => setDialog({ kind: 'edit', id: target.id })}>
             <p>{target.name} was set up from its backups, so Fireplace does not know yet which program starts it.</p>
             <p className="muted">Its saves are backed up and can be restored meanwhile.</p>
           </ConfirmDialog>

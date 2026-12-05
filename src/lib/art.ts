@@ -12,7 +12,7 @@ export interface Palette {
 }
 
 /** Pigments chosen to sit in a firelit room: deep grounds, one glowing colour, one pale highlight. */
-export const PALETTES: readonly Palette[] = [
+const PALETTES: readonly Palette[] = [
   { deep: '#1a0d09', shade: '#3d1a10', mid: '#8a3214', hot: '#ee6a2c', light: '#ffcf8a' }, // ember
   { deep: '#130e1d', shade: '#2b1f47', mid: '#5a3a7e', hot: '#d0708f', light: '#ffc9a3' }, // dusk
   { deep: '#0a1411', shade: '#143027', mid: '#24594a', hot: '#63b487', light: '#f2dc98' }, // pine
@@ -53,7 +53,7 @@ export function seededRandom(seed: number): () => number {
   }
 }
 
-export interface ArtSeed {
+interface ArtSeed {
   seed: number
   palette: Palette
   composition: Composition

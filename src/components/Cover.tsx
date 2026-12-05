@@ -74,7 +74,7 @@ function useLate(key: string | null): boolean {
   return key !== null && key !== first.current
 }
 
-export interface Poster {
+interface Poster {
   /** The cover image, full size, if there is one. */
   image: string | null
   /** Its srcset, offering the smaller copy, when it has one. */
@@ -90,7 +90,7 @@ export interface Poster {
 }
 
 /** The cover for a game: the user's own image, else Steam's, else none (generated art, with the exe icon as a seal). */
-export function usePoster(game: Game): Poster {
+function usePoster(game: Game): Poster {
   useOutcomes()
   const own = ownCoverUrl(game)
   const steam = steamArtSet(game, 'cover')
@@ -105,7 +105,7 @@ export function usePoster(game: Game): Poster {
 }
 
 /** Steam's wide banner (with its srcset) or logo wordmark for a game, when it has one. */
-export function useSteamArt(game: Game, kind: 'hero' | 'logo'): { src: string | null; srcSet: string | null; late: boolean } {
+function useSteamArt(game: Game, kind: 'hero' | 'logo'): { src: string | null; srcSet: string | null; late: boolean } {
   useOutcomes()
   const set = kind === 'hero' ? steamArtSet(game, 'hero') : null
   const src = set?.src ?? steamArtUrl(game, kind)
