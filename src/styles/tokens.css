@@ -1,0 +1,81 @@
+/* Fireplace's design tokens, shared by the app window (styles.css) and the achievement pop-up
+   window (overlay/overlay.css). */
+
+:root {
+  /* charcoal, from the darkest chrome to the lightest hover */
+  --ink-0: #0e0d0d;
+  --ink-1: #141313;
+  --ink-2: #1b1a19;
+  --ink-3: #242221;
+  --ink-4: #312e2c;
+  --ink-5: #423d3a;
+  --line: rgb(255 240 225 / 0.07);
+  --line-2: rgb(255 240 225 / 0.14);
+  --line-3: rgb(255 240 225 / 0.26);
+
+  /* ash: text */
+  --text: #f4eee8;
+  --text-2: #cbc1b7;
+  /* Muted text. Light enough for 4.5:1 on every surface it is set on, hover tiles (--ink-4) included. */
+  --text-3: #a89d93;
+
+  /* fire: the brand, taken from the app icon */
+  --ember: #f26a2e;
+  --amber: #f5a64a;
+  --glow: #ffd9a3;
+  --on-fire: #1d0c04;
+
+  /* meaning */
+  --ok: #8fce8a;
+  --warn: #f2bf5e;
+  --err: #ff8b7a;
+  --info: #9fc4ec;
+  --danger-fill: #b93a2a;
+
+  /* the colour a game lends its page; "r g b" */
+  --tint: 242 106 46;
+
+  /* space, on a 4px grid */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 72px;
+  --pad: clamp(16px, 2.6cqi, 44px);
+
+  /* corners: tags, controls, cards, sheets */
+  --r1: 4px;
+  --r2: 8px;
+  --r3: 12px;
+  --r4: 18px;
+
+  /* elevation */
+  --e1: 0 1px 2px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.25);
+  --e2: 0 2px 4px rgb(0 0 0 / 0.4), 0 10px 28px -6px rgb(0 0 0 / 0.55);
+  --e3: 0 4px 10px rgb(0 0 0 / 0.45), 0 30px 70px -10px rgb(0 0 0 / 0.75);
+
+  /* type */
+  --font-display: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
+  --font-ui: 'Hanken Grotesk Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-md: 16px;
+  --fs-lg: 20px;
+  --fs-xl: 28px;
+  --fs-2xl: 40px;
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Charts: one step of the ember ramp that sits inside the dark-surface lightness band. */
+  --chart-1: #d86a2a;
+  --chart-1-active: #f08a4b;
+  /* Reading pages and the game page share one measure, so wide windows line up. */
+  --page-max: 1500px;
+  --read-max: 1080px;
+  --bar-h: 44px;
+  --rail-w: 264px;
+}

@@ -1,89 +1,7 @@
 /* Fireplace
    A lit fireplace in a dark room: charcoal surfaces, ember and amber light, artwork doing the talking.
-   Sections: tokens, base, controls, window chrome, sidebar, covers, library, game page, saves,
-   settings, first run, dialogs, feedback, motion. */
-
-/* ---- tokens ------------------------------------------------------------------------ */
-
-:root {
-  /* charcoal, from the darkest chrome to the lightest hover */
-  --ink-0: #0e0d0d;
-  --ink-1: #141313;
-  --ink-2: #1b1a19;
-  --ink-3: #242221;
-  --ink-4: #312e2c;
-  --ink-5: #423d3a;
-  --line: rgb(255 240 225 / 0.07);
-  --line-2: rgb(255 240 225 / 0.14);
-  --line-3: rgb(255 240 225 / 0.26);
-
-  /* ash: text */
-  --text: #f4eee8;
-  --text-2: #cbc1b7;
-  /* Muted text. Light enough for 4.5:1 on every surface it is set on, hover tiles (--ink-4) included. */
-  --text-3: #a89d93;
-
-  /* fire: the brand, taken from the app icon */
-  --ember: #f26a2e;
-  --ember-deep: #d9501a;
-  --amber: #f5a64a;
-  --glow: #ffd9a3;
-  --on-fire: #1d0c04;
-
-  /* meaning */
-  --ok: #8fce8a;
-  --warn: #f2bf5e;
-  --err: #ff8b7a;
-  --info: #9fc4ec;
-  --danger-fill: #b93a2a;
-
-  /* the colour a game lends its page; "r g b" */
-  --tint: 242 106 46;
-
-  /* space, on a 4px grid */
-  --s1: 4px;
-  --s2: 8px;
-  --s3: 12px;
-  --s4: 16px;
-  --s5: 24px;
-  --s6: 32px;
-  --s7: 48px;
-  --s8: 72px;
-  --pad: clamp(16px, 2.6cqi, 44px);
-
-  /* corners: tags, controls, cards, sheets */
-  --r1: 4px;
-  --r2: 8px;
-  --r3: 12px;
-  --r4: 18px;
-
-  /* elevation */
-  --e1: 0 1px 2px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.25);
-  --e2: 0 2px 4px rgb(0 0 0 / 0.4), 0 10px 28px -6px rgb(0 0 0 / 0.55);
-  --e3: 0 4px 10px rgb(0 0 0 / 0.45), 0 30px 70px -10px rgb(0 0 0 / 0.75);
-
-  /* type */
-  --font-display: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
-  --font-ui: 'Hanken Grotesk Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
-  --font-mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
-  --fs-xs: 12px;
-  --fs-sm: 13px;
-  --fs-base: 14px;
-  --fs-md: 16px;
-  --fs-lg: 20px;
-  --fs-xl: 28px;
-  --fs-2xl: 40px;
-
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  /* Reading pages and the game page share one measure, so wide windows line up. */
-  /* Charts: one step of the ember ramp that sits inside the dark-surface lightness band. */
-  --chart-1: #d86a2a;
-  --chart-1-active: #f08a4b;
-  --page-max: 1500px;
-  --read-max: 1080px;
-  --bar-h: 44px;
-  --rail-w: 264px;
-}
+   Tokens live in styles/tokens.css. Sections: base, controls, window chrome, sidebar, covers,
+   library, game page, saves, settings, first run, dialogs, feedback, motion. */
 
 /* ---- base -------------------------------------------------------------------------- */
 
@@ -353,10 +271,6 @@ input,
 .btn-block {
   width: 100%;
 }
-.btn-square {
-  padding: 0;
-  width: 34px;
-}
 
 .icon-btn {
   display: inline-grid;
@@ -371,7 +285,8 @@ input,
   color: var(--text-2);
   transition: background-color 120ms, color 120ms;
 }
-.icon-btn:hover:not(:disabled) {
+.icon-btn:hover:not(:disabled),
+.icon-btn[aria-expanded='true'] {
   background: var(--ink-4);
   color: var(--text);
 }
@@ -383,20 +298,9 @@ input,
   height: 26px;
   border-radius: 6px;
 }
-/* Beside Play: the same height as nothing else on the page, so it reads as Play's companion, not its rival. */
-.icon-btn-large {
-  width: 44px;
-  height: 44px;
-  border-radius: var(--r3);
-  color: var(--text);
-}
 .fav-toggle[aria-pressed='true'],
 .fav-toggle[aria-pressed='true']:hover:not(:disabled) {
   color: var(--amber);
-}
-.icon-btn[aria-expanded='true'] {
-  background: var(--ink-4);
-  color: var(--text);
 }
 
 /* Play: the one ember-filled control in the app. */
@@ -1408,7 +1312,8 @@ kbd {
   text-align: left;
   transition: background-color 120ms, color 120ms;
 }
-.nav-item:hover {
+.nav-item:hover,
+.game-row:hover {
   background: var(--ink-3);
   color: var(--text);
 }
@@ -1429,7 +1334,8 @@ kbd {
 .nav-item.is-active .icon {
   color: var(--amber);
 }
-.nav-label {
+.nav-label,
+.game-row-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1481,10 +1387,6 @@ kbd {
   text-align: left;
   transition: background-color 100ms, color 100ms;
 }
-.game-row:hover {
-  background: var(--ink-3);
-  color: var(--text);
-}
 .game-row.is-active {
   background: var(--ink-4);
   color: var(--text);
@@ -1496,13 +1398,6 @@ kbd {
   width: 26px;
   height: 26px;
   border-radius: 6px;
-}
-.game-row-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .game-row-time {
   flex: none;
@@ -1596,9 +1491,6 @@ kbd {
   border-radius: 50%;
   border: 2px solid var(--ink-0);
   background: var(--text-3);
-}
-.dest-ok .dest-icon::after {
-  background: var(--ok);
 }
 .dest-warn .dest-icon::after {
   background: var(--warn);
@@ -1704,7 +1596,9 @@ kbd {
   aspect-ratio: 16 / 9;
 }
 .cover > .art,
-.cover-img {
+.cover-img,
+.backdrop > .art,
+.backdrop-img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1843,7 +1737,6 @@ kbd {
   font-variation-settings: 'SOFT' 40;
 }
 
-/* An image that was expected simply fades in. */
 .art-in {
   animation: fade 220ms ease-out both;
 }
@@ -1857,13 +1750,6 @@ kbd {
   inset: 0;
   overflow: hidden;
   z-index: 0;
-}
-.backdrop > .art,
-.backdrop-img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
 }
 .backdrop-img {
   object-fit: cover;
@@ -2118,7 +2004,6 @@ kbd {
   padding: 2px;
   margin: -2px;
 }
-/* Filters are words in a row; the chosen one sits on a soft tile. */
 .filter {
   display: inline-flex;
   align-items: center;
@@ -2134,10 +2019,12 @@ kbd {
   white-space: nowrap;
   transition: background-color 120ms, color 120ms;
 }
-.filter:hover {
+.filter:hover,
+.segmented button:hover {
   color: var(--text);
 }
-.filter.is-on {
+.filter.is-on,
+.segmented button[aria-pressed='true'] {
   background: var(--ink-4);
   color: var(--text);
 }
@@ -2166,13 +2053,6 @@ kbd {
   background: transparent;
   color: var(--text-3);
 }
-.segmented button:hover {
-  color: var(--text);
-}
-.segmented button[aria-pressed='true'] {
-  background: var(--ink-4);
-  color: var(--text);
-}
 
 .grid {
   display: grid;
@@ -2192,6 +2072,7 @@ kbd {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  container-type: inline-size;
 }
 .card-open {
   display: block;
@@ -2254,9 +2135,6 @@ kbd {
   opacity: 0;
   transform: translateY(6px) scale(0.9);
   transition: opacity 160ms, transform 200ms var(--ease-out);
-}
-.card {
-  container-type: inline-size;
 }
 .card:hover .card-play,
 .card-play:focus-visible {
@@ -2928,37 +2806,6 @@ kbd {
 .path-list-plain > li {
   background: var(--ink-3);
 }
-.path-list > li.folder-row {
-  align-items: center;
-  padding: 4px;
-}
-/* The path itself opens the folder in Explorer. */
-.folder-open {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-  padding: 5px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--text);
-  text-align: left;
-}
-.folder-open > .icon {
-  margin-top: 1px;
-  color: var(--text-3);
-  transition: color 120ms;
-}
-.folder-open:hover > .icon {
-  color: var(--amber);
-}
-.folder-open:hover > .path {
-  text-decoration: underline;
-  text-decoration-color: var(--line-3);
-  text-underline-offset: 3px;
-}
 
 /* Row actions that only matter for the row in hand: shown on hover, and to the keyboard on focus.
    They stay in the tab order the whole time. */
@@ -3122,14 +2969,12 @@ li:focus-within .row-more,
   }
   .settings-tab {
     flex: none;
+    padding: 0 10px;
     border-radius: var(--r2) var(--r2) 0 0;
   }
   .settings-tab[aria-selected='true'] {
     background: transparent;
     box-shadow: inset 0 -2px 0 var(--ember);
-  }
-  .settings-tab {
-    padding: 0 10px;
   }
   .settings-tab .icon {
     display: none;
@@ -3187,10 +3032,12 @@ li:focus-within .row-more,
   font-weight: 600;
 }
 .step-body {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--s3);
+  min-width: 0;
   margin-top: 4px;
   color: var(--text-2);
   font-size: var(--fs-sm);
@@ -3643,13 +3490,6 @@ li:focus-within .row-more,
   color: var(--ok);
   box-shadow: inset 0 0 0 1px rgb(143 206 138 / 0.4);
 }
-.step-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-  min-width: 0;
-}
 .step-head {
   display: flex;
   flex-wrap: wrap;
@@ -4095,9 +3935,7 @@ li:focus-within .row-more,
     grid-template-columns: 40px minmax(0, 1fr) 28px 112px minmax(0, 170px) 36px;
   }
   .lrow-time,
-  .lrow-ach {
-    display: none;
-  }
+  .lrow-ach,
   .size {
     display: none;
   }
@@ -4108,16 +3946,13 @@ li:focus-within .row-more,
   .lhead {
     grid-template-columns: 40px minmax(0, 1fr) 28px minmax(0, 150px) 36px;
   }
-  .filter-count {
-    display: none;
-  }
   .welcome-head {
     flex-direction: column;
     align-items: flex-start;
   }
+  .filter-count,
   .lrow-played,
-  .sort-label,
-  .hide-narrow {
+  .sort-label {
     display: none;
   }
   /* Without room for the sort's name, its icon says what the menu is. */
@@ -4265,7 +4100,13 @@ li:focus-within .row-more,
 
 /* library <-> game page: the page cross-fades while the cover travels */
 ::view-transition-old(root),
-::view-transition-new(root) {
+::view-transition-new(root),
+::view-transition-old(game-hero-body),
+::view-transition-new(game-hero-body),
+::view-transition-old(game-crumb),
+::view-transition-new(game-crumb),
+::view-transition-old(game-actionbar),
+::view-transition-new(game-actionbar) {
   animation-duration: 240ms;
 }
 ::view-transition-group(game-cover) {
@@ -4279,14 +4120,6 @@ li:focus-within .row-more,
 ::view-transition-group(game-crumb),
 ::view-transition-group(game-actionbar) {
   z-index: 2;
-}
-::view-transition-old(game-hero-body),
-::view-transition-new(game-hero-body),
-::view-transition-old(game-crumb),
-::view-transition-new(game-crumb),
-::view-transition-old(game-actionbar),
-::view-transition-new(game-actionbar) {
-  animation-duration: 240ms;
 }
 ::view-transition-old(game-cover),
 ::view-transition-new(game-cover) {
@@ -4413,16 +4246,6 @@ li:focus-within .row-more,
 .saves-card-line {
   color: var(--text-2);
   overflow-wrap: anywhere;
-}
-.facts-row {
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: var(--s2) var(--s6);
-}
-.facts-row dd {
-  color: var(--text);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 /* ---- achievements ---------------------------------------------------------------------- */
@@ -4729,9 +4552,20 @@ li:focus-within .row-more,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The game's tile inside the "in <game>" line. */
 .unlock-game {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  min-width: 0;
   color: var(--text-3);
   font-weight: 500;
+}
+.unlock-game .thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
 }
 .unlock-text strong {
   font: 600 19px / 1.15 var(--font-display);
@@ -4985,20 +4819,6 @@ li:focus-within .row-more,
   }
 }
 
-/* The game's tile inside the unlock toast's "in <game>" line. */
-.unlock-game {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: 4px;
-  min-width: 0;
-}
-.unlock-game .thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-}
-
 /* ---- Windows contrast themes ------------------------------------------------------------ */
 /* With a contrast theme on, Windows repaints text and surfaces in the user's colours. What only
    colour told apart (the chosen filter, tab or section, a pressed toggle, a status dot, a bar's
@@ -5043,9 +4863,7 @@ li:focus-within .row-more,
   .fact-meter,
   .bg-activity-bar,
   .working-bar,
-  .lrow-ach-bar {
-    outline: 1px solid CanvasText;
-  }
+  .lrow-ach-bar,
   .cover,
   .tile-open,
   .thumb {

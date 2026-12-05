@@ -320,13 +320,11 @@ button.tree-twist:hover {
   padding: 0;
   margin: 0;
 }
-.choice-row .choice {
-  cursor: pointer;
-  padding: var(--s3);
-}
 /* The native radio is kept (keyboard, screen readers) but drawn as the shared choice mark. */
 .choice-row .choice {
   position: relative;
+  cursor: pointer;
+  padding: var(--s3);
 }
 .choice-input {
   position: absolute;
@@ -448,7 +446,6 @@ select.narrow {
   .bk-pc {
     border: 1px solid CanvasText;
   }
-  /* The row whose checkbox or expander has the keyboard focus. */
   .tree-line:has(:focus-visible) {
     outline: 1px solid CanvasText;
   }

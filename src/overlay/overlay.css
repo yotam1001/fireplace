@@ -2,16 +2,9 @@
    which sits in its bottom-right corner, so the card can rise into place and cast its glow. */
 
 :root {
-  --text: #f4eee8;
-  --text-2: #cbc1b7;
-  --ember: #f26a2e;
-  --amber: #f5a64a;
-  --glow: #ffd9a3;
   --gold-1: #fff1c7;
   --gold-2: #f3c35a;
   --gold-3: #b9791f;
-  --font-display: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
-  --font-ui: 'Hanken Grotesk Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   color-scheme: dark;
 }
 
@@ -207,7 +200,6 @@ body {
   color: var(--text-2);
 }
 
-/* Rare: a warmer, brighter edge. */
 .pop.is-rare {
   border-color: rgb(245 166 74 / 0.45);
   box-shadow:
