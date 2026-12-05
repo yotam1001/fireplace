@@ -1,7 +1,7 @@
-import { memo, useMemo, useRef, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { View } from '../App'
-import { formatSession } from '../format'
-import { destinationUsable, matchesQuery } from '../lib/library'
+import { formatPlaytime, formatSession, relativeInSentence } from '../format'
+import { cleanName, destinationUsable, matchesQuery, saveHealth, type SaveHealth } from '../lib/library'
 import { useNow, useVirtualRows } from '../lib/virtual'
 import type { AppState, Game } from '../types'
 import { Thumb } from './Cover'
@@ -20,35 +20,50 @@ interface Props {
   onScan: () => void
 }
 
-type Item = { kind: 'head'; label: string } | { kind: 'game'; game: Game; running: boolean }
+type Item = { kind: 'head'; label: string; count?: number } | { kind: 'game'; key: string; game: Game; running: boolean }
 
-const GameRow = memo(function GameRow({ game, running, active, session }: { game: Game; running: boolean; active: boolean; session: string | null }) {
+/** What the row says on hover: the full name (the row shows it cleaned), time played and when. */
+function rowTitle(game: Game, running: boolean, session: string | null, health: SaveHealth): string {
+  const parts = [game.name]
+  if (running) parts.push(session ? `Running, ${session}` : 'Running')
+  else parts.push(game.lastPlayedAt ? `Played ${relativeInSentence(game.lastPlayedAt)}` : 'Not played yet')
+  if (game.playtimeSeconds >= 60) parts.push(`${formatPlaytime(game.playtimeSeconds)} played`)
+  if (health.tone === 'warn' || health.tone === 'error') parts.push(`Saves: ${health.label.toLowerCase()}`)
+  return parts.join(' · ')
+}
+
+const GameRow = memo(function GameRow({ game, index, tabbable, running, active, session, health }: { game: Game; index: number; tabbable: boolean; running: boolean; active: boolean; session: string | null; health: SaveHealth }) {
   const actions = useGameActions()
+  // Only saves that need something get a dot; a healthy library is a quiet list.
+  const alert = health.tone === 'warn' || health.tone === 'error' ? health.tone : null
   return (
     <button
       className={`game-row${active ? ' is-active' : ''}${running ? ' is-running' : ''}`}
+      data-index={index}
+      tabIndex={tabbable ? 0 : -1}
       aria-current={active ? 'page' : undefined}
       onClick={() => actions.open(game.id)}
       onContextMenu={(e) => actions.menu(e, game)}
-      title={running && session ? `${game.name}. Running, ${session}` : game.name}
+      title={rowTitle(game, running, session, health)}
     >
       <Thumb game={game} />
-      <span className="game-row-name">{game.name}</span>
-      {game.favorite && !running && (
-        <span className="game-row-star" aria-hidden="true">
-          <Icon name="star" size={11} fill />
-        </span>
-      )}
-      {running && (
+      <span className="game-row-name">{cleanName(game.name)}</span>
+      {running ? (
         <>
           {session && session !== 'just started' && <span className="game-row-time">{session}</span>}
           <Ember />
           <span className="sr-only">Running</span>
         </>
-      )}
+      ) : alert ? (
+        <span className={`game-row-dot game-row-dot-${alert}`}>
+          <span className="sr-only">Saves: {health.label}</span>
+        </span>
+      ) : null}
     </button>
   )
-})
+},
+// The health object is rebuilt on every state event; only what the row shows of it matters.
+(a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.active === b.active && a.session === b.session && a.health.tone === b.health.tone && a.health.label === b.health.label)
 
 export function Sidebar({ games, state, view, query, collapsed, attentionCount, onNavigate, onAddExe, onScan }: Props) {
   const picking = usePickerOpen()
@@ -59,24 +74,64 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
   // One flat list of same-height rows (group headings included), so it can be windowed.
   const items = useMemo(() => {
     const shown = games.filter((g) => matchesQuery(g, query))
-    const running = shown.filter((g) => state.running.includes(g.id))
-    const rest = shown.filter((g) => !state.running.includes(g.id))
-    const favorites = rest.filter((g) => g.favorite)
-    const others = rest.filter((g) => !g.favorite)
     const out: Item[] = []
-    const group = (label: string, members: Game[], isRunning: boolean) => {
+    const group = (id: string, label: string, members: Game[], count?: number) => {
       if (members.length === 0) return
-      out.push({ kind: 'head', label })
-      for (const game of members) out.push({ kind: 'game', game, running: isRunning })
+      out.push({ kind: 'head', label, count })
+      for (const game of members) out.push({ kind: 'game', key: `${id}-${game.id}`, game, running: state.running.includes(game.id) })
     }
-    group('Running now', running, true)
-    group('Favourites', favorites, false)
-    group(query.trim() ? 'Matches' : running.length + favorites.length > 0 ? 'Other games' : 'Games', others, false)
+    // As in Steam: running games and favourites are shortcuts at the top, and "All games" below
+    // is the whole library, so a game is always where the alphabet says it is.
+    if (query.trim()) {
+      group('m', 'Matches', shown, shown.length)
+    } else {
+      group('r', 'Running now', shown.filter((g) => state.running.includes(g.id)))
+      group('f', 'Favourites', shown.filter((g) => g.favorite && !state.running.includes(g.id)))
+      group('a', 'All games', shown, shown.length)
+    }
     return out
   }, [games, query, state.running])
 
   const rowHeight = collapsed ? 40 : 36
   const range = useVirtualRows({ scroller, list, count: items.length, rowHeight, overscan: 8 })
+
+  // The game list is one Tab stop; Up and Down move along it (skipping the group headings).
+  const [lastFocus, setLastFocus] = useState(-1)
+  const [wantFocus, setWantFocus] = useState<number | null>(null)
+  const firstGame = items.findIndex((it, i) => i >= range.start && it.kind === 'game')
+  const activeIndex = items.findIndex((it) => it.kind === 'game' && view.kind === 'game' && it.game.id === view.id)
+  const preferred = lastFocus >= 0 ? lastFocus : activeIndex
+  const stop = items[preferred]?.kind === 'game' && preferred >= range.start && preferred < range.end ? preferred : firstGame
+  useLayoutEffect(() => {
+    if (wantFocus === null) return
+    const el = list.current?.querySelector<HTMLElement>(`[data-index="${wantFocus}"]`)
+    if (el) {
+      el.focus({ preventScroll: true })
+      setWantFocus(null)
+    }
+  }, [wantFocus, range.start, range.end])
+  const onListKey = (e: KeyboardEvent<HTMLElement>) => {
+    const at = Number((e.target as HTMLElement).closest<HTMLElement>('.game-row')?.dataset.index ?? NaN)
+    if (Number.isNaN(at) || e.altKey || e.ctrlKey || e.metaKey) return
+    const games = items.map((it, i) => (it.kind === 'game' ? i : -1)).filter((i) => i >= 0)
+    const pos = games.indexOf(at)
+    let next: number | undefined
+    if (e.key === 'ArrowDown') next = games[Math.min(games.length - 1, pos + 1)]
+    else if (e.key === 'ArrowUp') next = games[Math.max(0, pos - 1)]
+    else if (e.key === 'Home') next = games[0]
+    else if (e.key === 'End') next = games[games.length - 1]
+    else return
+    e.preventDefault()
+    if (next === undefined || next === at) return
+    const s = scroller.current
+    if (s) {
+      const top = next * rowHeight
+      if (top < s.scrollTop) s.scrollTop = top - rowHeight
+      else if (top + rowHeight > s.scrollTop + s.clientHeight) s.scrollTop = top + rowHeight - s.clientHeight
+    }
+    setLastFocus(next)
+    setWantFocus(next)
+  }
 
   const usesDrive = state.settings.destination === 'gdrive'
   const { drive } = state
@@ -117,20 +172,30 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
         {nav({ kind: 'settings' }, 'gear', 'Settings')}
       </nav>
 
-      <nav className="game-list" aria-label="Games" ref={scroller}>
+      <nav
+        className="game-list"
+        aria-label="Games"
+        ref={scroller}
+        onKeyDown={onListKey}
+        onFocus={(e) => {
+          const at = Number((e.target as HTMLElement).dataset.index ?? NaN)
+          if (!Number.isNaN(at)) setLastFocus(at)
+        }}
+      >
         {items.length === 0 ? (
           <p className="list-empty">{games.length === 0 ? 'Games you add appear here.' : 'No game by that name.'}</p>
         ) : (
           <div ref={list} style={{ height: range.total }}>
             <ul style={{ transform: `translateY(${range.offset}px)` }}>
-              {items.slice(range.start, range.end).map((item) =>
+              {items.slice(range.start, range.end).map((item, offset) =>
                 item.kind === 'head' ? (
                   <li key={`h-${item.label}`} className="list-head" style={{ height: rowHeight }}>
                     <span>{item.label}</span>
+                    {item.count !== undefined && <span className="list-head-count">{item.count}</span>}
                   </li>
                 ) : (
-                  <li key={item.game.id} style={{ height: rowHeight }}>
-                    <GameRow game={item.game} running={item.running} active={view.kind === 'game' && view.id === item.game.id} session={item.running ? formatSession(state.runningSince?.[item.game.id], now) : null} />
+                  <li key={item.key} style={{ height: rowHeight }}>
+                    <GameRow game={item.game} index={range.start + offset} tabbable={range.start + offset === stop} running={item.running} active={view.kind === 'game' && view.id === item.game.id} session={item.running ? formatSession(state.runningSince?.[item.game.id], now) : null} health={saveHealth(item.game, state)} />
                   </li>
                 )
               )}

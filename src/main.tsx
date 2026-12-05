@@ -2,6 +2,7 @@ import './fonts.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { ErrorBoundary, reportClientError } from './components/ErrorBoundary'
 import { installGrain } from './lib/grain'
 import './styles.css'
 
@@ -12,10 +13,15 @@ async function start() {
     const { installMockBackend } = await import('./dev/mock')
     installMockBackend()
   }
+  // Errors outside rendering (an event handler, a promise nobody awaited) go to fireplace.log too.
+  window.addEventListener('error', (e) => reportClientError('uncaught error', e.error ?? e.message))
+  window.addEventListener('unhandledrejection', (e) => reportClientError('unhandled rejection', e.reason))
   installGrain()
   createRoot(document.getElementById('root') as HTMLElement).render(
     <StrictMode>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </StrictMode>
   )
 }

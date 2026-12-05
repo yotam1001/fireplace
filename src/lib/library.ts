@@ -1,8 +1,8 @@
 import { relativeInSentence } from '../format'
-import type { AppState, Game } from '../types'
+import type { AppState, FlushReport, Game } from '../types'
 
 export type SortKey = 'recent' | 'name' | 'playtime' | 'added' | 'achievements'
-export type FilterKey = 'all' | 'favorites' | 'running' | 'unplayed' | 'attention'
+export type FilterKey = 'all' | 'favorites' | 'unplayed' | 'attention'
 
 export const SORT_LABEL: Record<SortKey, string> = {
   recent: 'Recently played',
@@ -15,7 +15,6 @@ export const SORT_LABEL: Record<SortKey, string> = {
 export const FILTER_LABEL: Record<FilterKey, string> = {
   all: 'All',
   favorites: 'Favourites',
-  running: 'Running',
   unplayed: 'Not played',
   attention: 'Needs backup'
 }
@@ -51,6 +50,47 @@ export function sortGames(games: readonly Game[], key: SortKey, reverse = false)
       break
   }
   return reverse ? out.reverse() : out
+}
+
+/**
+ * The "Continue" row above the library: what is running, then what was played last. Games never
+ * played are left out (the row is for picking up where you left off).
+ */
+export function continueGames(games: readonly Game[], running: readonly string[], max = 6): Game[] {
+  const live = games.filter((g) => running.includes(g.id))
+  const rest = sortGames(
+    games.filter((g) => g.lastPlayedAt && !running.includes(g.id)),
+    'recent'
+  )
+  return [...live, ...rest].slice(0, max)
+}
+
+/**
+ * Whether the "Continue" row is worth showing. Not while searching or filtering, and not when the
+ * grid below is already in recently-played order: then the row would repeat its first line.
+ */
+export function showContinueRow(view: { filter: FilterKey; sort: SortKey; reverse: boolean }, query: string, count: number): boolean {
+  if (count === 0 || query.trim() !== '' || view.filter !== 'all') return false
+  return !(view.sort === 'recent' && !view.reverse)
+}
+
+// Release and packaging noise that a folder or file name brings along. Only what can be told
+// apart from a real title: a bracketed tag, a version number, a scene group after a dash.
+const TAGS = /\s*[[(][^\])]*(?:repack|fitgirl|dodi|elamigos|gog|steam(?:rip)?|multi\d*|build|update|edition|v\d)[^\])]*[\])]/gi
+const VERSION = /\s+(?:v|ver\.?\s?|build\s?)\d+(?:[._]\d+)*[a-z]?\b/gi
+const SCENE = /[-.\s](?:CODEX|PLAZA|SKIDROW|RUNE|EMPRESS|TENOKE|DOGE|FLT|RELOADED|HOODLUM|TiNYiSO|DARKSiDERS|GOG|P2P)$/i
+
+/**
+ * A game's name for tight places (the sidebar): release tags, version numbers and scene-group
+ * suffixes dropped, underscores and dots between words turned into spaces. The full name is
+ * still the game's name everywhere else; if cleaning would leave nothing, the name is kept.
+ */
+export function cleanName(name: string): string {
+  let out = name.replace(TAGS, ' ').replace(SCENE, '').replace(VERSION, ' ')
+  // "Hollow_Knight" or "Hollow.Knight": separators standing in for spaces, but only when the name has no spaces at all.
+  if (!/\s/.test(out.trim()) && /[._]/.test(out)) out = out.replace(/[._]+/g, ' ')
+  out = out.replace(/\s{2,}/g, ' ').replace(/[\s\-–:]+$/, '').trim()
+  return out || name
 }
 
 /** Case-insensitive match on every whitespace-separated term. */
@@ -142,8 +182,6 @@ export function filterGames(games: readonly Game[], filter: FilterKey, state: Ap
       return [...games]
     case 'favorites':
       return games.filter((g) => g.favorite)
-    case 'running':
-      return games.filter((g) => state.running.includes(g.id))
     case 'unplayed':
       return games.filter((g) => !g.lastPlayedAt && g.playtimeSeconds === 0)
     case 'attention':
@@ -193,4 +231,46 @@ export function shareUnchanged(previous: AppState | null, next: AppState): AppSt
     return g
   })
   return { ...next, games: same ? previous.games : games }
+}
+
+/** What a "Retry" of the upload queue did, in one toast. Shared by Settings and the title bar's activity popover. */
+export function describeFlush(report: FlushReport, destinationReady: boolean, gameName: (key: string) => string = (k) => k): { kind: 'ok' | 'error' | 'info'; text: string } {
+  const failed = report.failures?.length ?? 0
+  if (failed > 0) {
+    const what = report.failures.map((f) => `${gameName(f.gameKey)}: ${f.message}`).join(' ')
+    return { kind: 'error', text: `${failed} ${failed === 1 ? 'game' : 'games'} could not be uploaded. ${what}` }
+  }
+  if (report.error && report.uploaded === 0) return { kind: destinationReady ? 'error' : 'info', text: report.error }
+  if (report.uploaded > 0) return { kind: 'ok', text: `Uploaded ${report.uploaded} waiting backup${report.uploaded === 1 ? '' : 's'}.${report.remaining > 0 ? ` ${report.remaining} still waiting.` : ''}` }
+  if (report.skippedBusy > 0) return { kind: 'info', text: 'A backup or restore is running; the waiting backups go up when it finishes.' }
+  return { kind: 'info', text: report.remaining > 0 ? `${report.remaining} still waiting to upload.` : 'Nothing was waiting to upload.' }
+}
+
+export interface ActivitySummary {
+  /** Games being backed up, restored or uploaded right now. */
+  active: Game[]
+  /** Games with backups waiting on this PC (not being uploaded this moment). */
+  waiting: Game[]
+  /** Games whose last backup failed. */
+  failed: Game[]
+  /** Backups waiting on this PC, in all. */
+  pending: number
+}
+
+/** Everything the title bar's activity indicator shows, from state the app already has. */
+export function activitySummary(state: Pick<AppState, 'games' | 'busy' | 'uploading' | 'pendingUploads'>): ActivitySummary {
+  const working = new Set([...state.busy, ...(state.uploading ?? [])])
+  const active = state.games.filter((g) => working.has(g.id))
+  const waiting = state.games.filter((g) => !working.has(g.id) && ((g.pendingUploads ?? 0) > 0 || g.lastBackup?.state === 'queued'))
+  // A game without save folders is "not set up", whatever its last attempt said (as in saveHealth).
+  const failed = state.games.filter((g) => !working.has(g.id) && g.saveFolders.length > 0 && g.lastBackup?.state === 'error')
+  return { active, waiting, failed, pending: state.pendingUploads }
+}
+
+/**
+ * Roving focus for a windowed list: which item holds the list's one Tab stop. The last item that
+ * had focus, if it is rendered; otherwise the first rendered one, so Tab never skips the list.
+ */
+export function tabStop(last: number, start: number, end: number): number {
+  return last >= start && last < end ? last : start
 }

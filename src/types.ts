@@ -313,3 +313,11 @@ export interface CoverArt {
   kind: 'image' | 'icon'
   dataUrl: string
 }
+
+/** What "Copy diagnostics" copies (Settings → About, the error screen). Already redacted by the backend. */
+export interface Diagnostics {
+  version: string
+  dataDir: string
+  logPath: string
+  report: string
+}

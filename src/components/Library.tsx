@@ -1,10 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { formatPlaytime, formatRelative, formatSession, relativeInSentence } from '../format'
-import { FILTER_LABEL, SORT_LABEL, filterGames, saveHealth, sortGames, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
+import { FILTER_LABEL, SORT_LABEL, continueGames, filterGames, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
 import { usePrefs } from '../lib/prefs'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
 import type { AppState, Game } from '../types'
-import { Backdrop, Cover, GameTitle, Thumb, WideArt, usePoster, useTint } from './Cover'
+import { Cover, Thumb, WideArt } from './Cover'
 import { useGameActions, useLaunching } from './GameActions'
 import { AppIcon } from './Mark'
 import { Chip, Ember, Icon, Menu, Spinner, usePickerOpen } from './ui'
@@ -24,7 +24,7 @@ interface Props {
   onScan: () => void
 }
 
-const FILTERS: FilterKey[] = ['all', 'favorites', 'running', 'unplayed', 'attention']
+const FILTERS: FilterKey[] = ['all', 'favorites', 'unplayed', 'attention']
 const SORTS: SortKey[] = ['recent', 'name', 'playtime', 'added', 'achievements']
 /** Three steps instead of a slider: nobody needs a cover 4px wider. */
 const COVER_SIZES: [string, number][] = [
@@ -36,7 +36,6 @@ const coverSizeName = (size: number) => (size < 152 ? 'Small' : size < 196 ? 'Me
 
 const EMPTY_FILTER: Record<Exclude<FilterKey, 'all'>, { title: string; body: string }> = {
   favorites: { title: 'No favourites yet', body: 'Star a game on its cover or its page and it is pinned here and at the top of the sidebar.' },
-  running: { title: 'Nothing is running', body: 'A game shows up here from the moment you press Play until it closes.' },
   unplayed: { title: 'Nothing left unplayed', body: 'Every game on the shelf has been started at least once.' },
   attention: { title: 'Every save is backed up', body: 'No game is missing a save folder, a destination or a finished backup.' }
 }
@@ -52,9 +51,7 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
   const picking = usePickerOpen()
   const searching = query.trim() !== ''
 
-  const recent = useMemo(() => sortGames(games, 'recent'), [games])
-  const featured = games.find((g) => state.running.includes(g.id)) ?? recent[0]
-  const shelf = useMemo(() => recent.filter((g) => g.lastPlayedAt && g.id !== featured?.id).slice(0, 12), [recent, featured?.id])
+  const resume = useMemo(() => continueGames(games, state.running), [games, state.running])
 
   const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f, filterGames(games, f, state).length])) as Record<FilterKey, number>, [games, state])
   const shown = useMemo(
@@ -104,13 +101,12 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
     )
   }
 
-  const showFeature = !searching && prefs.filter === 'all' && featured
+  const showContinue = showContinueRow({ filter: prefs.filter, sort: prefs.sort, reverse: prefs.sortReverse }, query, resume.length)
   const setSort = (sort: SortKey) => setPrefs(sort === prefs.sort ? { sortReverse: !prefs.sortReverse } : { sort, sortReverse: false })
 
   return (
     <div className="page library">
-      {showFeature && <Feature game={featured} state={state} />}
-      {showFeature && shelf.length > 0 && <Shelf games={shelf} state={state} />}
+      {showContinue && <ContinueRow games={resume} state={state} />}
 
       <section className="collection" aria-labelledby="collection-head" ref={collection}>
         <h2 id="collection-head" className="section-head">
@@ -119,9 +115,9 @@ export function Library({ games, state, query, onQuery, scroller, initialScroll,
         </h2>
         <div className="toolbar">
           {/* Words, not pills. Only "Needs backup" carries a number, because that number is a to-do list.
-              "Running" appears only while something runs (or it is the current choice). */}
+              What is running is in the sidebar and the Continue row, so it is not a filter. */}
           <div className="filters" role="group" aria-label="Show">
-            {FILTERS.filter((f) => f !== 'running' || counts.running > 0 || prefs.filter === 'running').map((f) => (
+            {FILTERS.map((f) => (
               <button key={f} className={`filter${prefs.filter === f ? ' is-on' : ''}`} aria-pressed={prefs.filter === f} onClick={() => setPrefs({ filter: f })}>
                 {FILTER_LABEL[f]}
                 {f === 'attention' && counts.attention > 0 && <span className="filter-count">{counts.attention}</span>}
@@ -214,6 +210,8 @@ const META = 46
 interface CardProps {
   game: Game
   index: number
+  /** Holds the grid's one Tab stop (arrow keys move it). */
+  tabbable: boolean
   running: boolean
   starting: boolean
   busy: boolean
@@ -223,13 +221,14 @@ interface CardProps {
 
 /** One cover in the grid. Memoised: a state event about another game does not touch it. */
 const GameCard = memo(
-  function GameCard({ game, index, running, starting, busy, alert, morph }: CardProps) {
+  function GameCard({ game, index, tabbable, running, starting, busy, alert, morph }: CardProps) {
     const actions = useGameActions()
     return (
       <li className={`card${running ? ' is-running' : ''}${game.favorite ? ' is-favorite' : ''}`} onContextMenu={(e) => actions.menu(e, game)}>
         <button
           className="card-open"
           data-index={index}
+          tabIndex={tabbable ? 0 : -1}
           onClick={() => actions.open(game.id, true)}
           aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${game.achievements ? ` ${game.achievements.unlocked} of ${game.achievements.total} achievements.` : ''}${game.favorite ? ' Favourite.' : ''}`}
           aria-keyshortcuts="P"
@@ -265,7 +264,7 @@ const GameCard = memo(
     )
   },
   (a, b) =>
-    a.game === b.game && a.index === b.index && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.morph === b.morph && a.alert?.label === b.alert?.label && a.alert?.detail === b.alert?.detail
+    a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.morph === b.morph && a.alert?.label === b.alert?.label && a.alert?.detail === b.alert?.detail
 )
 
 function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }: { games: Game[]; state: AppState; scroller: RefObject<HTMLElement | null>; initialScroll: number; coverSize: number; morphId: string | null }) {
@@ -280,6 +279,8 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
   const rowCount = Math.ceil(games.length / cols)
   const range = useVirtualRows({ scroller, list, count: rowCount, rowHeight, overscan: 2, initialScroll, ready: width > 0 })
   const [wantFocus, setWantFocus] = useState<number | null>(null)
+  // The grid is one Tab stop: Tab in lands on the cover last used, Tab out leaves the grid.
+  const [lastFocus, setLastFocus] = useState(0)
 
   const first = range.start * cols
   const visible = games.slice(first, range.end * cols)
@@ -325,14 +326,24 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
   }
 
   const style = { height: range.total, '--cols': cols } as CSSProperties
+  const stop = tabStop(lastFocus, first, first + visible.length)
   return (
-    <div className="vgrid" ref={list} style={style} onKeyDown={onKeyDown}>
-      <ul className="grid" style={{ transform: `translateY(${range.offset}px)` }} aria-label={`${games.length} games`}>
+    <div
+      className="vgrid"
+      ref={list}
+      style={style}
+      onKeyDown={onKeyDown}
+      onFocus={(e) => {
+        const at = Number((e.target as HTMLElement).dataset.index ?? NaN)
+        if (!Number.isNaN(at)) setLastFocus(at)
+      }}
+    >
+      <ul className="grid" style={{ transform: `translateY(${range.offset}px)` }} aria-label={`${games.length} games. Arrow keys move, Enter opens, P plays.`}>
         {visible.map((g, i) => {
           const health = saveHealth(g, state)
           const alert = health.kind === 'failed' || health.kind === 'queued' || health.kind === 'nodest' ? health : null
           return (
-            <GameCard key={g.id} game={g} index={first + i} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} alert={alert} morph={morphId === g.id} />
+            <GameCard key={g.id} game={g} index={first + i} tabbable={first + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} alert={alert} morph={morphId === g.id} />
           )
         })}
       </ul>
@@ -345,15 +356,15 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
 const LIST_ROW = 54
 
 const ListRow = memo(
-  function ListRow({ game, index, running, starting, busy, health }: { game: Game; index: number; running: boolean; starting: boolean; busy: boolean; health: SaveHealth }) {
+  function ListRow({ game, index, tabbable, running, starting, busy, health }: { game: Game; index: number; tabbable: boolean; running: boolean; starting: boolean; busy: boolean; health: SaveHealth }) {
     const actions = useGameActions()
     return (
       <li className={`lrow${running ? ' is-running' : ''}`} onContextMenu={(e) => actions.menu(e, game)}>
         <Thumb game={game} />
-        <button className="lrow-name" data-index={index} onClick={() => actions.open(game.id)} aria-keyshortcuts="P">
+        <button className="lrow-name" data-index={index} tabIndex={tabbable ? 0 : -1} onClick={() => actions.open(game.id)} aria-keyshortcuts="P">
           <span>{game.name}</span>
         </button>
-        <button className={`lrow-star${game.favorite ? ' is-on' : ''}`} onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? `Remove ${game.name} from favourites` : `Add ${game.name} to favourites`}>
+        <button className={`lrow-star${game.favorite ? ' is-on' : ''}`} tabIndex={tabbable ? 0 : -1} onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? `Remove ${game.name} from favourites` : `Add ${game.name} to favourites`}>
           <Icon name="star" size={15} fill={game.favorite} />
         </button>
         <span className="lrow-played">
@@ -379,18 +390,18 @@ const ListRow = memo(
           </Chip>
         </span>
         {running ? (
-          <button className="icon-btn lrow-play lrow-stop" onClick={() => actions.stop(game)} aria-label={`Stop ${game.name}`} title={`Stop ${game.name}`}>
+          <button className="icon-btn lrow-play lrow-stop" tabIndex={tabbable ? 0 : -1} onClick={() => actions.stop(game)} aria-label={`Stop ${game.name}`} title={`Stop ${game.name}`}>
             <Icon name="stop" size={14} />
           </button>
         ) : (
-          <button className="icon-btn lrow-play" onClick={() => actions.play(game.id)} disabled={starting || busy} aria-label={`Play ${game.name}`} title={busy ? 'Wait for the backup to finish' : `Play ${game.name} (P)`}>
+          <button className="icon-btn lrow-play" tabIndex={tabbable ? 0 : -1} onClick={() => actions.play(game.id)} disabled={starting || busy} aria-label={`Play ${game.name}`} title={busy ? 'Wait for the backup to finish' : `Play ${game.name} (P)`}>
             {starting ? <Spinner /> : <Icon name="play" size={18} />}
           </button>
         )}
       </li>
     )
   },
-  (a, b) => a.game === b.game && a.index === b.index && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.health.label === b.health.label && a.health.detail === b.health.detail
+  (a, b) => a.game === b.game && a.index === b.index && a.tabbable === b.tabbable && a.running === b.running && a.starting === b.starting && a.busy === b.busy && a.health.label === b.health.label && a.health.detail === b.health.detail
 )
 
 function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort }: { games: Game[]; state: AppState; scroller: RefObject<HTMLElement | null>; initialScroll: number; sort: SortKey; reverse: boolean; onSort: (s: SortKey) => void }) {
@@ -399,6 +410,8 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
   const list = useRef<HTMLDivElement>(null)
   const range = useVirtualRows({ scroller, list, count: games.length, rowHeight: LIST_ROW, overscan: 6, initialScroll })
   const [wantFocus, setWantFocus] = useState<number | null>(null)
+  const [lastFocus, setLastFocus] = useState(0)
+  const stop = tabStop(lastFocus, range.start, range.end)
 
   useLayoutEffect(() => {
     if (wantFocus === null) return
@@ -457,7 +470,16 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
     )
   }
   return (
-    <div className="vlist" role="table" aria-label={`${games.length} games`} onKeyDown={onKeyDown}>
+    <div
+      className="vlist"
+      role="table"
+      aria-label={`${games.length} games`}
+      onKeyDown={onKeyDown}
+      onFocus={(e) => {
+        const at = Number((e.target as HTMLElement).dataset.index ?? NaN)
+        if (!Number.isNaN(at)) setLastFocus(at)
+      }}
+    >
       <div className="lhead" role="row">
         <span />
         {head('name', 'Name', 'lhead-name')}
@@ -473,7 +495,7 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
       <div ref={list} style={{ height: range.total }}>
         <ul className="rows" style={{ transform: `translateY(${range.offset}px)` }}>
           {games.slice(range.start, range.end).map((g, i) => (
-            <ListRow key={g.id} game={g} index={range.start + i} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} health={saveHealth(g, state)} />
+            <ListRow key={g.id} game={g} index={range.start + i} tabbable={range.start + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} health={saveHealth(g, state)} />
           ))}
         </ul>
       </div>
@@ -481,87 +503,56 @@ function GameList({ games, state, scroller, initialScroll, sort, reverse, onSort
   )
 }
 
-// ---- recently played shelf ---------------------------------------------------------------
+// ---- continue row ------------------------------------------------------------------------
 
-function Shelf({ games, state }: { games: Game[]; state: AppState }) {
+const TILE_MIN = 212
+const TILE_GAP = 12
+
+/**
+ * One short row of what you were playing, above the grid: like Steam's "Recent games", but a
+ * single line that never pushes the library below the fold. As many tiles as fit (up to six);
+ * the rest of the library is one scroll away in the grid.
+ */
+function ContinueRow({ games, state }: { games: Game[]; state: AppState }) {
   const actions = useGameActions()
   const launching = useLaunching()
+  const now = useNow(30_000, games.some((g) => state.running.includes(g.id)))
   const row = useRef<HTMLUListElement>(null)
-  const [edges, setEdges] = useState({ prev: false, next: false })
-
-  const sync = useCallback(() => {
-    const el = row.current
-    if (!el) return
-    const prev = el.scrollLeft > 4
-    const next = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
-    setEdges((e) => (e.prev === prev && e.next === next ? e : { prev, next }))
-  }, [])
-
-  useEffect(() => {
-    const el = row.current
-    if (!el) return
-    sync()
-    // A mouse wheel scrolls the shelf sideways while it has somewhere to go; at either end the
-    // wheel goes back to scrolling the page, so the shelf never traps it.
-    const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
-      const room = e.deltaY > 0 ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1 : el.scrollLeft > 0
-      if (!room) return
-      e.preventDefault()
-      el.scrollLeft += e.deltaY
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    el.addEventListener('scroll', sync, { passive: true })
-    const observer = new ResizeObserver(sync)
-    observer.observe(el)
-    return () => {
-      el.removeEventListener('wheel', onWheel)
-      el.removeEventListener('scroll', sync)
-      observer.disconnect()
-    }
-  }, [sync, games.length])
-
-  const page = (direction: 1 | -1) => {
-    const el = row.current
-    if (el) el.scrollBy({ left: direction * Math.max(240, el.clientWidth * 0.8), behavior: 'smooth' })
-  }
-
+  const width = useWidth(row)
+  // As many tiles as fit at their minimum width, never a partial one; the rest are in the grid below.
+  const cols = width > 0 ? Math.max(2, Math.floor((width + TILE_GAP) / (TILE_MIN + TILE_GAP))) : games.length
+  const shown = games.slice(0, cols)
   return (
-    <section className="shelf" aria-labelledby="shelf-head">
-      <header className="shelf-head">
-        <h2 id="shelf-head" className="section-head">
-          Recently played
-        </h2>
-        {(edges.prev || edges.next) && (
-          <div className="paddles">
-            <button className="icon-btn" onClick={() => page(-1)} disabled={!edges.prev} aria-label="Earlier games">
-              <Icon name="back" />
-            </button>
-            <button className="icon-btn paddle-next" onClick={() => page(1)} disabled={!edges.next} aria-label="More games">
-              <Icon name="back" />
-            </button>
-          </div>
-        )}
-      </header>
-      <ul className={`shelf-row${edges.prev ? ' fade-start' : ''}${edges.next ? ' fade-end' : ''}`} ref={row}>
-        {games.map((g) => {
+    <section className="continue" aria-labelledby="continue-head">
+      <h2 id="continue-head" className="section-head">
+        Continue
+      </h2>
+      <ul className="continue-row" ref={row} style={{ '--tiles': Math.min(cols, Math.max(shown.length, 3)) } as CSSProperties}>
+        {shown.map((g) => {
           const running = state.running.includes(g.id)
           const starting = launching.includes(g.id)
+          const session = running ? formatSession(state.runningSince?.[g.id], now) : null
           return (
-            <li key={g.id} className="capsule-wrap" onContextMenu={(e) => actions.menu(e, g)}>
-              <button className="capsule" onClick={() => actions.open(g.id)}>
+            <li key={g.id} className={`tile${running ? ' is-running' : ''}`} onContextMenu={(e) => actions.menu(e, g)}>
+              <button className="tile-open" onClick={() => actions.open(g.id)} aria-label={`${g.name}. ${playedLine(g, running)}.${g.playtimeSeconds >= 60 ? ` ${formatPlaytime(g.playtimeSeconds)}.` : ''}`}>
                 <WideArt game={g} />
-                <span className="capsule-shade" aria-hidden="true" />
-                <span className="capsule-text">
-                  <span className="capsule-name">{g.name}</span>
-                  <span className="capsule-sub">
+                <span className="tile-shade" aria-hidden="true" />
+                <span className="tile-text" aria-hidden="true">
+                  <span className="tile-name">{g.name}</span>
+                  <span className="tile-sub">
                     {running && <Ember />}
-                    {running ? 'Running now' : `${formatRelative(g.lastPlayedAt)} · ${formatPlaytime(g.playtimeSeconds)}`}
+                    {running
+                      ? session && session !== 'just started'
+                        ? `Running · ${session}`
+                        : 'Running'
+                      : g.playtimeSeconds >= 60
+                        ? `${formatRelative(g.lastPlayedAt)} · ${formatPlaytime(g.playtimeSeconds)}`
+                        : formatRelative(g.lastPlayedAt)}
                   </span>
                 </span>
               </button>
               {!running && (
-                <button className="capsule-play" onClick={() => actions.play(g.id)} disabled={starting || state.busy.includes(g.id)} aria-label={`Play ${g.name}`} title={`Play ${g.name}`} tabIndex={-1}>
+                <button className="tile-play" onClick={() => actions.play(g.id)} disabled={starting || state.busy.includes(g.id)} aria-label={`Play ${g.name}`} title={state.busy.includes(g.id) ? 'Wait for the backup to finish' : `Play ${g.name}`} tabIndex={-1}>
                   {starting ? <Spinner size={14} /> : <Icon name="play" size={18} />}
                 </button>
               )}
@@ -569,59 +560,6 @@ function Shelf({ games, state }: { games: Game[]; state: AppState }) {
           )
         })}
       </ul>
-    </section>
-  )
-}
-
-// ---- continue playing --------------------------------------------------------------------
-
-function Feature({ game, state }: { game: Game; state: AppState }) {
-  const actions = useGameActions()
-  const launching = useLaunching().includes(game.id)
-  const poster = usePoster(game)
-  const tint = useTint(game)
-  const busy = state.busy.includes(game.id)
-  const running = state.running.includes(game.id)
-  const now = useNow(15_000, running)
-  const session = running ? formatSession(state.runningSince?.[game.id], now) : null
-  const health = saveHealth(game, state)
-  const played = Boolean(game.lastPlayedAt)
-  const banner = Boolean(game.artwork?.hero)
-  return (
-    <section className={`feature${running ? ' is-running' : ''}`} style={{ '--tint': tint } as CSSProperties} aria-labelledby="feature-title" onContextMenu={(e) => actions.menu(e, game)}>
-      <Backdrop game={game} />
-      <div className="feature-body">
-        <p className="feature-kicker">
-          {running && <Ember />}
-          {running ? (session ? `Running · ${session}` : 'Running now') : played ? 'Continue playing' : 'Newest in your library'}
-        </p>
-        {/* The title is the way to the game's page, as it is everywhere else a game appears. */}
-        <GameTitle game={game} id="feature-title" className="feature-title" onOpen={() => actions.open(game.id)} />
-        <p className="feature-meta">
-          {played && !running && <span>Last played {relativeInSentence(game.lastPlayedAt)}</span>}
-          <span>{game.playtimeSeconds > 0 ? `${formatPlaytime(game.playtimeSeconds)} played` : 'Not played yet'}</span>
-          {game.achievements && (
-            <span>
-              {game.achievements.unlocked} of {game.achievements.total} achievements
-            </span>
-          )}
-          <Chip tone={health.tone} title={health.detail}>
-            {health.kind === 'ok' ? `Saves ${health.label.charAt(0).toLowerCase()}${health.label.slice(1)}` : `Saves: ${health.label.toLowerCase()}`}
-          </Chip>
-        </p>
-        <div className="feature-actions">
-          <button className={`btn-play${running ? ' is-running' : ''}`} onClick={() => actions.play(game.id)} disabled={running || launching || busy} title={busy && !running ? 'Wait for the backup to finish' : undefined}>
-            {running ? <Ember /> : launching ? <Spinner size={16} /> : <Icon name="play" size={22} />}
-            {running ? 'Running' : launching ? 'Starting…' : 'Play'}
-          </button>
-          {running && (
-            <button className="btn btn-large" onClick={() => actions.stop(game)}>
-              Stop
-            </button>
-          )}
-        </div>
-      </div>
-      {poster.image && !banner && <Cover game={game} className="feature-cover" />}
     </section>
   )
 }

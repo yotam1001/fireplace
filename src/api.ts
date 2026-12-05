@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
+  Diagnostics,
   AchievementList, AchievementUnlocked, AppState, ArtKind, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch,
   RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus
 } from './types'
@@ -85,7 +86,14 @@ export const api = {
    * runs or a backup, restore or upload is in flight, unless `whenIdle`: then it installs by itself once that is done.
    */
   installUpdate: (whenIdle: boolean) => invoke<UpdateStatus>('install_update', { whenIdle }),
-  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle')
+  cancelUpdateWhenIdle: () => invoke<UpdateStatus>('cancel_update_when_idle'),
+
+  /** Versions, a summary of the setup and the recent log, redacted, for a bug report. */
+  getDiagnostics: () => invoke<Diagnostics>('get_diagnostics'),
+  /** Writes an error the interface caught to fireplace.log. */
+  logClientError: (message: string) => invoke<void>('log_client_error', { message }),
+  /** Opens one of the Google Cloud setup pages in the browser (the backend allows only those). */
+  openHelpLink: (url: string) => invoke<void>('open_help_link', { url })
 }
 
 /** Rust commands reject with a plain string. */

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from 'react-dom'
 import { api, errorText } from './api'
 import { pruneCoverCache } from './components/Cover'
+import { BackgroundActivity } from './components/BackgroundActivity'
 import { AddGameDialog, ScanDialog } from './components/dialogs'
 import { GameActionsProvider, useGameActions } from './components/GameActions'
 import { UnlockToasts } from './components/Achievements'
@@ -293,6 +294,7 @@ function Shell() {
         <TitleBar
           search={welcome ? undefined : { query, onQuery, onSubmit: openFirstMatch, inputRef: searchRef, gameCount: games.length }}
           rail={welcome ? undefined : { collapsed, locked: narrow, onToggle: () => setPrefs({ railCollapsed: !prefs.railCollapsed }) }}
+          activity={welcome ? undefined : <BackgroundActivity state={state} onOpen={openGame} />}
         />
         {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attentionCount} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
         <main className="main" ref={mainRef} tabIndex={-1}>
@@ -435,7 +437,7 @@ function BootSkeleton() {
       </aside>
       <main className="main">
         <div className="page">
-          <div className="skeleton boot-feature" />
+          <div className="skeleton boot-continue" />
           <div className="boot-grid">
             {Array.from({ length: 12 }, (_, i) => (
               <span key={i} className="skeleton boot-card" />
