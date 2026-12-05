@@ -3,13 +3,13 @@ import { api, errorText } from '../api'
 import { formatBytes, formatRelative } from '../format'
 import { destinationUsable, saveHealth, savesSummary, sortGames, type SaveHealth } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
-import { applyAllLabel, applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
+import { applyAllLabel, applySuggestions, confidenceLabel, isConfident, sourceLabel, useSuggestions } from '../lib/suggestions'
 import type { AppState, Game, SaveSuggestion } from '../types'
 import { Thumb } from './Cover'
 import { useGameActions } from './GameActions'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { FoundBackups } from './NewPcSetup'
-import { Chip, Ember, Icon, Notice, Spinner, useAction, useToast } from './ui'
+import { Chip, Ember, Icon, Menu, Notice, Spinner, useAction, usePickerOpen, useToast, withPicker } from './ui'
 
 interface Props {
   games: Game[]
@@ -299,29 +299,43 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
 }
 
 /**
- * A game with no save folder: its best detected folder is offered with one button, with where it was found and how
- * sure Fireplace is. Choosing it is the user's confirmation; nothing is applied without that click.
+ * A game with no save folder, set up right here: its best detected folder with one button, the other
+ * matches and a folder picker under "Choose another". Choosing is the user's confirmation; nothing is
+ * applied without that click. Once the folder is set the game moves to another group, so the row goes.
  */
 function UnsetRow({ game, running, found, locked }: { game: Game; running: boolean; found: SaveSuggestion[] | null; locked: boolean }) {
   const actions = useGameActions()
+  const picking = usePickerOpen()
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
   const best = found?.[0]
-  const use = async () => {
-    if (!best || saving) return
+  const others = found?.slice(1) ?? []
+  /** Set the folder `choose` gives (null: the picker was cancelled). The row stays busy until it leaves the list. */
+  const setUp = async (choose: () => Promise<string | null | undefined>) => {
+    if (saving) return
     setSaving(true)
     setProblem(null)
     try {
-      await api.updateGame(game.id, { saveFolders: [best.path] })
+      const path = await choose()
+      if (path) await api.updateGame(game.id, { saveFolders: [path] })
+      else setSaving(false)
     } catch (e) {
       setProblem(errorText(e))
       setSaving(false)
     }
   }
+  const browse = () => setUp(() => withPicker(() => api.pickFolder(`Choose a save folder for ${game.name}`)))
+  const disabled = saving || locked || picking
+
+  const runningNote = running && (
+    <>
+      <Ember /> Running.{' '}
+    </>
+  )
 
   return (
-    <li className="save-row unset-row" onContextMenu={(e) => actions.menu(e, game)}>
+    <li className={`save-row unset-row${saving ? ' is-busy' : ''}`} onContextMenu={(e) => actions.menu(e, game)} aria-busy={saving}>
       <Thumb game={game} />
       <div className="save-row-main">
         <button className="save-row-name" onClick={() => actions.open(game.id)}>
@@ -331,50 +345,48 @@ function UnsetRow({ game, running, found, locked }: { game: Game; running: boole
           <p className="save-row-detail">
             <span className="field-error">{problem}</span>
           </p>
-        ) : found === null ? (
-          <p className="save-row-detail">
-            {running && (
-              <>
-                <Ember /> Running.{' '}
-              </>
-            )}
-            Looking for its save folder…
+        ) : saving ? (
+          <p className="save-row-detail" role="status">
+            <Spinner size={11} /> Setting up its save folder…
           </p>
+        ) : found === null ? (
+          <p className="save-row-detail">{runningNote}Looking for its save folder…</p>
         ) : best ? (
           <div className="unset-suggestion">
             <SuggestionSource suggestion={best} />
             <PathText path={best.displayPath} full={best.path} className="unset-path" />
-            {found.length > 1 && (
+            {others.length > 0 && (
               <span className="muted small">
-                {found.length - 1} other {found.length - 1 === 1 ? 'match' : 'matches'} on the game’s page
+                {others.length} other {others.length === 1 ? 'match' : 'matches'} under Choose another
               </span>
             )}
           </div>
         ) : (
-          <p className="save-row-detail">
-            {running && (
-              <>
-                <Ember /> Running.{' '}
-              </>
-            )}
-            No save folder found yet. Games often create one on first play.
-          </p>
+          <p className="save-row-detail">{runningNote}No save folder found yet. Games often create one on first play.</p>
         )}
       </div>
       <div className="save-row-action">
-        {best ? (
-          <>
-            <button className="btn btn-small" onClick={use} disabled={saving || locked} title="Back up this folder for this game">
-              {saving && <Spinner size={11} />}
-              Use this folder
-            </button>
-            <button className="link" onClick={() => actions.open(game.id, false, 'saves')} aria-label={`Choose another save folder for ${game.name}`}>
-              Choose another
-            </button>
-          </>
+        {best && (
+          <button className="btn btn-small" onClick={() => setUp(async () => best.path)} disabled={disabled} title="Back up this folder for this game">
+            Use this folder
+          </button>
+        )}
+        {others.length > 0 ? (
+          <Menu
+            className="link"
+            place="below-end"
+            label="Choose another"
+            ariaLabel={`Choose another save folder for ${game.name}`}
+            disabled={disabled}
+            items={[
+              ...others.map((s) => ({ key: s.path, label: s.displayPath, hint: `${confidenceLabel(s.confidence)} · ${sourceLabel(s)}`, onSelect: () => void setUp(async () => s.path) })),
+              { key: '---', label: '', onSelect: () => undefined },
+              { key: 'browse', label: 'Browse for a folder…', onSelect: () => void browse() }
+            ]}
+          />
         ) : (
-          <button className="btn btn-small" onClick={() => actions.open(game.id, false, 'saves')}>
-            Set up
+          <button className={best ? 'link' : 'btn btn-small'} onClick={() => void browse()} disabled={disabled} aria-label={`Choose a save folder for ${game.name}`}>
+            {best ? 'Choose another' : 'Choose a folder…'}
           </button>
         )}
       </div>

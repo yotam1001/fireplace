@@ -20,7 +20,30 @@ interface Props {
   onScan: () => void
 }
 
-type Item = { kind: 'head'; label: string; count?: number } | { kind: 'game'; key: string; game: Game; running: boolean }
+export type Item = { kind: 'head'; label: string; count?: number } | { kind: 'game'; key: string; game: Game; running: boolean }
+
+/**
+ * The game list as one flat run of same-height rows (group headings included), so it can be windowed.
+ * As in Steam: running games are a shortcut at the top, and "All games" below is the whole library,
+ * favourites first and the rest by name. `games` comes in sorted by name.
+ */
+export function sidebarItems(games: readonly Game[], query: string, running: readonly string[]): Item[] {
+  const shown = games.filter((g) => matchesQuery(g, query))
+  const ordered = [...shown.filter((g) => g.favorite), ...shown.filter((g) => !g.favorite)]
+  const out: Item[] = []
+  const group = (id: string, label: string, members: Game[], count?: number) => {
+    if (members.length === 0) return
+    out.push({ kind: 'head', label, count })
+    for (const game of members) out.push({ kind: 'game', key: `${id}-${game.id}`, game, running: running.includes(game.id) })
+  }
+  if (query.trim()) {
+    group('m', 'Matches', ordered, shown.length)
+  } else {
+    group('r', 'Running now', shown.filter((g) => running.includes(g.id)))
+    group('a', 'All games', ordered, shown.length)
+  }
+  return out
+}
 
 /** What the row says on hover: the full name (the row shows it cleaned), time played and when. */
 function rowTitle(game: Game, running: boolean, session: string | null, health: SaveHealth): string {
@@ -46,6 +69,12 @@ const GameRow = memo(function GameRow({ game, index, tabbable, running, active, 
     >
       <Thumb game={game} />
       <span className="game-row-name">{cleanName(game.name)}</span>
+      {game.favorite && (
+        <span className="game-row-star">
+          <Icon name="star" size={12} fill />
+          <span className="sr-only">Favourite</span>
+        </span>
+      )}
       {running ? (
         <>
           {session && session !== 'just started' && <span className="game-row-time">{session}</span>}
@@ -69,26 +98,7 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
   const list = useRef<HTMLDivElement>(null)
   const now = useNow(30_000, state.running.length > 0)
 
-  // One flat list of same-height rows (group headings included), so it can be windowed.
-  const items = useMemo(() => {
-    const shown = games.filter((g) => matchesQuery(g, query))
-    const out: Item[] = []
-    const group = (id: string, label: string, members: Game[], count?: number) => {
-      if (members.length === 0) return
-      out.push({ kind: 'head', label, count })
-      for (const game of members) out.push({ kind: 'game', key: `${id}-${game.id}`, game, running: state.running.includes(game.id) })
-    }
-    // As in Steam: running games and favourites are shortcuts at the top, and "All games" below
-    // is the whole library, so a game is always where the alphabet says it is.
-    if (query.trim()) {
-      group('m', 'Matches', shown, shown.length)
-    } else {
-      group('r', 'Running now', shown.filter((g) => state.running.includes(g.id)))
-      group('f', 'Favourites', shown.filter((g) => g.favorite && !state.running.includes(g.id)))
-      group('a', 'All games', shown, shown.length)
-    }
-    return out
-  }, [games, query, state.running])
+  const items = useMemo(() => sidebarItems(games, query, state.running), [games, query, state.running])
 
   const rowHeight = collapsed ? 40 : 36
   const range = useVirtualRows({ scroller, list, count: items.length, rowHeight, overscan: 8 })
@@ -97,6 +107,7 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
   const [lastFocus, setLastFocus] = useState(-1)
   const [wantFocus, setWantFocus] = useState<number | null>(null)
   const firstGame = items.findIndex((it, i) => i >= range.start && it.kind === 'game')
+  // A running game is listed twice; only its first row (under "Running now") shows it as open.
   const activeIndex = items.findIndex((it) => it.kind === 'game' && view.kind === 'game' && it.game.id === view.id)
   const preferred = lastFocus >= 0 ? lastFocus : activeIndex
   const stop = items[preferred]?.kind === 'game' && preferred >= range.start && preferred < range.end ? preferred : firstGame
@@ -157,7 +168,7 @@ export function Sidebar({ games, state, view, query, collapsed, attentionCount, 
     const health = saveHealth(item.game, state)
     return (
       <li key={item.key} style={{ height: rowHeight }}>
-        <GameRow game={item.game} index={index} tabbable={index === stop} running={item.running} active={view.kind === 'game' && view.id === item.game.id} session={item.running ? formatSession(state.runningSince?.[item.game.id], now) : null} health={health} alert={rowAlert(health, ready)} />
+        <GameRow game={item.game} index={index} tabbable={index === stop} running={item.running} active={index === activeIndex} session={item.running ? formatSession(state.runningSince?.[item.game.id], now) : null} health={health} alert={rowAlert(health, ready)} />
       </li>
     )
   }

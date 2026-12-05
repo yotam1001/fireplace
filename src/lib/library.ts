@@ -118,6 +118,27 @@ export function matchesQuery(game: Game, query: string): boolean {
   return terms.every((t) => name.includes(t))
 }
 
+/**
+ * The title bar's dropdown: up to `limit` matching games, names that start with the query first,
+ * then names with a word that starts with it, then the rest. `games` comes in sorted by name, and
+ * each tier keeps that order.
+ */
+export function searchGames(games: readonly Game[], query: string, limit = 8): Game[] {
+  const first = query.trim().toLowerCase().split(/\s+/)[0] ?? ''
+  if (!first) return []
+  const tier = (g: Game) => {
+    const name = g.name.toLowerCase()
+    if (name.startsWith(first)) return 0
+    return name.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(first)) ? 1 : 2
+  }
+  return games
+    .filter((g) => matchesQuery(g, query))
+    .map((g) => ({ g, t: tier(g) }))
+    .sort((a, b) => a.t - b.t)
+    .slice(0, limit)
+    .map(({ g }) => g)
+}
+
 type DestState = Pick<AppState, 'destinationReady' | 'settings' | 'drive'>
 
 /**

@@ -495,10 +495,6 @@ export function installMockBackend(): void {
         if (/^\\\\/.test(f)) throw 'Network (UNC) paths are not supported as save folders.'
         if (install.toLowerCase().startsWith(f.toLowerCase())) throw 'That folder contains the game itself. Choose the folder that holds only the saves.'
       }
-      if (patch.backupKey !== undefined && patch.backupKey !== g.backupKey) {
-        g.lastBackup = null
-        backups.set(g.id, [])
-      }
       Object.assign(g, patch)
       changed()
       return structuredClone(g)

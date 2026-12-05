@@ -541,11 +541,6 @@ kbd {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.field-warning {
-  font-size: var(--fs-sm);
-  color: var(--warn);
-  line-height: 1.4;
-}
 .save-state {
   display: inline-flex;
   align-items: center;
@@ -672,8 +667,7 @@ kbd {
   white-space: nowrap;
 }
 .tag-latest {
-  background: rgb(242 106 46 / 0.2);
-  color: var(--glow);
+  color: var(--text);
 }
 .tag-warn {
   background: rgb(242 191 94 / 0.16);
@@ -762,7 +756,6 @@ kbd {
 }
 .menu-check {
   width: 14px;
-  color: var(--amber);
 }
 .menu-label {
   flex: 1;
@@ -1003,6 +996,56 @@ kbd {
   flex: none;
   border: 0;
   padding: 4px;
+}
+/* Away from the library: the matching games, in a list hung from the field. */
+.search-box {
+  position: relative;
+  width: 100%;
+}
+.search-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: min(400px, calc(100vh - var(--bar-h) - 24px));
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r3);
+  background: var(--ink-2);
+  box-shadow: var(--e3);
+  animation: fade 120ms ease-out both;
+}
+.search-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px 0 6px;
+  border-radius: var(--r2);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.search-option[aria-selected='true'] {
+  background: var(--ink-4);
+  color: var(--text);
+}
+.search-option .thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+.search-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.search-empty {
+  padding: 10px 12px;
+  color: var(--text-3);
 }
 .titlebar-end {
   display: flex;
@@ -1318,21 +1361,8 @@ kbd {
   color: var(--text);
 }
 .nav-item.is-active {
-  background: linear-gradient(90deg, rgb(242 106 46 / 0.2), rgb(242 106 46 / 0.04));
+  background: var(--ink-4);
   color: var(--text);
-}
-.nav-item.is-active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--ember);
-}
-.nav-item.is-active .icon {
-  color: var(--amber);
 }
 .nav-label,
 .game-row-name {
@@ -1398,6 +1428,11 @@ kbd {
   width: 26px;
   height: 26px;
   border-radius: 6px;
+}
+.game-row-star {
+  flex: none;
+  display: inline-grid;
+  color: var(--text-3);
 }
 .game-row-time {
   flex: none;
@@ -1528,6 +1563,7 @@ kbd {
 .is-collapsed .dest-text,
 .is-collapsed .nav-item .count:not(.count-warn),
 .is-collapsed .game-row-time,
+.is-collapsed .game-row-star,
 .is-collapsed .game-row .ember,
 .is-collapsed .list-head-count {
   display: none;
@@ -1562,7 +1598,7 @@ kbd {
   height: 30px;
 }
 .is-collapsed .game-row.is-running .thumb {
-  box-shadow: 0 0 0 2px var(--ember), 0 0 12px rgb(242 106 46 / 0.7);
+  box-shadow: 0 0 0 2px var(--ember);
 }
 .is-collapsed .add-btn {
   padding: 0;
@@ -2092,7 +2128,7 @@ kbd {
 }
 .card:hover .cover-poster,
 .card:focus-within .cover-poster {
-  box-shadow: var(--e3), 0 0 0 1.5px rgb(255 232 205 / 0.5), 0 18px 50px -18px rgb(242 106 46 / 0.55);
+  box-shadow: var(--e3), 0 0 0 1.5px rgb(255 232 205 / 0.5);
 }
 .card-open:active {
   transform: translateY(-1px) scale(0.985);
@@ -2315,7 +2351,6 @@ kbd {
 }
 .lhead-arrow {
   display: inline-grid;
-  color: var(--amber);
 }
 .lhead-arrow.is-up {
   transform: rotate(180deg);
@@ -2402,7 +2437,6 @@ kbd {
 .game {
   padding: 0 0 var(--s8);
   gap: 0;
-  background: radial-gradient(120% 60% at 20% 0%, rgb(var(--tint) / 0.1), transparent 70%);
 }
 .game-hero {
   position: relative;
@@ -2460,7 +2494,7 @@ kbd {
   background: transparent;
 }
 .hero-cover .cover-poster {
-  box-shadow: var(--e3), 0 0 60px -20px rgb(var(--tint) / 0.6);
+  box-shadow: var(--e3);
 }
 .hero-cover-hint {
   position: absolute;
@@ -2507,7 +2541,7 @@ kbd {
   padding: 10px 12px 10px 10px;
   border: 1px solid var(--line-2);
   border-radius: var(--r3);
-  background: linear-gradient(180deg, rgb(var(--tint) / 0.1), rgb(var(--tint) / 0.02)), var(--ink-2);
+  background: var(--ink-2);
   box-shadow: var(--e1);
 }
 .actionbar > .play-control {
@@ -2528,7 +2562,6 @@ kbd {
 }
 .actionbar.is-running {
   border-color: rgb(242 106 46 / 0.45);
-  box-shadow: var(--e1), 0 0 40px -16px rgb(242 106 46 / 0.6);
 }
 .play-control {
   display: flex;
@@ -2722,9 +2755,8 @@ kbd {
   border: 2px solid var(--ink-5);
 }
 .bk.is-latest .bk-node {
-  border-color: var(--ember);
-  background: var(--amber);
-  box-shadow: 0 0 0 3px rgb(242 106 46 / 0.2), 0 0 12px rgb(242 106 46 / 0.6);
+  border-color: var(--text);
+  background: var(--text);
 }
 .bk.is-pending .bk-node {
   border-style: dashed;
@@ -2934,7 +2966,6 @@ li:focus-within .row-more,
 .settings-tab[aria-selected='true'] {
   background: var(--ink-4);
   color: var(--text);
-  box-shadow: inset 2px 0 0 var(--ember);
 }
 .settings-tab-label {
   flex: 1;
@@ -2972,10 +3003,6 @@ li:focus-within .row-more,
     padding: 0 10px;
     border-radius: var(--r2) var(--r2) 0 0;
   }
-  .settings-tab[aria-selected='true'] {
-    background: transparent;
-    box-shadow: inset 0 -2px 0 var(--ember);
-  }
   .settings-tab .icon {
     display: none;
   }
@@ -3001,7 +3028,7 @@ li:focus-within .row-more,
   padding: var(--s4);
   border: 1px solid var(--line-2);
   border-radius: var(--r3);
-  background: linear-gradient(180deg, rgb(143 206 138 / 0.06), transparent), var(--ink-1);
+  background: var(--ink-1);
 }
 .drive-summary-icon {
   display: grid;
@@ -3077,11 +3104,8 @@ li:focus-within .row-more,
   padding: var(--s5);
   border: 1px solid var(--line-2);
   border-radius: var(--r4);
-  background: radial-gradient(90% 140% at 0% 0%, rgb(242 106 46 / 0.12), transparent 60%), var(--ink-2);
+  background: var(--ink-2);
   overflow: hidden;
-}
-.dest-card-warn {
-  background: radial-gradient(90% 140% at 0% 0%, rgb(242 191 94 / 0.1), transparent 60%), var(--ink-2);
 }
 .dest-card-icon {
   display: grid;
@@ -3092,12 +3116,11 @@ li:focus-within .row-more,
   /* the arch from the app's mark */
   border-radius: 26px 26px 8px 8px;
   background: var(--ink-0);
-  box-shadow: inset 0 0 0 1px var(--line-2), inset 0 -12px 18px -8px rgb(242 106 46 / 0.5);
-  color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--text);
 }
 .dest-card-warn .dest-card-icon {
   color: var(--warn);
-  box-shadow: inset 0 0 0 1px var(--line-2);
 }
 .dest-card-body {
   flex: 1 1 320px;
@@ -3146,11 +3169,11 @@ li:focus-within .row-more,
   justify-content: space-between;
   gap: 4px var(--s4);
 }
+/* Not clipped: a row's "Choose another" menu hangs out past the card. */
 .save-rows {
   border: 1px solid var(--line);
   border-radius: var(--r4);
   background: var(--ink-2);
-  overflow: hidden;
 }
 .save-row {
   display: flex;
@@ -3251,15 +3274,15 @@ li:focus-within .row-more,
   border: 1.5px solid var(--line-3);
 }
 .choice[aria-checked='true'] {
-  border-color: var(--amber);
-  background: rgb(245 166 74 / 0.07);
+  border-color: var(--line-3);
+  background: var(--ink-3);
 }
 .choice[aria-checked='true'] > .icon {
-  color: var(--amber);
+  color: var(--text);
 }
 .choice[aria-checked='true'] .choice-mark {
-  border: 5px solid var(--amber);
-  background: var(--on-fire);
+  border: 5px solid var(--text);
+  background: var(--ink-0);
 }
 
 .steps {
@@ -3426,33 +3449,16 @@ li:focus-within .row-more,
   width: min(780px, 100%);
 }
 .welcome-head {
-  position: relative;
   display: flex;
   align-items: center;
   gap: var(--s4);
   padding: var(--s2) 0;
 }
-.welcome-glow {
-  position: absolute;
-  left: -120px;
-  top: -90px;
-  width: 460px;
-  height: 300px;
-  background: radial-gradient(closest-side, rgb(242 106 46 / 0.26), rgb(242 106 46 / 0.07) 55%, transparent);
-  pointer-events: none;
-  animation: breathe-glow 5s ease-in-out infinite;
-}
-.welcome-head .app-icon {
-  position: relative;
-  filter: drop-shadow(0 12px 30px rgb(242 106 46 / 0.35));
-}
 .welcome-head h1 {
-  position: relative;
   font-size: clamp(32px, 5cqi, 44px);
   font-variation-settings: 'SOFT' 50, 'WONK' 1;
 }
 .welcome-head .lede {
-  position: relative;
   margin-top: 4px;
   max-width: 60ch;
   font-size: 15px;
@@ -3482,8 +3488,8 @@ li:focus-within .row-more,
   flex: none;
   border-radius: 17px 17px 6px 6px;
   background: var(--ink-0);
-  box-shadow: inset 0 0 0 1px var(--line-2), inset 0 -10px 14px -8px rgb(242 106 46 / 0.6);
-  color: var(--glow);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--text);
   font: 600 17px / 1 var(--font-display);
 }
 .is-done > .step-num {
@@ -3757,8 +3763,8 @@ li:focus-within .row-more,
   transform: translateY(-2px);
 }
 .match.is-current {
-  border-color: var(--amber);
-  background: rgb(245 166 74 / 0.08);
+  border-color: var(--line-3);
+  background: var(--ink-3);
 }
 .match-thumb {
   position: relative;
@@ -3801,7 +3807,7 @@ li:focus-within .row-more,
   font-size: var(--fs-xs);
 }
 .match.is-current .match-sub {
-  color: var(--amber);
+  color: var(--text);
   font-weight: 600;
 }
 .match-skeleton {
@@ -4066,12 +4072,6 @@ li:focus-within .row-more,
     filter: brightness(1.14);
   }
 }
-@keyframes breathe-glow {
-  50% {
-    opacity: 0.7;
-    transform: scale(1.06);
-  }
-}
 @keyframes flicker {
   0%,
   100% {
@@ -4195,7 +4195,7 @@ li:focus-within .row-more,
 .tab[aria-selected='true'] {
   color: var(--text);
 }
-/* The selected tab is underlined in ember, drawn over the bar's own hairline. */
+/* The selected tab is underlined, drawn over the bar's own hairline. */
 .tab[aria-selected='true']::after {
   content: '';
   position: absolute;
@@ -4204,7 +4204,7 @@ li:focus-within .row-more,
   bottom: -1px;
   height: 2px;
   border-radius: 2px 2px 0 0;
-  background: var(--ember);
+  background: var(--text);
 }
 .tab:focus-visible {
   outline-offset: -2px;
@@ -4239,9 +4239,6 @@ li:focus-within .row-more,
 .card-panel {
   gap: var(--s3);
   align-self: stretch;
-}
-.saves-card {
-  background: linear-gradient(180deg, rgb(var(--tint) / 0.07), transparent 60%), var(--ink-2);
 }
 .saves-card-line {
   color: var(--text-2);
@@ -4845,6 +4842,7 @@ li:focus-within .row-more,
   .nav-item.is-active,
   .game-row.is-active,
   .choice[aria-checked='true'],
+  .search-option[aria-selected='true'],
   .fav-toggle[aria-pressed='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;

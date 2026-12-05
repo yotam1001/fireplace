@@ -4,7 +4,6 @@ import { destinationUsable } from '../lib/library'
 import { api, errorText } from '../api'
 import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
 import type { AppState, Diagnostics, SettingsPatch } from '../types'
-import { useRetryUploads } from './BackgroundActivity'
 import { ConfirmDialog } from './dialogs'
 import { Chip, Field, Icon, Notice, Panel, Spinner, SwitchRow, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker, type IconName } from './ui'
 import { UpdatesSection } from './Updates'
@@ -541,7 +540,6 @@ export function SettingsPage({ state }: { state: AppState }) {
     lastSection = key
     setSectionState(key)
   }
-  const [retryUploads, retrying] = useRetryUploads(state)
   const autoArtwork = autoArtworkOf(settings)
   const [setAchievements, achToggling] = useAction((on: boolean) => api.updateSettings({ achievements: on }))
   // Pop-ups, progress and the chime: one switch each, saved as it is flipped.
@@ -573,7 +571,7 @@ export function SettingsPage({ state }: { state: AppState }) {
 
   const usesDrive = settings.destination === 'gdrive'
   const flags: Partial<Record<SectionKey, 'warn' | 'error'>> = {
-    backups: state.pendingUploads > 0 || !destinationUsable(state) ? 'warn' : undefined,
+    backups: !destinationUsable(state) ? 'warn' : undefined,
     drive: usesDrive && drive.needsReconnect ? 'error' : usesDrive && !drive.connected ? 'warn' : undefined
   }
 
@@ -648,23 +646,6 @@ export function SettingsPage({ state }: { state: AppState }) {
                 )}
               </Panel>
 
-              {state.pendingUploads > 0 && (
-                <Panel
-                  id="set-queue"
-                  title="Waiting to upload"
-                  sub={
-                    <p className="muted">
-                      {state.pendingUploads} backup{state.pendingUploads === 1 ? ' is' : 's are'} on this PC until the destination can be reached. Fireplace retries every few minutes.
-                    </p>
-                  }
-                  aside={
-                    <button className="btn" onClick={retryUploads} disabled={retrying || !destinationUsable(state)} title={!destinationUsable(state) ? 'The destination has to be ready first' : undefined}>
-                      {retrying && <Spinner />} {retrying ? 'Uploading…' : 'Retry now'}
-                    </button>
-                  }
-                />
-              )}
-
               <Panel id="set-behaviour" title="When to back up">
                 <SwitchRow title="Back up when a game closes" note="Only when its saves changed." checked={settings.autoBackupOnExit} onChange={(on) => void setAuto(on)} disabled={toggling} />
                 <SwitchRow
@@ -685,13 +666,6 @@ export function SettingsPage({ state }: { state: AppState }) {
                     </select>
                   </Field>
                 )}
-                <div className="fact-row">
-                  <Icon name="clock" size={18} />
-                  <span>
-                    <strong>Fireplace stays in the tray while it is needed</strong>
-                    <small>Closing the window during a game or a backup hides it to the tray until they finish.</small>
-                  </span>
-                </div>
                 <Field label="Backups to keep per game" status={<SaveState field={retention} />} error={retention.error} hint="1 to 200. Older ones are removed; pinned ones are kept.">
                   <input type="text" inputMode="numeric" {...retention.bind} className="narrow" maxLength={3} />
                 </Field>

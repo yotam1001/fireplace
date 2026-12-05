@@ -588,7 +588,7 @@ export function FloatingMenu(props: { x: number; y: number; label: string; items
 // ---- form pieces ---------------------------------------------------------------------
 
 /** A labelled single control. For a row of controls under one label, pass `group`. */
-export function Field(props: { label: string; hint?: ReactNode; error?: string | null; /** A caution that does not block saving. */ warning?: string | null; status?: ReactNode; group?: boolean; children: ReactNode }) {
+export function Field(props: { label: string; hint?: ReactNode; error?: string | null; status?: ReactNode; group?: boolean; children: ReactNode }) {
   const labelId = useId()
   const head = (
     <span className="field-head">
@@ -602,8 +602,6 @@ export function Field(props: { label: string; hint?: ReactNode; error?: string |
     <span className="field-error" role="alert">
       {props.error}
     </span>
-  ) : props.warning ? (
-    <span className="field-warning">{props.warning}</span>
   ) : props.hint ? (
     <span className="field-hint">{props.hint}</span>
   ) : null

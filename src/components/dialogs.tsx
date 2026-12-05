@@ -126,20 +126,17 @@ function SaveChoice(props: { suggestions: SaveSuggestion[] | null; ticked: boole
 }
 
 export function AddGameDialog(props: { exePath: string; onClose: () => void; onAdded: (game: Game) => void }) {
-  const notify = useToast()
   const guard = useGuard()
   const picking = usePickerOpen()
   const [name, setName] = useState('')
   const [args, setArgs] = useState('')
   const [cwd, setCwd] = useState('')
-  const [wantCover, setWantCover] = useState(false)
-  const [stage, setStage] = useState<null | 'adding' | 'cover'>(null)
+  const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [app, setApp] = useState<DetectedApp | null>(null)
   const [preview, setPreview] = useState<ArtworkMatch | null | undefined>(undefined)
   const [suggestions, setSuggestions] = useState<SaveSuggestion[] | null>(null)
   const [saveTicked, setSaveTicked] = useState(false)
-  const busy = stage !== null
 
   useEffect(() => {
     let alive = true
@@ -172,28 +169,16 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
 
   const submit = async () => {
     if (busy || !name.trim()) return
-    setStage('adding')
+    setBusy(true)
     setProblem(null)
     const best = saveTicked ? suggestions?.[0] : undefined
-    let game: Game
     try {
-      game = await api.addGame({ name: name.trim(), exePath: props.exePath, args, cwd: cwd.trim() || undefined, saveFolders: best ? [best.path] : undefined })
+      props.onAdded(await api.addGame({ name: name.trim(), exePath: props.exePath, args, cwd: cwd.trim() || undefined, saveFolders: best ? [best.path] : undefined }))
     } catch (e) {
       // Shown in the dialog, next to what has to change.
       setProblem(errorText(e))
-      setStage(null)
-      return
+      setBusy(false)
     }
-    if (wantCover) {
-      // The backend attaches a cover to an existing game, so this happens once the game is in the library.
-      setStage('cover')
-      try {
-        await withPicker(() => api.pickCover(game.id))
-      } catch (e) {
-        notify('error', `${game.name} was added, but the cover could not be set: ${errorText(e)}`)
-      }
-    }
-    props.onAdded(game)
   }
 
   const browseCwd = () =>
@@ -207,7 +192,7 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
       title="Add a game"
       busy={busy}
       onClose={props.onClose}
-      footer={<DialogFooter label={stage === 'adding' ? 'Adding…' : stage === 'cover' ? 'Waiting for a cover…' : 'Add to library'} onConfirm={submit} onCancel={props.onClose} busy={busy} disabled={!name.trim()} />}
+      footer={<DialogFooter label={busy ? 'Adding…' : 'Add to library'} onConfirm={submit} onCancel={props.onClose} busy={busy} disabled={!name.trim()} />}
     >
       <div className="form" onKeyDown={onEnter(submit)}>
         {problem && <Notice tone="error" title="This game could not be added">{problem}</Notice>}
@@ -239,13 +224,6 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
                 </button>
               </div>
             </Field>
-            <label className="check">
-              <input type="checkbox" checked={wantCover} onChange={(e) => setWantCover(e.target.checked)} disabled={busy} />
-              <span>
-                <strong>Choose a cover image after adding</strong>
-                <small>Opens a file picker once the game is in your library. Without an image, Fireplace generates a cover.</small>
-              </span>
-            </label>
           </div>
         </details>
       </div>
@@ -509,7 +487,6 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
   const [exePath, setExePath] = useState(game.exePath)
   const [args, setArgs] = useState(game.args)
   const [cwd, setCwd] = useState(game.cwd)
-  const [backupKey, setBackupKey] = useState(game.backupKey)
   const initialProfiles = (): LaunchProfileInput[] => game.launchProfiles.map((p) => ({ id: p.id, name: p.name, exePath: p.exePath, args: p.args, cwd: p.cwd }))
   const [profiles, setProfiles] = useState<LaunchProfileInput[]>(initialProfiles)
   const [pre, setPre] = useState({ exePath: game.preLaunch?.exePath ?? '', args: game.preLaunch?.args ?? '', cwd: game.preLaunch?.cwd ?? '', wait: game.preLaunch?.wait ?? true })
@@ -529,7 +506,7 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
     try {
       // A game set up from its backups alone has no executable yet: only send one that was chosen
       // here, or the empty path would be refused and nothing else could be saved.
-      await api.updateGame(game.id, { name: name.trim(), ...(exePath !== game.exePath ? { exePath } : {}), args, cwd: cwd.trim(), backupKey: backupKey.trim() })
+      await api.updateGame(game.id, { name: name.trim(), ...(exePath !== game.exePath ? { exePath } : {}), args, cwd: cwd.trim() })
       const before = JSON.stringify({ p: initialProfiles(), pre: game.preLaunch ?? null })
       const preNow = pre.exePath.trim() ? { ...pre, exePath: pre.exePath.trim(), cwd: pre.cwd.trim() } : null
       const profilesNow = profiles.map((p) => ({ ...p, name: p.name.trim(), exePath: p.exePath.trim(), cwd: p.cwd.trim() }))
@@ -540,8 +517,6 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
       setBusy(false)
     }
   }
-
-  const keyChanged = backupKey.trim() !== game.backupKey
 
   return (
     <Modal
@@ -574,13 +549,6 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
               Browse…
             </button>
           </div>
-        </Field>
-        <Field
-          label="Backup folder name"
-          hint="The folder used for this game at the backup destination."
-          warning={keyChanged ? 'Saving this starts a new, empty backup history. Existing backups stay under the old name.' : null}
-        >
-          <input type="text" value={backupKey} onChange={(e) => setBackupKey(e.target.value)} maxLength={80} disabled={busy} />
         </Field>
         <details className="more" open={profiles.length > 0 || Boolean(game.preLaunch)}>
           <summary>
