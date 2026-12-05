@@ -26,7 +26,7 @@ export function WatchedFolders({ state }: { state: AppState }) {
     <Panel
       id="set-watch"
       title="Watched folders"
-      sub={<p className="muted">Fireplace looks through these when it starts, and when you check now, for games that are not in your library yet. It also checks that every game’s executable is still there.</p>}
+      sub={<p className="muted">Fireplace looks through these when it starts, and when you choose Check games now, for games that are not in your library yet. It also checks that every game’s executable is still there.</p>}
       aside={
         <button className="btn btn-small" onClick={() => void add()} disabled={busy}>
           Add folder
