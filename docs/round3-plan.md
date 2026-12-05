@@ -116,3 +116,23 @@ Owner requests added mid-round:
   (incl. `.bg-activity-bar.is-indeterminate`, `.bg-activity-glyph`).
 
 ## Phase 4: council (Claude and Gemini Neon), fix, loop until satisfied.
+
+## Results (master 8a389c6)
+
+- Removed: the in-window unlock toast; the editable backup folder name; "choose a cover after
+  adding". Also removed from the UI: the sidebar's Favourites group, the upload-queue panel and tray
+  note in Settings > Backups, decorative glows and accent bars throughout.
+- Added: saves spotted after play; shortcuts that start games through Fireplace (`--play`, per-user
+  pipe); watched library folders with a missing-executable check. Achievements reworked to Steam's
+  layout (compact corner toast with a corner setting, "You've unlocked X/Y (Z%)", Steam ordering,
+  hidden-achievement row, Overview icon block).
+- UI: Overview redesign; in-place save setup on the Saves page; title-bar search dropdown.
+- Motion: one compositor-only running pulse (paints while a game runs: 932 -> 3 per 3 s on the game
+  page), modal/menu exits, sliding tab indicator, sidebar fold, lighter artwork fade, live unlock
+  highlight, grid cross-fade, reduced-motion fallbacks, animations paused while away.
+- Code size: phase 1 removed ~800 code lines (-1.8%) with no feature lost; an audit put the honest
+  ceiling at 5-8%. With the new features, the safety fixes and their tests the total is 45,688 code
+  lines (+4.5% vs 43,716).
+- Council (Claude + Gemini Neon, three rounds): final scores safety 9 / 9, UX 8.5 / 9, all satisfied
+  for release. Live checks on the release build: achievement pop-ups over a running game (9/9) and
+  `--play` warm hand-over, bad id refused, cold start hidden, exit after the session.
