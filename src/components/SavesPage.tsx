@@ -8,6 +8,7 @@ import type { AppState, Game, SaveSuggestion } from '../types'
 import { Thumb } from './Cover'
 import { useGameActions } from './GameActions'
 import { PathText, SuggestionSource } from './SuggestionBits'
+import { FoundBackups } from './NewPcSetup'
 import { Chip, Ember, Icon, Notice, Spinner, useToast } from './ui'
 
 interface Props {
@@ -208,6 +209,8 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
           </button>
         )}
       </section>
+
+      {destReady && <FoundBackups quiet destinationName={destinationName} />}
 
       {state.queueWarning && (
         <Notice tone="warn" title="Backups are piling up on this PC">

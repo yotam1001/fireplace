@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { api, errorText } from '../api'
-import { formatBytes, formatDateTime, formatPlaytime, formatRelative, formatSession } from '../format'
+import { formatDateTime, formatPlaytime, formatRelative, formatSession } from '../format'
 import { destinationUsable, saveHealth, uploadingIds } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import { useNow } from '../lib/virtual'
@@ -11,6 +11,7 @@ import { Backdrop, Cover, GameTitle, useTint } from './Cover'
 import { ConfirmDialog } from './dialogs'
 import { useGameActions, useLaunching } from './GameActions'
 import { PlayButton } from './PlayButton'
+import { BackupTimeline, BackupTotals, FolderCards, SaveProtectionCard, useFolderStats } from './SavesTab'
 import { Chip, Icon, Menu, Notice, Spinner, Working, usePickerOpen, useToast, withPicker } from './ui'
 
 interface Props {
@@ -33,8 +34,6 @@ const TABS: [GameTab, string][] = [
   ['achievements', 'Achievements'],
   ['activity', 'Activity']
 ]
-
-const KIND_LABEL: Record<BackupSummary['kind'], string> = { manual: 'Manual', auto: 'After playing', safety: 'Before a restore', preUpdate: 'Before an update' }
 
 type Op = 'backup' | 'restore' | 'upload'
 
@@ -126,6 +125,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   // Reload when the game's backup state changes (a backup finished, the queue drained, …).
   const statusKey = `${game.lastBackup?.at ?? ''}|${state.destinationReady}|${state.settings.destination}|${state.pendingUploads}|${game.backupKey}`
   const hasFolders = game.saveFolders.length > 0
+  const folderStats = useFolderStats(game, statusKey)
   useEffect(() => {
     if (hasFolders) void loadBackups()
     else {
@@ -295,7 +295,8 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             <dt>Play time</dt>
             <dd>{game.playtimeSeconds >= 60 ? formatPlaytime(game.playtimeSeconds) : game.playtimeSeconds > 0 ? 'Under a minute' : 'None yet'}</dd>
           </div>
-          {game.achievements && game.achievements.total > 0 && (
+          {/* Shown exactly when the Achievements card shows them: the setting is on and there are some. */}
+          {state.settings.achievements !== false && game.achievements && game.achievements.total > 0 && (
             <div>
               <dt>Achievements</dt>
               <dd>
@@ -371,36 +372,30 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
       {tab === 'overview' && (
         <div className="overview tabpanel" role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
           {/* Saves lead: keeping them safe is what this launcher is for. */}
-          <section className="panel card-panel saves-card" aria-labelledby="saves-card-head">
-            <header className="panel-head">
-              <div className="panel-titles">
-                <h2 id="saves-card-head">Saves</h2>
-              </div>
-            </header>
-            {stage ? <Working label={stage} fraction={fraction} /> : <p className="saves-card-line">{health.detail}</p>}
-            {hasFolders && (
-              <dl className="facts facts-row">
-                <div>
-                  <dt>Latest backup</dt>
-                  <dd>{list[0] ? formatRelative(list[0].createdAt) : backups ? 'None yet' : '…'}</dd>
-                </div>
-                <div>
-                  <dt>Kept</dt>
-                  <dd>{backups ? `${list.length} of ${state.settings.retention}` : '…'}</dd>
-                </div>
-                <div>
-                  <dt>Save folders</dt>
-                  <dd>{game.saveFolders.length}</dd>
-                </div>
-              </dl>
-            )}
-            {/* "Back up now" lives in the action bar above; this card only points onward. */}
-            <div className="row">
-              {hasFolders ? (
-                <button className="link" onClick={() => setTab('saves')}>
-                  Restore an older backup
-                </button>
-              ) : suggestions.length > 0 ? (
+          <SaveProtectionCard
+            game={game}
+            health={health}
+            backups={hasFolders ? backups : null}
+            stats={folderStats}
+            stage={stage}
+            fraction={fraction}
+            onOpenSaves={() => setTab('saves')}
+            warning={
+              hasFolders && (noDestination || driveNeedsReconnect) ? (
+                <p className="protect-warn">
+                  <Icon name="alert" size={14} />
+                  <span>
+                    {driveNeedsReconnect ? 'Google Drive needs to be reconnected; ' : usesDrive ? 'Google Drive is not connected; ' : 'No backup folder is set; '}
+                    backups wait on this PC until then.{' '}
+                    <button className="link" onClick={onOpenSettings}>
+                      {driveNeedsReconnect ? 'Reconnect' : usesDrive ? 'Connect' : 'Choose a folder'}
+                    </button>
+                  </span>
+                </p>
+              ) : null
+            }
+            action={
+              hasFolders ? null : suggestions.length > 0 ? (
                 <button className="btn" onClick={() => setTab('saves')}>
                   Review {suggestions.length} likely {suggestions.length === 1 ? 'folder' : 'folders'}
                 </button>
@@ -408,47 +403,18 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 <button className="btn" onClick={browseFolder} disabled={folderWork || picking}>
                   Add a save folder
                 </button>
-              )}
-            </div>
-            {folderError && (
-              <p className="field-error" role="alert">
-                {folderError}
-              </p>
-            )}
-          </section>
+              )
+            }
+          />
+          {folderError && (
+            <p className="field-error" role="alert">
+              {folderError}
+            </p>
+          )}
 
           <AchievementsCard game={game} state={state} />
           <ActivityCard game={game} running={running} />
 
-        <section className="panel" aria-labelledby="launch-head">
-          <header className="panel-head">
-            <div className="panel-titles">
-              <h2 id="launch-head">Launch details</h2>
-            </div>
-            {/* The one visible way into the Edit dialog, next to what it edits; it is also in "More actions" and on right-click. */}
-            <button className="link" onClick={() => actions.edit(game)}>
-              Edit
-            </button>
-          </header>
-          <dl className="facts">
-            <div>
-              <dt>Executable</dt>
-              <dd className="mono path">{game.exePath}</dd>
-            </div>
-            {game.args && (
-              <div>
-                <dt>Arguments</dt>
-                <dd className="mono path">{game.args}</dd>
-              </div>
-            )}
-            {game.cwd && (
-              <div>
-                <dt>Working directory</dt>
-                <dd className="mono path">{game.cwd}</dd>
-              </div>
-            )}
-          </dl>
-        </section>
         </div>
       )}
 
@@ -474,6 +440,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             )}
           </header>
 
+          {backups && hasFolders && <BackupTotals backups={backups} retention={state.settings.retention} destinationName={destinationName} />}
           {stage && <Working label={stage} fraction={fraction} />}
 
           {/* Only worth saying once there is something to back up. */}
@@ -581,56 +548,23 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               </div>
             )
           ) : (
-            <ol className="timeline">
-              {list.map((b, i) => (
-                <li key={b.id} className={`bk${i === 0 ? ' is-latest' : ''}${b.pending ? ' is-pending' : ''}`}>
-                  <span className="bk-node" aria-hidden="true" />
-                  <div className="bk-main">
-                    <div className="bk-when">
-                      <time dateTime={b.createdAt}>{formatDateTime(b.createdAt)}</time>
-                      {i === 0 && <span className="tag tag-latest">Latest</span>}
-                      {b.pending && (
-                        <span className="tag tag-warn" title={`Saved on this PC; uploads to ${destinationName} automatically`}>
-                          Waiting to upload
-                        </span>
-                      )}
-                    </div>
-                    <div className="bk-sub">
-                      <span>{KIND_LABEL[b.kind]}</span>
-                      <span>
-                        {b.fileCount} {b.fileCount === 1 ? 'file' : 'files'}
-                      </span>
-                      {b.format === 'snapshot' && b.addedBytes < b.sizeBytes ? (
-                        <span title={`Restoring it brings back ${formatBytes(b.sizeBytes)}. Files that did not change are shared with the other backups and stored only once.`}>
-                          {formatBytes(b.addedBytes)} new
-                        </span>
-                      ) : (
-                        <span>{formatBytes(b.sizeBytes)}</span>
-                      )}
-                    </div>
-                  </div>
-                  {/* Restore stays in sight on every row; deleting a backup is rare and destructive, so it waits in the row's menu. */}
-                  <div className="bk-actions">
-                    <button className="btn btn-small" onClick={() => setRestoreTarget(b)} disabled={backupsLocked || running} title={running ? 'Close the game first' : working ? 'Wait for the current work to finish' : backupsLocked ? 'Wait for the upload to finish' : undefined} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
-                      Restore
-                    </button>
-                    <Menu
-                      className="icon-btn row-more"
-                      ariaLabel={`More for the backup from ${formatDateTime(b.createdAt)}`}
-                      title="More"
-                      place="below-end"
-                      label={<Icon name="more" />}
-                      items={[{ key: 'delete', label: 'Delete backup…', danger: true, disabled: backupsLocked, hint: backupsLocked ? 'Wait for the current work to finish' : undefined, onSelect: () => setDeleteTarget(b) }]}
-                    />
-                  </div>
-                </li>
-              ))}
-            </ol>
+            <BackupTimeline
+              game={game}
+              state={state}
+              backups={backups}
+              locked={backupsLocked}
+              lockedWhy={working ? 'Wait for the current work to finish' : 'Wait for the upload to finish'}
+              running={running}
+              destinationName={destinationName}
+              onRestore={setRestoreTarget}
+              onDelete={setDeleteTarget}
+              onChanged={() => void loadBackups()}
+            />
           )}
           {hasFolders && (
             <p className="panel-note">
-              {state.settings.autoBackupOnExit ? 'A backup is taken each time the game closes, if the saves changed.' : 'Automatic backup when a game closes is turned off in Settings.'} The newest {state.settings.retention} are kept.
-              {backups?.storageBytes != null && backups.storageBytes > 0 && ` Together they take ${formatBytes(backups.storageBytes)} in ${destinationName}: files that did not change are stored once, not in every backup.`}
+              {state.settings.autoBackupOnExit ? 'A backup is taken each time the game closes, if the saves changed.' : 'Automatic backup when a game closes is turned off in Settings.'} The newest {state.settings.retention} are kept, plus any you pin
+              {state.settings.sessionBackups ? `, and the last 3 taken during play` : ''}.
             </p>
           )}
         </section>
@@ -646,20 +580,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               </button>
             </header>
             {hasFolders ? (
-              <ul className="path-list">
-                {game.saveFolders.map((folder, i) => (
-                  // The path opens the folder; the one other action shows on hover or focus.
-                  <li key={folder} className="folder-row">
-                    <button className="folder-open" onClick={() => act(() => api.openSaveFolder(game.id, i))} title="Open in Explorer">
-                      <Icon name="folder" />
-                      <span className="mono path">{folder}</span>
-                    </button>
-                    <button className="icon-btn icon-btn-small row-reveal" aria-label={`Stop backing up ${folder}`} title="Stop backing up this folder (its files are not deleted)" onClick={() => removeFolder(i)} disabled={folderWork || working}>
-                      <Icon name="x" size={14} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <FolderCards game={game} stats={folderStats} disabled={folderWork || working} onOpen={(i) => void act(() => api.openSaveFolder(game.id, i))} onRemove={removeFolder} />
             ) : (
               <p className="muted">None yet. Only the folders listed here are backed up, and a restore only ever writes inside them.</p>
             )}

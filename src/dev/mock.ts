@@ -172,7 +172,9 @@ export function installMockBackend(): void {
     gdriveAccountEmail: drive.accountEmail,
     autoArtwork: true,
     achievements: params.get('achievements') !== 'off',
-    autoUpdateCheck: params.get('updates') !== 'off'
+    autoUpdateCheck: params.get('updates') !== 'off',
+    sessionBackups: false,
+    sessionBackupMinutes: 30
   }
   let running: string[] = empty ? [] : ['g1']
   const runningSince: Record<string, string> = empty ? {} : { g1: ago(0.31) }
@@ -828,7 +830,54 @@ export function installMockBackend(): void {
     }),
     log_client_error: async () => null,
     open_help_link: async () => null,
-    refresh_backups: async (a) => handlers.list_backups!(a)
+    refresh_backups: async (a) => handlers.list_backups!(a),
+    set_backup_note: async (a) => {
+      const g = find(String(a.id))
+      const b = historyFor(g).find((x) => x.id === a.backupId)
+      if (!b) throw 'Backup not found.'
+      b.pinned = Boolean(a.pinned)
+      b.label = String(a.label ?? '').trim()
+      return structuredClone(b)
+    },
+    backup_contents: async (a) => {
+      const g = find(String(a.id))
+      await wait(300)
+      return {
+        sources: g.saveFolders.map((f, index) => ({ index, stored: f, local: f })),
+        files: [
+          { source: 0, path: 'slot1.sav', size: 482_113, modifiedMs: Date.now() - 3_600_000 },
+          { source: 0, path: 'slot2.sav', size: 470_002, modifiedMs: Date.now() - 86_400_000 },
+          { source: 0, path: 'profile/settings.ini', size: 1_204, modifiedMs: Date.now() - 86_400_000 * 4 }
+        ]
+      }
+    },
+    restore_files: async (a): Promise<RestoreOutcome> => {
+      const g = find(String(a.id))
+      await wait(900)
+      const picks = (a.picks as unknown[]) ?? []
+      return { filesWritten: picks.length, restoredFolders: g.saveFolders, skippedSources: [], safetyBackup: null, safetyMessage: 'Your previous saves were backed up first.', safetyState: 'ok', safetyQueueReason: null }
+    },
+    export_backup: async (a) => {
+      await wait(800)
+      return { path: `${String(a.dest)}\Export ${a.format === 'zip' ? '.zip' : ''}`, files: 14, bytes: 2_000_000 }
+    },
+    backup_changes: async (a) => {
+      const g = find(String(a.id))
+      const list = historyFor(g)
+      return list.map((b, i) => ({ id: b.id, files: i === list.length - 1 ? null : { added: i % 3, changed: 1 + (i % 2), removed: 0 } }))
+    },
+    save_folder_stats: async (a) => {
+      const g = find(String(a.id))
+      return g.saveFolders.map((path) => ({ path, displayPath: path, exists: true, files: 14, bytes: 2_000_000, lastModified: ago(0.5) }))
+    },
+    find_restorable_games: async () => {
+      await wait(500)
+      return []
+    },
+    adopt_game: async () => {
+      throw 'Not available in the mock backend.'
+    },
+    check_newer_save: async () => null
   }
 
   const windowCommands: Record<string, () => unknown> = {

@@ -7,6 +7,7 @@ import { AppIcon } from './Mark'
 import { DestinationChoice, DriveBadge, DriveConnect, DriveGuide, LocalFolderPicker } from './SettingsPage'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { Chip, Icon, Spinner, usePickerOpen, useToast } from './ui'
+import { FoundBackups } from './NewPcSetup'
 
 interface Props {
   state: AppState
@@ -91,6 +92,8 @@ export function Onboarding({ state, onAddExe, onScan, onFinish }: Props) {
                 <LocalFolderPicker state={state} />
               </div>
             )}
+            {/* A new PC: whatever the destination already holds can be set up again from here. */}
+            {destReady && <FoundBackups destinationName={usesDrive ? 'Google Drive' : 'the backup folder'} />}
             <p className="muted small welcome-privacy">
               <Icon name="lock" size={13} /> Your saves go only where you choose: your own Google Drive or a folder you pick. Fireplace has no server of its own.
             </p>

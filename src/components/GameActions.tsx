@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { api, errorText } from '../api'
 import { formatSession } from '../format'
-import type { AppState, Game, SaveSuggestion } from '../types'
+import type { AppState, Game, NewerSave, SaveSuggestion } from '../types'
 import type { GameTab } from './GameDetail'
 import { ArtworkDialog, ConfirmDialog, EditGameDialog, ProtectSavesDialog } from './dialogs'
-import { FloatingMenu, useToast, type MenuItem } from './ui'
+import { formatDateTime, formatRelative } from '../format'
+import { FloatingMenu, Icon, Modal, Spinner, useToast, type MenuItem } from './ui'
 
 /**
  * Everything that can be done to a game, from anywhere a game appears: the cover grid, the list,
@@ -49,7 +50,10 @@ export interface ProtectItem {
   suggestions: SaveSuggestion[]
 }
 
-type Dialog = { kind: 'edit' | 'artwork' | 'remove' | 'stop'; id: string } | { kind: 'protect'; items: ProtectItem[]; added: number }
+type Dialog =
+  | { kind: 'edit' | 'artwork' | 'remove' | 'stop' | 'noexe'; id: string }
+  | { kind: 'protect'; items: ProtectItem[]; added: number }
+  | { kind: 'newer'; id: string; newer: NewerSave; profile?: string }
 
 export function GameActionsProvider({ state, onOpen, initialDialog, children }: { state: AppState; onOpen: (id: string, fromCover?: boolean, tab?: GameTab) => void; initialDialog?: Dialog; children: ReactNode }) {
   const notify = useToast()
@@ -76,8 +80,25 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
       open: (id, fromCover, tab) => live.current.onOpen(id, fromCover, tab),
       play: (id, profile) => {
         if (live.current.launching.includes(id)) return
+        const game = live.current.state.games.find((g) => g.id === id)
+        // Set up from its backups alone: there is nothing to start yet.
+        if (game && !game.exePath && !profile) {
+          setDialog({ kind: 'noexe', id })
+          return
+        }
         setLaunching((l) => [...l, id])
-        void guard(() => api.launchGame(id, profile)).finally(() => setLaunching((l) => l.filter((x) => x !== id)))
+        void guard(async () => {
+          // A newer save made on another PC is offered first (answered from a recent listing, or given
+          // up on after a moment, so Play is never held up for long). Never restored without asking.
+          if (game && game.saveFolders.length > 0) {
+            const newer = await api.checkNewerSave(id).catch(() => null)
+            if (newer) {
+              setDialog({ kind: 'newer', id, newer, profile })
+              return
+            }
+          }
+          await api.launchGame(id, profile)
+        }).finally(() => setLaunching((l) => l.filter((x) => x !== id)))
       },
       stop: (game) => setDialog({ kind: 'stop', id: game.id }),
       backup: (game) =>
@@ -204,7 +225,81 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
           </ConfirmDialog>
         )}
         {dialog?.kind === 'protect' && <ProtectSavesDialog items={dialog.items} added={dialog.added} onClose={close} />}
+        {dialog?.kind === 'newer' && target && (
+          <NewerSaveDialog
+            game={target}
+            newer={dialog.newer}
+            onClose={close}
+            onPlay={async (restoreFirst) => {
+              try {
+                if (restoreFirst) {
+                  const out = await api.restoreBackup(target.id, dialog.newer.backup.id, true)
+                  notify('ok', `Restored the save from ${dialog.newer.machineName}. ${out.safetyMessage}`)
+                }
+                close()
+                setLaunching((l) => [...l, target.id])
+                await api.launchGame(target.id, dialog.profile)
+              } catch (e) {
+                notify('error', errorText(e))
+              } finally {
+                setLaunching((l) => l.filter((x) => x !== target.id))
+              }
+            }}
+          />
+        )}
+        {dialog?.kind === 'noexe' && target && (
+          <ConfirmDialog title="Choose the game’s executable first" confirmLabel="Edit game…" onClose={close} onConfirm={() => setDialog({ kind: 'edit', id: target.id })}>
+            <p>{target.name} was set up from its backups, so Fireplace does not know yet which program starts it.</p>
+            <p className="muted">Its saves are backed up and can be restored meanwhile.</p>
+          </ConfirmDialog>
+        )}
       </LaunchingContext.Provider>
     </ActionsContext.Provider>
+  )
+}
+
+/** "Just now" / "Yesterday" read lower-case mid-sentence. */
+const lowerStart = (relative: string) => (relative === 'Just now' || relative === 'Yesterday' ? relative.toLowerCase() : relative)
+
+/** Before Play: the newest backup came from another PC after the saves here last changed. */
+function NewerSaveDialog({ game, newer, onClose, onPlay }: { game: Game; newer: NewerSave; onClose: () => void; onPlay: (restoreFirst: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState<'restore' | 'play' | null>(null)
+  const go = async (restoreFirst: boolean) => {
+    if (busy) return
+    setBusy(restoreFirst ? 'restore' : 'play')
+    await onPlay(restoreFirst)
+    setBusy(null)
+  }
+  return (
+    <Modal
+      title={`A newer save is on ${newer.machineName}`}
+      subtitle={game.name}
+      size="small"
+      busy={busy !== null}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose} disabled={busy !== null}>
+            Cancel
+          </button>
+          <button className="btn" onClick={() => void go(false)} disabled={busy !== null}>
+            {busy === 'play' && <Spinner />}
+            Play anyway
+          </button>
+          <button className="btn btn-primary" onClick={() => void go(true)} disabled={busy !== null} data-autofocus>
+            {busy === 'restore' && <Spinner />}
+            {busy === 'restore' ? 'Restoring…' : 'Restore it first'}
+          </button>
+        </>
+      }
+    >
+      <p>
+        {newer.machineName} backed up {game.name} {lowerStart(formatRelative(newer.backup.createdAt))} (<strong>{formatDateTime(newer.backup.createdAt)}</strong>), after the saves on this PC last changed.
+      </p>
+      <div className="safety">
+        <Icon name="shield" size={18} />
+        <p>Restoring backs up the saves on this PC first, so playing on from them stays possible. Nothing is restored unless you choose to.</p>
+      </div>
+    </Modal>
   )
 }

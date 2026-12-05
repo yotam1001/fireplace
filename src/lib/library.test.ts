@@ -13,7 +13,7 @@ const game = (over: Partial<Game>): Game => ({
 })
 const state = (over: Partial<AppState> = {}): AppState => ({
   games: [], running: [], uploading: [], runningSince: {}, queueBytes: 0, queueWarning: null, notices: [], busy: [], pendingUploads: 0, destinationReady: true, seq: 0,
-  settings: { destination: 'gdrive', localFolder: '', retention: 10, autoBackupOnExit: true, gdriveClientId: '', gdriveRootFolder: 'GameSaves', gdriveAccountEmail: '', autoArtwork: true, achievements: true, autoUpdateCheck: true },
+  settings: { destination: 'gdrive', localFolder: '', retention: 10, autoBackupOnExit: true, gdriveClientId: '', gdriveRootFolder: 'GameSaves', gdriveAccountEmail: '', autoArtwork: true, achievements: true, autoUpdateCheck: true, sessionBackups: false, sessionBackupMinutes: 30 },
   drive: { hasClientId: true, hasClientSecret: true, connected: true, needsReconnect: false, problem: null, accountEmail: '', connecting: false },
   ...over
 })

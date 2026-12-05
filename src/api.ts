@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
   AchievementList, AchievementUnlocked, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, Diagnostics, DriveStatus, FlushReport, Game, GameInput, GamePatch,
-  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged, LaunchCommand, LaunchProfileInput, DetectedApp
+  RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged, LaunchCommand, LaunchProfileInput, DetectedApp,
+  AdoptInput, BackupChange, BackupContents, BackupSummary, ExportFormat, ExportOutcome, FolderStats, NewerSave, RestorableGame, RestorePick
 } from './types'
 
 /** Every call into the Rust backend. The UI holds no logic of its own beyond presentation. */
@@ -102,7 +103,26 @@ export const api = {
   /** Opens one of the Google Cloud setup pages in the browser (the backend allows only those). */
   openHelpLink: (url: string) => invoke<void>('open_help_link', { url }),
   /** `listBackups`, asking the destination afresh. `listBackups` may show what it listed in the last few minutes. */
-  refreshBackups: (id: string) => invoke<BackupList>('refresh_backups', { id })
+  refreshBackups: (id: string) => invoke<BackupList>('refresh_backups', { id }),
+
+  /** Pin (retention never removes it) or unpin a backup, and set its label (at most 40 characters; empty: none). */
+  setBackupNote: (id: string, backupId: string, pinned: boolean, label: string) => invoke<BackupSummary>('set_backup_note', { id, backupId, pinned, label }),
+  /** The files in one backup. Rejects for older (zip) backups, which cannot be browsed. */
+  backupContents: (id: string, backupId: string) => invoke<BackupContents>('backup_contents', { id, backupId }),
+  /** Restore only the chosen files and folders, with the same safety backup and all-or-nothing swap as a whole restore. */
+  restoreFiles: (id: string, backupId: string, picks: RestorePick[], confirmed: boolean) => invoke<RestoreOutcome>('restore_files', { id, backupId, picks, confirmed }),
+  /** Write a backup's files as a new folder or .zip inside `dest`. Never writes anywhere else. */
+  exportBackup: (id: string, backupId: string, dest: string, format: ExportFormat) => invoke<ExportOutcome>('export_backup', { id, backupId, dest, format }),
+  /** For each incremental backup, what changed since the one before it. */
+  backupChanges: (id: string) => invoke<BackupChange[]>('backup_changes', { id }),
+  /** Size, file count and newest change of each save folder. */
+  saveFolderStats: (id: string) => invoke<FolderStats[]>('save_folder_stats', { id }),
+  /** Games with backups at the destination that are not in the library (setting up a new PC). */
+  findRestorableGames: () => invoke<RestorableGame[]>('find_restorable_games'),
+  /** Add one of those games; it takes over its backups. Nothing is restored by this. */
+  adoptGame: (input: AdoptInput) => invoke<Game>('adopt_game', { input }),
+  /** Before Play: the newest backup, if it is from another PC and newer than the saves here. Null when not (or not known quickly). */
+  checkNewerSave: (id: string) => invoke<NewerSave | null>('check_newer_save', { id })
 }
 
 /** Rust commands reject with a plain string. */

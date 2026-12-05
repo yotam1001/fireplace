@@ -37,7 +37,10 @@ const ICONS = {
   x: 'M6 6l12 12M18 6L6 18',
   external: 'M13.500 5.500H18.500V10.500M18.500 5.500L11 13M16 13.500V18H6V8h4.500',
   copy: 'M9 9h10v10H9zM6 15H5V5h10v1',
-  info: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8v.01'
+  info: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8v.01',
+  pin: 'M9.500 4h5l-.800 5.200 3.300 3.100V14H7v-1.700l3.300-3.100zM12 14v6',
+  download: 'M12 5v11M7.500 11.500L12 16l4.500-4.500M5 19h14',
+  monitor: 'M4 5.500h16v10.500H4zM9 19.500h6M12 16v3.500'
 } as const
 
 export type IconName = keyof typeof ICONS

@@ -1,7 +1,7 @@
 // Mirrors the camelCase JSON produced by the Rust side (fireplace-core `model` and the app's `AppState`).
 
 /** `preUpdate`: taken by itself before the first launch after the game's executable changed (treated like `safety`). */
-export type BackupKind = 'manual' | 'auto' | 'safety' | 'preUpdate'
+export type BackupKind = 'manual' | 'auto' | 'safety' | 'preUpdate' | 'session'
 export type BackupState = 'ok' | 'skipped' | 'queued' | 'error'
 export type Destination = 'gdrive' | 'local'
 
@@ -148,6 +148,10 @@ export interface Settings {
   achievements: boolean
   /** Look for a new version of Fireplace at start and every six hours. Default true. */
   autoUpdateCheck: boolean
+  /** Back up a running game's saves during long sessions. Default false. */
+  sessionBackups: boolean
+  /** Minutes between those backups (10-240). Default 30. */
+  sessionBackupMinutes: number
 }
 
 /** A newer Fireplace found on the release page. */
@@ -193,7 +197,7 @@ export interface DriveStatus {
   connecting: boolean
 }
 
-export type ProgressOp = 'backup' | 'restore' | 'upload'
+export type ProgressOp = 'backup' | 'restore' | 'upload' | 'export'
 export type ProgressStage = 'zipping' | 'uploading' | 'downloading' | 'verifying'
 
 /** Payload of the `progress` event. Byte counts; `total: 0` means indeterminate. */
@@ -288,6 +292,17 @@ export interface BackupSummary {
   format: BackupFormat
   /** Space this backup took beyond what earlier backups already held (a zip: its whole size). */
   addedBytes: number
+  /** Kept whatever retention says. Absent means false. */
+  pinned?: boolean
+  /** The user's name for it. Absent means none. */
+  label?: string
+  /** The PC that made it (backups made since v0.2). */
+  machine?: MachineTag
+}
+
+export interface MachineTag {
+  id: string
+  name: string
 }
 
 export type BackupFormat = 'zip' | 'snapshot'
@@ -386,4 +401,89 @@ export interface Diagnostics {
   dataDir: string
   logPath: string
   report: string
+}
+
+// ---- save protection (v0.2) --------------------------------------------------------------
+
+/** What changed in a backup since the one before it (incremental backups only). */
+export interface BackupChange {
+  id: string
+  /** Null when there is no earlier backup to compare with. */
+  files: { added: number; changed: number; removed: number } | null
+  /** The PC that made it; only ever another PC (this PC's own are not named). */
+  machine?: MachineTag
+}
+
+export interface ContentSource {
+  index: number
+  /** As the backup records it, e.g. `%APPDATA%\Studio\Game`. */
+  stored: string
+  /** The save folder on this PC it restores into; null when none matches. */
+  local: string | null
+}
+
+export interface ContentFile {
+  source: number
+  /** Path inside its folder, forward slashes. */
+  path: string
+  size: number
+  modifiedMs: number | null
+}
+
+export interface BackupContents {
+  sources: ContentSource[]
+  files: ContentFile[]
+}
+
+/** A file, or a folder (everything under it), or a whole save folder (`path` empty). */
+export interface RestorePick {
+  source: number
+  path: string
+}
+
+export type ExportFormat = 'folder' | 'zip'
+
+export interface ExportOutcome {
+  path: string
+  files: number
+  bytes: number
+}
+
+export interface FolderStats {
+  path: string
+  /** `path` with `%APPDATA%`-style tokens. */
+  displayPath: string
+  exists: boolean
+  files: number
+  bytes: number
+  lastModified: string | null
+}
+
+export interface RestorableFolder {
+  stored: string
+  /** Where that is on this PC; null until the game's executable is known (`%GAMEDIR%`). */
+  path: string | null
+}
+
+/** A game with backups at the destination that is not in the library. */
+export interface RestorableGame {
+  backupKey: string
+  name: string
+  backupCount: number
+  latest: BackupSummary
+  folders: RestorableFolder[]
+}
+
+export interface AdoptInput {
+  backupKey: string
+  name: string
+  /** Empty: saves only; the executable is chosen later. */
+  exePath: string
+  folders: string[]
+}
+
+/** The newest backup is from another PC and newer than the saves here. */
+export interface NewerSave {
+  backup: BackupSummary
+  machineName: string
 }

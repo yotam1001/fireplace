@@ -665,6 +665,19 @@ export function SettingsPage({ state }: { state: AppState }) {
     (v) => (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 200 ? null : 'Enter a whole number from 1 to 200.')
   )
 
+  const [sessionToggling, setSessionToggling] = useState(false)
+  const setSession = async (patch: { sessionBackups?: boolean; sessionBackupMinutes?: number }) => {
+    if (sessionToggling) return
+    setSessionToggling(true)
+    try {
+      await api.updateSettings(patch)
+    } catch (e) {
+      notify('error', errorText(e))
+    } finally {
+      setSessionToggling(false)
+    }
+  }
+
   const setAuto = async (on: boolean) => {
     if (toggling) return
     setToggling(true)
@@ -797,6 +810,24 @@ export function SettingsPage({ state }: { state: AppState }) {
                   </span>
                   <input type="checkbox" role="switch" className="switch" checked={settings.autoBackupOnExit} onChange={(e) => void setAuto(e.target.checked)} disabled={toggling} />
                 </label>
+                <label className="switch-row">
+                  <span>
+                    <strong>Back up during long sessions</strong>
+                    <small>While a game runs, its saves are backed up every {settings.sessionBackupMinutes ?? 30} minutes, once they have been left alone for a minute. Only the last 3 of these are kept, so they never push out other backups.</small>
+                  </span>
+                  <input type="checkbox" role="switch" className="switch" checked={settings.sessionBackups ?? false} onChange={(e) => void setSession({ sessionBackups: e.target.checked })} disabled={sessionToggling} />
+                </label>
+                {settings.sessionBackups && (
+                  <Field label="Minutes between backups while playing">
+                    <select className="narrow" value={settings.sessionBackupMinutes ?? 30} onChange={(e) => void setSession({ sessionBackupMinutes: Number(e.target.value) })} disabled={sessionToggling}>
+                      {[15, 30, 45, 60, 90, 120].map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
                 <div className="fact-row">
                   <Icon name="clock" size={18} />
                   <span>
