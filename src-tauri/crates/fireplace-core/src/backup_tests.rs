@@ -1537,6 +1537,30 @@ fn a_safety_backup_reads_every_byte_whatever_is_remembered() {
     assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
 }
 
+#[test]
+fn a_pre_update_backup_reads_every_byte_whatever_is_remembered() {
+    let f = fixture();
+    let provider = Flaky::new(&f.dest);
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let mut g = game(&[&f.saves]);
+    g.backup_key = "Pre Update Cache Game".into();
+    let_files_settle();
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    // A wrong remembered hash (forced): slot1.sav "holds" settings.ini's bytes.
+    let cache_file = f.home.join("cache").join("hashes").join("Pre Update Cache Game.json");
+    let manifest = manifest_of_key(&f, "Pre Update Cache Game", &first);
+    let sha = |p: &str| manifest.files.iter().find(|x| x.path == p).unwrap().sha256.clone();
+    let text = fs::read_to_string(&cache_file).unwrap().replace(&sha("slot1.sav"), &sha("profile/settings.ini"));
+    fs::write(&cache_file, text).unwrap();
+
+    // Trusting the cache would see a changed slot1.sav and store a wrong backup; reading
+    // every byte finds the saves exactly as the first backup holds them.
+    let out = create_backup(&ctx, &g, BackupKind::PreUpdate, t(1)).unwrap();
+    assert_eq!(out.state, BackupState::Skipped, "{}", out.message);
+    assert_eq!(provider.list("Pre Update Cache Game").unwrap().len(), 1);
+}
+
 fn manifest_of_key(f: &Fixture, key: &str, b: &BackupSummary) -> SnapshotManifest {
     snapshot::read_snapshot(&f.dest.join(key).join(&b.file_name)).unwrap()
 }

@@ -504,8 +504,8 @@ struct Hashed<'e> {
 ///
 /// Files are read as little as possible: one whose remembered hash still applies (see
 /// [`crate::hashcache`]) is not read at all, and one known to have changed since is
-/// compressed into `store` in the same pass that hashes it. A safety backup uses no
-/// remembered hash: it reads every file, and then compresses only what is not stored
+/// compressed into `store` in the same pass that hashes it. A safety or pre-update
+/// backup uses no remembered hash: it reads every file, and then compresses only what is not stored
 /// yet. `current`, if given, receives every file as it was read.
 #[allow(clippy::too_many_arguments)]
 fn build(
@@ -539,7 +539,8 @@ fn build(
         return Ok(Build::Skipped(nothing(skipped_links)));
     }
     let mut hashes = match ctx.caches {
-        Some(caches) if kind != BackupKind::Safety => Some(caches.hashes.load(key)),
+        // Safety-like backups (before a restore, before a game update) read every byte.
+        Some(caches) if !kind.is_safety_like() => Some(caches.hashes.load(key)),
         _ => None,
     };
     fs::create_dir_all(store)?;

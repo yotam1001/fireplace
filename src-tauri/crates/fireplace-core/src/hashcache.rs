@@ -10,7 +10,8 @@
 //! - a hash is only remembered if the file looked the same before and after it was
 //!   read, and had not been touched in the last few seconds (a write landing within the
 //!   same tick as the read could otherwise go unnoticed);
-//! - safety backups (taken before a restore) never use the cache: they read every byte.
+//! - safety and pre-update backups (taken before a restore, and before a game update
+//!   runs) never use the cache: they read every byte.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
