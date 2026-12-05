@@ -1,4 +1,5 @@
 import '../fonts.css'
+import '../styles/tokens.css'
 import './overlay.css'
 import { createRoot } from 'react-dom/client'
 import { Popups } from './Popups'
