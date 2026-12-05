@@ -10,7 +10,6 @@ export const artworkApi = {
   searchArtwork: api.searchArtwork,
   applyArtwork: api.applyArtwork,
   clearArtwork: api.clearArtwork,
-  getArt: api.getArt,
   matchAll: api.matchAllArtwork
 }
 

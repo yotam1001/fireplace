@@ -12,7 +12,7 @@ const game = (over: Partial<Game>): Game => ({
   addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, achievements: null, ...over
 })
 const state = (over: Partial<AppState> = {}): AppState => ({
-  games: [], running: [], uploading: [], runningSince: {}, queueBytes: 0, queueWarning: null, notices: [], busy: [], pendingUploads: 0, destinationReady: true,
+  games: [], running: [], uploading: [], runningSince: {}, queueBytes: 0, queueWarning: null, notices: [], busy: [], pendingUploads: 0, destinationReady: true, seq: 0,
   settings: { destination: 'gdrive', localFolder: '', retention: 10, autoBackupOnExit: true, gdriveClientId: '', gdriveRootFolder: 'GameSaves', gdriveAccountEmail: '', autoArtwork: true, achievements: true, autoUpdateCheck: true },
   drive: { hasClientId: true, hasClientSecret: true, connected: true, needsReconnect: false, problem: null, accountEmail: '', connecting: false },
   ...over

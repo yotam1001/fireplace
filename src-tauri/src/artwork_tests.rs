@@ -115,12 +115,18 @@ fn a_new_game_gets_its_steam_artwork_by_itself() {
     assert!(hero.starts_with("data:image/jpeg;base64,"));
     assert_eq!((decode(&hero).width(), decode(&hero).height()), (1920, 620));
     let logo = r.ctx.get_art(&added.id, "logo").unwrap().unwrap();
-    assert!(logo.starts_with("data:image/png;base64,"));
+    assert!(logo.starts_with("data:image/webp;base64,") || logo.starts_with("data:image/png;base64,"), "logos are stored losslessly");
     assert!(decode(&logo).to_rgba8().pixels().any(|p| p[3] == 0), "the logo keeps its transparency");
+    // The library grid gets a smaller copy of the cover; the page is tinted from the hero.
+    let grid = decode(&r.ctx.get_art(&added.id, "cover-small").unwrap().unwrap());
+    assert_eq!((grid.width(), grid.height()), (400, 600));
+    assert!(art.tint.as_deref().is_some_and(|t| t.len() == 7 && t.starts_with('#')), "{:?}", art.tint);
     let dir = r.ctx.data_dir.join("artwork").join(&added.id);
     let mut files: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     files.sort();
-    assert_eq!(files, vec!["cover.jpg", "hero.jpg", "logo.png"]);
+    let logo_file = files.pop().unwrap();
+    assert!(logo_file == "logo.webp" || logo_file == "logo-opt.png", "{logo_file}");
+    assert_eq!(files, vec!["cover-400.jpg", "cover.jpg", "hero-1280.jpg", "hero.jpg"]);
     assert_ne!(fs::read(dir.join("cover.jpg")).unwrap(), jpeg(1200, 1800), "not the downloaded bytes");
     assert!(r.ctx.get_art(&added.id, "banner").is_err());
 
@@ -244,7 +250,9 @@ fn missing_images_fall_back_and_bad_ones_are_never_stored() {
     assert!(r.ctx.get_art(&game.id, "cover").unwrap().is_some());
     assert_eq!(r.ctx.get_art(&game.id, "hero").unwrap(), None);
     assert_eq!(r.ctx.get_art(&game.id, "logo").unwrap(), None);
-    assert!(!r.ctx.data_dir.join("artwork").join(&game.id).join("logo.png").exists());
+    for (file, _) in art::LOGO_FILES {
+        assert!(!r.ctx.data_dir.join("artwork").join(&game.id).join(file).exists(), "{file}");
+    }
     assert!(r.steam.urls().iter().all(|u| is_allowed_url(u)), "the redirect was not followed");
 
     // Last resort: only the wide store header exists.
@@ -574,7 +582,7 @@ fn games_matched_before_icons_existed_get_theirs_in_the_background() {
     // Three games as an earlier version left them: Steam artwork, no icon, never asked.
     let old = |name: &str, app_id: u32| {
         let game = r.add(name);
-        let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, icon: false, icon_checked: false, rev: "old".into() };
+        let art = Artwork { source: "steam".into(), app_id, name: name.into(), cover: true, hero: false, logo: false, icon: false, icon_checked: false, rev: "old".into(), tint: None };
         r.ctx.library.lock().unwrap().set_artwork(&game.id, Some(art)).unwrap();
         game
     };
@@ -618,7 +626,7 @@ fn games_matched_before_icons_existed_get_theirs_in_the_background() {
     let owed: Vec<Game> = (0..4)
         .map(|i| {
             let game = r.add(&format!("Owed {i}"));
-            let art = Artwork { source: "steam".into(), app_id: 100 + i, name: "x".into(), cover: true, hero: false, logo: false, icon: false, icon_checked: false, rev: "old".into() };
+            let art = Artwork { source: "steam".into(), app_id: 100 + i, name: "x".into(), cover: true, hero: false, logo: false, icon: false, icon_checked: false, rev: "old".into(), tint: None };
             r.ctx.library.lock().unwrap().set_artwork(&game.id, Some(art)).unwrap();
             game
         })

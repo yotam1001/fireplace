@@ -20,6 +20,21 @@ use tauri::Manager;
 
 use crate::app::AppCtx;
 
+/// One request to the image protocol, answered from disk (or Steam, for an achievement
+/// icon seen for the first time) on the blocking pool.
+fn media_response(app: &tauri::AppHandle, request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    let answer = match app.try_state::<Arc<AppCtx>>() {
+        Some(ctx) => ctx.media_response(request.method().as_str(), request.uri().path(), request.uri().query()),
+        // Not started yet: the image is asked for again on the next render.
+        None => app::media::MediaResponse { status: 503, headers: vec![("Cache-Control", "no-store")], body: Vec::new() },
+    };
+    let mut response = tauri::http::Response::builder().status(answer.status);
+    for (name, value) in answer.headers {
+        response = response.header(name, value);
+    }
+    response.body(answer.body).unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+}
+
 pub fn run() {
     // Before anything else: if Fireplace is already running on this data folder
     // (perhaps hidden in the notification area with a game open), ask it to show its
@@ -54,6 +69,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Artwork, icons and achievement icons, as plain bytes (see `app_media.rs`).
+        .register_asynchronous_uri_scheme_protocol(app::media::MEDIA_SCHEME, |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(media_response(&app, &request)));
+        })
         .setup(move |app| {
             // FIREPLACE_DATA_DIR points the app at a different data folder (handy for trying
             // things out without touching the real library).
@@ -121,18 +141,15 @@ pub fn run() {
             commands::remove_game,
             commands::scan_folder,
             commands::suggest_save_folders,
-            commands::get_cover,
             commands::pick_cover,
             commands::clear_cover,
             commands::search_artwork,
             commands::apply_artwork,
             commands::clear_artwork,
-            commands::get_art,
             commands::match_all_artwork,
             commands::list_sessions,
             commands::get_achievements,
             commands::refresh_achievements,
-            commands::get_achievement_icon,
             commands::launch_game,
             commands::stop_game,
             commands::set_favorite,

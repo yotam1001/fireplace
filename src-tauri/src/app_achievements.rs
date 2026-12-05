@@ -17,6 +17,10 @@ use super::*;
 pub const ACHIEVEMENT_EVENT: &str = "achievement-unlocked";
 /// How often a running game's unlock files are looked at (one `stat` each unless changed).
 const WATCH_INTERVAL: Duration = Duration::from_secs(3);
+/// At start, only games played this recently have their achievements looked at again.
+/// The others cannot have earned any since (their unlock files only change while they
+/// run); they are refreshed when their page is opened, or when they are played.
+pub(super) const ACHIEVEMENT_REFRESH_WINDOW: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,10 +124,11 @@ impl AppCtx {
         Ok(self.achievement_list(&self.game(id)?, true).0)
     }
 
-    /// An achievement's icon as a data URL: the colour one when unlocked, the grey one
+    /// An achievement's icon (JPEG): the colour one when unlocked, the grey one
     /// otherwise. Fetched the first time it is asked for, then served from disk.
     /// `None` when there is none to show (unknown achievement, Steam away, setting off).
-    pub fn get_achievement_icon(&self, id: &str, achievement_id: &str, unlocked: bool) -> Result<Option<String>> {
+    /// Reaches the interface through the image protocol (`app_media.rs`).
+    pub fn achievement_icon_bytes(&self, id: &str, achievement_id: &str, unlocked: bool) -> Result<Option<Vec<u8>>> {
         let game = self.game(id)?;
         let Some(app_id) = Self::app_id_of(&game).filter(|_| self.achievements_on()) else { return Ok(None) };
         // The list on disk is enough to know the file name; no request is made for it here.
@@ -133,14 +138,14 @@ impl AppCtx {
         let Some(url) = achievements::icon_url(app_id, file) else { return Ok(None) };
         let cached = self.achievement_dir(app_id).join("icons").join(format!("{file}.jpg"));
         if let Ok(bytes) = fs::read(&cached) {
-            return Ok(Some(art::data_url("image/jpeg", &bytes)));
+            return Ok(Some(bytes));
         }
         // Decoded and written out again by this app, like every other downloaded image.
         let Some(jpeg) = self.steam.get(&url, achievements::MAX_ICON_BYTES).ok().and_then(|bytes| art::reencode(&bytes, art::ArtKind::AchievementIcon)) else {
             return Ok(None);
         };
         let _ = fireplace_core::fsutil::write_atomic(&cached, &jpeg);
-        Ok(Some(art::data_url("image/jpeg", &jpeg)))
+        Ok(Some(jpeg))
     }
 
     // ---- background refresh of the summaries -------------------------------------
@@ -172,9 +177,13 @@ impl AppCtx {
         }
     }
 
-    /// Every game that has a Steam app id.
-    pub(super) fn games_with_app_id(&self) -> Vec<String> {
-        self.library.lock().unwrap().list().into_iter().filter(|g| Self::app_id_of(g).is_some()).map(|g| g.id).collect()
+    /// Games with a Steam app id that were played within `window` of now.
+    pub(super) fn games_played_within(&self, window: chrono::TimeDelta) -> Vec<String> {
+        let since = Utc::now() - window;
+        let recent = |g: &Game| {
+            g.last_played_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| at.with_timezone(&Utc) >= since)
+        };
+        self.library.lock().unwrap().list().into_iter().filter(|g| Self::app_id_of(g).is_some() && recent(g)).map(|g| g.id).collect()
     }
 
     // ---- watching a running game -------------------------------------------------

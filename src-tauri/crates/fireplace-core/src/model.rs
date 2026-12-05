@@ -91,6 +91,10 @@ pub struct Artwork {
     /// Changes whenever the stored images change, so the interface knows to reload them.
     #[serde(default)]
     pub rev: String,
+    /// The colour the game page is tinted with (`#rrggbb`), taken from the hero, else
+    /// the cover, when they were stored. `None` until it has been worked out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
 }
 
 /// A game's achievement counts, kept with the game so that showing them costs nothing.
@@ -178,6 +182,9 @@ pub struct Game {
     /// library file does not carry a meaningful value.
     #[serde(default, skip_deserializing)]
     pub pending_uploads: u32,
+    /// The page tint (`#rrggbb`) taken from the user's own cover (`cover_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_tint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

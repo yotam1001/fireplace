@@ -28,7 +28,7 @@ export interface Game {
   lastPlayedAt: string | null
   playtimeSeconds: number
   lastBackup: BackupStatus | null
-  /** Steam artwork stored for this game, or null. Fetch images with `api.getArt`. */
+  /** Steam artwork stored for this game, or null. Images are URLs: see lib/media.ts. */
   artwork: Artwork | null
   favorite: boolean
   /** Cached achievement counts, or null when unknown (no Steam match, none found, or achievements are off). */
@@ -37,6 +37,8 @@ export interface Game {
   pendingUploads: number
   /** True once Steam has been asked about this game (whether or not it matched). */
   artworkChecked: boolean
+  /** The page tint (#rrggbb) from the user's own cover; absent without one, or until worked out. */
+  coverTint?: string
 }
 
 export type ArtKind = 'cover' | 'hero' | 'logo' | 'icon'
@@ -93,10 +95,12 @@ export interface Artwork {
   cover: boolean
   hero: boolean
   logo: boolean
-  /** Steam's small square game icon is stored (fetch with `api.getArt(id, 'icon')`). */
+  /** Steam's small square game icon is stored. */
   icon: boolean
   /** Changes whenever the stored images change; use it as a cache key. */
   rev: string
+  /** The page tint (#rrggbb) from the banner, else the cover; absent until worked out. */
+  tint?: string
 }
 
 export interface ArtworkMatch {
@@ -225,7 +229,20 @@ export interface AppState {
   drive: DriveStatus
   pendingUploads: number
   destinationReady: boolean
+  /** The number of the last change event this state includes. */
+  seq: number
 }
+
+/** `games-changed`: games that changed (sent whole), ids removed, and the full order when it changed. */
+export interface GamesChanged {
+  seq: number
+  upserts: Game[]
+  removed: string[]
+  order?: string[]
+}
+
+/** `status-changed`: everything in the state that is not a game. */
+export type StatusChanged = Omit<AppState, 'games'>
 
 export interface ScanCandidate {
   name: string
@@ -309,7 +326,4 @@ export interface FlushReport {
   skippedBusy: number
 }
 
-export interface CoverArt {
-  kind: 'image' | 'icon'
-  dataUrl: string
-}
+

@@ -20,7 +20,8 @@
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { hashName, seededRandom } from '../lib/art'
-import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, CoverArt, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings, UpdateStatus } from '../types'
+import { setMediaResolver } from '../lib/media'
+import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings, UpdateStatus } from '../types'
 import { mockAchievements, mockSessions } from './mockExtras'
 import { standInAchievementIcon, standInCover, standInGameIcon, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
 
@@ -197,8 +198,11 @@ export function installMockBackend(): void {
   }
 
   const destinationReady = () => (settings.destination === 'local' ? settings.localFolder !== '' : drive.connected && !drive.needsReconnect)
+  // State changes go out as the real app sends them: numbered events, games and status apart.
+  // (The mock sends every game each time; the interface's handling is the same.)
+  let seq = 0
   const snapshot = (): AppState =>
-    structuredClone({ games, running, uploading, runningSince, queueBytes: pendingUploads * 1_480_000, queueWarning: null, notices, busy, settings, drive, pendingUploads, destinationReady: destinationReady() })
+    structuredClone({ games, running, uploading, runningSince, queueBytes: pendingUploads * 1_480_000, queueWarning: null, notices, busy, settings, drive, pendingUploads, destinationReady: destinationReady(), seq })
   const progress = (p: Progress) => void emit('progress', p)
   /** Reports byte progress for one stage over roughly `ms`. */
   const stage = async (gameId: string, op: Progress['op'], name: Progress['stage'], total: number, ms: number) => {
@@ -209,13 +213,39 @@ export function installMockBackend(): void {
     }
   }
   const changed = () => {
-    void emit('state-changed', snapshot())
+    const { games: all, ...status } = snapshot()
+    seq += 1
+    void emit('games-changed', { seq, upserts: all, removed: [], order: all.map((g) => g.id) })
+    seq += 1
+    void emit('status-changed', { ...status, seq })
     // As in the app: whether "Restart to update" can go ahead follows what is running.
     if (update.download === 'ready') {
       updateChanged()
       installIfIdle()
     }
   }
+  // Images: the real app serves them over its image protocol; here each URL gets a stand-in picture.
+  setMediaResolver((path) => {
+    const [area, id, a, b] = path.split('/')
+    const g = games.find((x) => x.id === id)
+    if (!g) return null
+    if (area === 'own') {
+      if (a === 'cover') return g.coverFile ? standInCover(`${g.name} `) : null
+      return icons.has(g.id) ? standInIcon(g.name) : null
+    }
+    if (area === 'ach') {
+      // One in nine has no icon, to exercise the fallback glyph.
+      const achievement = decodeURIComponent(b ?? '')
+      return hashName(achievement) % 9 === 0 ? null : standInAchievementIcon(achievement, a === '1')
+    }
+    if (!g.artwork) return null
+    const kind = (a ?? '').replace(/-small$/, '')
+    if (kind === 'cover') return g.artwork.cover ? standInCover(g.artwork.name) : null
+    if (kind === 'hero') return g.artwork.hero ? standInHero(g.artwork.name) : null
+    if (kind === 'icon') return g.artwork.icon ? standInGameIcon(g.artwork.name) : null
+    return g.artwork.logo ? standInLogo(g.artwork.name) : null
+  })
+
   const find = (id: string): MockGame => {
     const g = games.find((x) => x.id === id)
     if (!g) throw 'That game is no longer in the library.'
@@ -490,13 +520,6 @@ export function installMockBackend(): void {
         { path: `C:\\Users\\sam\\Documents\\My Games\\${folder}`, origin: 'Documents', score: 0.7 }
       ]
     },
-    get_cover: async (a): Promise<CoverArt | null> => {
-      const g = find(String(a.id))
-      await wait(120)
-      if (g.coverFile) return { kind: 'image', dataUrl: standInCover(`${g.name} `) }
-      if (icons.has(g.id)) return { kind: 'icon', dataUrl: standInIcon(g.name) }
-      return null
-    },
     pick_cover: async (a) => {
       const g = find(String(a.id))
       await wait(900)
@@ -537,16 +560,6 @@ export function installMockBackend(): void {
       g.artwork = null
       changed()
       return structuredClone(g)
-    },
-    get_art: async (a) => {
-      const g = find(String(a.gameId))
-      await wait(160)
-      if (!g.artwork) return null
-      const kind = String(a.kind)
-      if (kind === 'cover') return g.artwork.cover ? standInCover(g.artwork.name) : null
-      if (kind === 'hero') return g.artwork.hero ? standInHero(g.artwork.name) : null
-      if (kind === 'icon') return g.artwork.icon ? standInGameIcon(g.artwork.name) : null
-      return g.artwork.logo ? standInLogo(g.artwork.name) : null
     },
     match_all_artwork: async () => {
       if (!settings.autoArtwork) return 0
@@ -605,12 +618,6 @@ export function installMockBackend(): void {
       if (g.achievements) g.achievements.updatedAt = new Date().toISOString()
       changed()
       return structuredClone(achievementsOf(g))
-    },
-    get_achievement_icon: async (a) => {
-      await wait(90)
-      // One in nine has no icon, to exercise the fallback glyph.
-      const id = String(a.achievementId)
-      return hashName(id) % 9 === 0 ? null : standInAchievementIcon(id, Boolean(a.unlocked))
     },
     dismiss_notice: async (a) => {
       notices = notices.filter((n) => n.id !== a.id)
