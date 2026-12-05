@@ -88,6 +88,61 @@ TypeScript interface.
 Backups go to `GameSaves/<game>/` in your Google Drive by default. A plain folder on
 this PC is available as an alternative in Settings.
 
+## What's new in 0.2
+
+- **Incremental backups.** A backup is now a small file list plus content-addressed
+  files shared by every backup that has them (see [Backup format](#backup-format)), so
+  a new backup uploads and stores only what changed. Backups made by 0.1 (single zips)
+  are left as they are and still list, restore and count towards retention.
+- **A library that opens on your games.** The large banner at the top is gone; a short
+  **Continue** row (what is running, then what you played last, Play on hover) sits above
+  the grid, and is left out when the grid is already in recently-played order.
+- **A Steam-style bar on the game page**: Play, last played, play time, achievement
+  progress, and where the saves stand with **Back up now** beside it, then a
+  **Manage** menu for everything else.
+- **Backups at work in the title bar.** While something is being backed up or
+  uploaded, is waiting to upload, or failed, a small indicator appears next to the
+  window buttons; it opens a list of what is going on, with **Retry now** for the
+  waiting queue.
+- **Settings in sections** (Backups, Google Drive, Library & artwork, Achievements,
+  Updates, About & diagnostics). Google Drive setup is one list of steps with links
+  straight to the right Google Cloud pages, and the client ID is checked as you paste it.
+- **Diagnostics.** Fireplace keeps a small log (see [Logs and diagnostics](#logs-and-diagnostics))
+  and **Settings → About & diagnostics → Copy diagnostics** copies what a bug report needs.
+- **Accessibility.** Windows contrast themes are supported, muted text meets 4.5:1
+  contrast, notifications are announced by screen readers, and the cover grid, the list
+  and the sidebar's game list are each one Tab stop that the arrow keys move through.
+
+## Install
+
+Download the installer (`Fireplace_<version>_x64-setup.exe`) from the
+[releases page](https://github.com/yotam1001/fireplace-releases/releases/latest) and
+run it. Fireplace then keeps itself up to date (see [Releases and updates](#releases-and-updates)).
+
+- **Windows SmartScreen.** The installer is not code-signed with a Windows (Authenticode)
+  certificate, so the first time you run it Windows may show *Windows protected your PC*.
+  Choose **More info → Run anyway**. Updates are still verified: the app installs only
+  update packages signed with Fireplace's own update key.
+- **Uninstalling** (Windows Settings → Apps) removes the program but leaves your data:
+  the library, settings, artwork, logs and any backups still waiting on this PC stay in
+  `%APPDATA%\dev.fireplace.launcher\`, and the Google sign-in stays in Windows Credential
+  Manager. Backups already in Google Drive or your backup folder are never touched.
+  To remove everything, choose **Disconnect** in Settings first, then delete that folder
+  after uninstalling.
+
+## Logs and diagnostics
+
+Fireplace writes `fireplace.log` in `%APPDATA%\dev.fireplace.launcher\logs\`: start-up,
+every operation that failed (with the message you were shown), crashes, and interface
+errors. It is capped at 1 MB, with the two previous files kept beside it
+(`fireplace.1.log`, `fireplace.2.log`). Before anything is written, sign-in tokens, the
+client secret, sign-in codes, email addresses and your Windows user folder are removed.
+
+**Settings → About & diagnostics → Copy diagnostics** copies the version, a summary of
+your setup (counts and switches, no game names) and the end of the log, ready to paste
+into a bug report. If the interface itself breaks, the error page offers **Reload** and
+the same **Copy diagnostics**.
+
 ## Run it
 
 Requirements: [Node.js](https://nodejs.org) 20 or newer, [Rust](https://rustup.rs)
@@ -244,9 +299,13 @@ with access limited to the files it creates. This takes about five minutes, once
 
 ### 5. Connect in Fireplace
 
-1. Open **Settings**. Google Drive is already selected as the destination.
-2. Paste the **Client ID**.
-3. Paste the **Client secret** and click **Save**. Google issues a secret for Desktop
+Settings → **Google Drive** lists these same steps, each with a link to its page in the
+Cloud console, followed by:
+
+1. Make sure Google Drive is the destination (Settings → **Backups**; it is the default).
+2. Paste the **Client ID**. Fireplace checks its shape as you paste it, and says so if
+   you pasted the secret by mistake.
+3. Paste the **Client secret** (it is saved when you press Enter or leave the field). Google issues a secret for Desktop
    clients and requires it during sign-in, so Fireplace will not start the sign-in
    without one. The two can be entered in either order. (Changing an existing Client
    ID to a different one clears the stored secret and sign-in.)
@@ -256,7 +315,8 @@ with access limited to the files it creates. This takes about five minutes, once
    If Google's permission screen shows a checkbox for access to Google Drive files,
    leave it ticked; without it Fireplace cannot store anything.
 6. The browser shows "Sign-in received". Go back to Fireplace: it checks that Drive
-   really works and only then shows **Connected as** your address in Settings. If the
+   really works and only then shows **Connected as** your address in Settings (the setup
+   steps are then folded into that one line until you disconnect). If the
    Drive API is not enabled, or the Drive permission was not granted, it stays
    disconnected and tells you which.
 
@@ -281,7 +341,7 @@ with access limited to the files it creates. This takes about five minutes, once
 
 ### Using a folder instead
 
-In **Settings → Backup destination** choose **A folder on this PC** and pick any
+In **Settings → Backups** choose **A folder on this PC** and pick any
 folder on a drive of this PC (network `\\server\share` paths are not supported; map
 them to a drive letter). Backups are written there as
 `<folder>\<game>\<timestamp>_<type>_<hash>.snapshot.json`, with the save files they
@@ -386,6 +446,6 @@ only on request:
 cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --ignored
 ```
 
-> The Google Drive integration has **not** been run against a real Google account —
-> no credentials were available while it was written. Treat the first real sign-in
-> and backup as the test, and check the files appear in Drive.
+Besides the tests, the Google Drive integration has been run against a real Google
+account: sign-in, backup, restore, and files shared between backups being stored only
+once were checked live on 2026-12-04.
