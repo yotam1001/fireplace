@@ -108,8 +108,10 @@ impl SnapshotManifest {
             .collect()
     }
 
+    /// Compact: a manifest lists every file, and is uploaded, downloaded and cached
+    /// whole. Older, indented manifests read the same.
     pub fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        Ok(serde_json::to_string(self)?)
     }
 }
 
