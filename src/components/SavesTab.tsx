@@ -186,7 +186,12 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                           <Icon name="pin" size={12} /> Pinned
                         </span>
                       )}
-                      {b.pending && (
+                      {b.incomplete && (
+                        <span className="tag tag-warn" title="Some of its files are missing, so it stays on this PC. What remains can still be browsed, restored and exported.">
+                          Incomplete
+                        </span>
+                      )}
+                      {b.pending && !b.incomplete && (
                         <span className="tag tag-warn" title={`Saved on this PC; uploads to ${destinationName} automatically`}>
                           Waiting to upload
                         </span>

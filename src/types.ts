@@ -217,7 +217,7 @@ export interface Notice {
    * changed, or the user gave up on it); the older files were set aside. restoreRecoveryFailed: it could not
    * be undone yet and the game is held (offer `api.abandonInterruptedRestore`).
    */
-  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed'
+  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed' | 'sessionBackupFailed' | 'queuedBackupIncomplete' | 'queuedBackupHeld' | 'cleanupBlocked'
   gameId: string | null
   message: string
 }
@@ -296,6 +296,8 @@ export interface BackupSummary {
   pinned?: boolean
   /** The user's name for it. Absent means none. */
   label?: string
+  /** Some of its files are gone everywhere, so it is never sent; what remains can still be browsed, restored and exported. Absent means false. */
+  incomplete?: boolean
   /** The PC that made it (backups made since v0.2). */
   machine?: MachineTag
 }
