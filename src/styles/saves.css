@@ -43,9 +43,20 @@
 .bk-tags {
   display: inline-flex;
   flex-wrap: nowrap;
-  gap: 6px;
+  align-items: center;
+  gap: 6px 8px;
   min-width: 0;
   max-width: 100%;
+}
+/* A long label gives way (ellipsis) before the tags beside it do. */
+.bk-tags > .bk-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bk-tags > .tag {
+  flex: none;
 }
 /* Which PC made it: a quiet fact, not a link. */
 .bk-pc {

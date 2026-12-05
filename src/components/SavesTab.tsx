@@ -184,10 +184,14 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
               <div className="bk-main">
                 <div className="bk-when">
                   <time dateTime={b.createdAt}>{formatDateTime(b.createdAt)}</time>
-                  {b.label && <span className="bk-label">{b.label}</span>}
-                  {/* The tags wrap as one group, so none is left alone on a line. */}
-                  {(i === 0 || b.pinned || b.pending || fromElsewhere) && (
+                  {/* The label and the tags wrap as one group, so no tag is left alone on a line. */}
+                  {(b.label || i === 0 || b.pinned || b.pending || fromElsewhere) && (
                     <span className="bk-tags">
+                      {b.label && (
+                        <span className="bk-label" title={b.label}>
+                          {b.label}
+                        </span>
+                      )}
                       {i === 0 && <span className="tag tag-latest">Latest</span>}
                       {b.pinned && (
                         <span className="tag tag-pin" title="Pinned: never removed to make room for newer backups">
