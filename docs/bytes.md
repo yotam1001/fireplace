@@ -97,3 +97,68 @@ IPC, 2.27 MB is the 26 artwork images sent as base64 data URLs and 0.10 MB is ev
   and the backup and its pruning list the game's backups and blobs several times: 17
   requests for one backup that sends one blob.
 - Drive's JSON comes back indented.
+
+## After Batch A (backup and Drive: R1, R2, R5, R6, R7, R9)
+
+Measured on branch `t3/backup-drive-efficiency` with the same harness. Images and IPC
+(R3, R4, R8, R10) are Batch B's and are not in these numbers, so IPC has not moved yet.
+
+### Reference session
+
+| Step | Network | Requests | Disk read | Disk written | IPC |
+|---|---:|---:|---:|---:|---:|
+| start | 0 | 0 | 0.11 MB | 0 | 0.03 MB |
+| view grid | 0 | 0 | 1.00 MB | 0 | 1.33 MB |
+| open 3 game pages | 0.02 MB | 14 | 0.69 MB | 0 | 0.93 MB |
+| open the Achievements tab | 0 | 0 | 0.46 MB | 0 | 0.09 MB |
+| back up | 0.33 MB | 7 | 1.27 MB | 0.34 MB | 0.05 MB |
+| reload the backup list | 0 | 0 | 0 | 0 | 0.00 MB |
+| restore the previous backup | 0.32 MB | 3 | 11.31 MB | 0.84 MB | 0.05 MB |
+| reload the backup list | 0 | 0 | 0 | 0 | 0.00 MB |
+| **Total** | **0.67 MB** | **24** | **14.85 MB** | **1.18 MB** | **2.48 MB** |
+
+| Channel | Baseline | After A | Change |
+|---|---:|---:|---:|
+| Network | 6.83 MB (89 requests) | 0.67 MB (24 requests) | **−90%** |
+| Disk | 48.20 MB | 16.03 MB | **−67%** |
+| IPC | 2.48 MB | 2.48 MB | 0% (Batch B) |
+| **Total** | **57.51 MB** | **19.18 MB** | **−67%** |
+
+### Backup-only session
+
+| Channel | Baseline | After A | Change |
+|---|---:|---:|---:|
+| Network | 0.35 MB (19 requests) | 0.33 MB (11 requests) | −4% |
+| Disk | 11.77 MB | 1.72 MB | **−85%** |
+| IPC | 0.08 MB | 0.08 MB | 0% |
+| **Total** | **12.20 MB** | **2.13 MB** | **−83%** |
+
+The backup-only network figure barely moves, and cannot move much: it is almost all the
+one new blob (the changed 500 KiB save, compressed to about 320 KB), which has to be
+uploaded. What went is the overhead around it (19 requests down to 11; 11 rather than
+the reference session's 7 because nothing has looked the folders up yet in that session).
+
+### What moved the numbers
+
+- **Restore (R1)**: 6.44 MB → 0.32 MB network, 34.27 MB → 12.15 MB disk. Only the one
+  blob that differs is downloaded; the 24 unchanged files are hard links to the current
+  ones (no bytes). What remains on disk is the safety backup's full read of the current
+  saves (10.5 MB), which is kept on purpose: safety backups never trust the hash cache.
+- **Backup (R2)**: 11.67 MB → 1.61 MB disk. 23 files are known by their remembered
+  hash and not read; the changed save is read once (hashed while compressed); one file
+  that was itself written just before the previous backup is read once more (a file
+  touched in the 3 s before it is hashed is not remembered).
+- **Requests (R6, R7)**: no folder check before reads (10-minute trust), one check right
+  before any upload; one listing shared by a backup, its upload and its pruning, and by a
+  restore and its safety backup; the game page's list served from that listing; blobs
+  under 5 MB in one multipart request; `prettyPrint=false` on every Drive call.
+- **R5 and R9** do not show in this session (no pruning happens in it, and the manifest
+  is small), but garbage collection after a prune no longer downloads every manifest,
+  and manifests are written compact.
+
+### Not measured by the harness
+
+- The updater's check (Tauri's plugin, its own HTTP client): one small `latest.json`
+  request a few seconds after start, unchanged by this batch.
+- Achievement lists are fresh in the session, so the start makes no Steam request (R10
+  would only matter for lists older than 7 days).
