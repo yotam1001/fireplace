@@ -2,10 +2,8 @@
 //! artwork stored by earlier versions. Nothing here touches the network.
 
 use super::media::{parse_media_path, MediaRoute};
+use super::test_support::*;
 use super::*;
-use fireplace_core::artwork::testing::MockSteam;
-use fireplace_core::oauth::MemorySecretStore;
-use std::io::Cursor;
 
 struct Rig {
     tmp: tempfile::TempDir,
@@ -13,16 +11,9 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let tmp = tempfile::tempdir().unwrap();
-    let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), KnownDirs::default(), Arc::new(MockSteam::new()), Arc::new(MemorySecretStore::default())));
+    let (tmp, ctx, _) = steam_app(|_| KnownDirs::default());
     ctx.update_settings(&SettingsPatch { auto_artwork: Some(false), ..Default::default() }).unwrap();
     Rig { tmp, ctx }
-}
-
-fn encode(img: image::DynamicImage, format: image::ImageFormat) -> Vec<u8> {
-    let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, format).unwrap();
-    out.into_inner()
 }
 
 fn cover_jpeg(w: u32, h: u32) -> Vec<u8> {

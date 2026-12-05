@@ -1,10 +1,10 @@
 //! Artwork tests. Steam is `MockSteam`; nothing here touches the network.
 
+use super::test_support::*;
 use super::*;
 use fireplace_core::artwork::testing::MockSteam;
 use fireplace_core::artwork::{is_allowed_url, ASSET_BASE};
 use fireplace_core::oauth::MemorySecretStore;
-use std::io::Cursor;
 
 const BG3: u32 = 1086940;
 
@@ -15,25 +15,13 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let tmp = tempfile::tempdir().unwrap();
-    let steam = Arc::new(MockSteam::new());
-    let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), KnownDirs::default(), steam.clone(), Arc::new(MemorySecretStore::default())));
+    let (tmp, ctx, steam) = steam_app(|_| KnownDirs::default());
     Rig { tmp, ctx, steam }
-}
-
-fn jpeg(width: u32, height: u32) -> Vec<u8> {
-    let img = image::RgbImage::from_fn(width, height, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
-    let mut out = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
-    out.into_inner()
 }
 
 /// A logo: opaque in the middle, transparent around it.
 fn png(width: u32, height: u32) -> Vec<u8> {
-    let img = image::RgbaImage::from_fn(width, height, |x, _| image::Rgba([255, 255, 255, if x > width / 4 && x < width * 3 / 4 { 255 } else { 0 }]));
-    let mut out = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
+    encode(image::RgbaImage::from_fn(width, height, |x, _| image::Rgba([255, 255, 255, if x > width / 4 && x < width * 3 / 4 { 255 } else { 0 }])), image::ImageFormat::Png)
 }
 
 fn decode(data_url: &str) -> image::DynamicImage {
@@ -62,23 +50,13 @@ impl Rig {
 
     /// Wait until the artwork worker has nothing queued and nothing in hand.
     fn settle(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while self.ctx.artwork_pending.load(Ordering::SeqCst) > 0 {
-            assert!(Instant::now() < deadline, "the artwork worker never finished");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("the artwork worker to finish", || self.ctx.artwork_pending.load(Ordering::SeqCst) == 0);
         drop(self.ctx.artwork_jobs.lock().unwrap());
     }
 
     fn wait_for_art(&self, id: &str) -> Artwork {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Some(art) = self.game(id).artwork {
-                return art;
-            }
-            assert!(Instant::now() < deadline, "artwork never arrived");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until("the artwork", || self.game(id).artwork.is_some());
+        self.game(id).artwork.unwrap()
     }
 
     /// Steam as it answers for Baldur's Gate 3: search results, and all three images
@@ -338,11 +316,7 @@ fn live_adding_baldurs_gate_3_fetches_its_artwork() {
     let bg3 = add("Baldurs Gate 3");
     let old = add("Half-Life");
     let nonsense = add("Zzqxjv Nonsense Game Xyzzy");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while ctx.game(&bg3.id).unwrap().artwork.is_none() || ctx.game(&old.id).unwrap().artwork.is_none() {
-        assert!(Instant::now() < deadline, "artwork did not arrive");
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    wait_until_within(Duration::from_secs(90), "the artwork", || ctx.game(&bg3.id).unwrap().artwork.is_some() && ctx.game(&old.id).unwrap().artwork.is_some());
     std::thread::sleep(Duration::from_secs(3));
     let art = ctx.game(&bg3.id).unwrap().artwork.unwrap();
     assert_eq!((art.app_id, art.name.as_str()), (BG3, "Baldur's Gate 3"));

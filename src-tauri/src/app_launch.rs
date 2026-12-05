@@ -191,7 +191,7 @@ impl AppCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fireplace_core::oauth::MemorySecretStore;
+    use crate::app::test_support::*;
 
     #[test]
     fn a_system_program_has_a_version_and_a_stable_fingerprint() {
@@ -208,67 +208,33 @@ mod tests {
         assert_eq!(fingerprint(tmp.path()), None, "a folder is not an executable");
     }
 
-    struct Rig {
-        tmp: tempfile::TempDir,
-        ctx: Arc<AppCtx>,
-        exe: PathBuf,
-        saves: PathBuf,
-        id: String,
+    struct Rig(GameRig);
+
+    impl std::ops::Deref for Rig {
+        type Target = GameRig;
+        fn deref(&self) -> &GameRig {
+            &self.0
+        }
     }
 
-    fn text(p: &Path) -> String {
-        p.to_string_lossy().into_owned()
-    }
-
-    /// A game whose "executable" is a copy of cmd.exe running `args`, backed up to a
-    /// local folder.
+    /// A game backed up to a local folder.
     fn rig(args: &str) -> Rig {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let saves = home.join("AppData").join("Roaming").join("Studio").join("Game");
-        fs::create_dir_all(&saves).unwrap();
-        fs::write(saves.join("slot1.sav"), b"level 1").unwrap();
-        let dest = tmp.path().join("dest");
-        fs::create_dir_all(&dest).unwrap();
-        let game_dir = tmp.path().join("games").join("Game");
-        fs::create_dir_all(&game_dir).unwrap();
-        let exe = game_dir.join("game.exe");
-        fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
-        let known = KnownDirs {
-            user_profile: Some(text(&home)),
-            app_data: Some(text(&home.join("AppData").join("Roaming"))),
-            local_app_data: Some(text(&home.join("AppData").join("Local"))),
-            documents: Some(text(&home.join("Documents"))),
-            system_root: std::env::var("SystemRoot").ok(),
-            ..Default::default()
-        };
-        let http: Arc<dyn HttpClient> = Arc::new(fireplace_core::artwork::testing::MockSteam::new());
-        let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), known, http, Arc::new(MemorySecretStore::default())));
-        let patch = SettingsPatch { auto_artwork: Some(false), destination: Some(Destination::Local), local_folder: Some(text(&dest)), ..Default::default() };
-        ctx.update_settings(&patch).unwrap();
-        let game = ctx
-            .add_game(&GameInput { name: "Game".into(), exe_path: text(&exe), args: Some(args.into()), cwd: None, save_folders: Some(vec![text(&saves)]) })
-            .unwrap();
-        Rig { tmp, ctx, exe, saves, id: game.id }
+        Rig(game_rig("Game", args, Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true))
     }
 
     impl Rig {
         /// Launch, then wait for the game to exit and its exit backup to finish.
         fn play(&self, profile: Option<&str>) {
             self.ctx.launch_game_with(&self.id, profile).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
+            wait_until("the game to finish", || {
                 let state = self.ctx.snapshot();
-                if !state.running.contains(&self.id) && !state.busy.contains(&self.id) && self.ctx.artwork_pending.load(Ordering::SeqCst) == 0 {
-                    let backups = self.kinds();
-                    // The exit backup has been recorded once the status is newer than the launch.
-                    if self.ctx.game(&self.id).unwrap().last_backup.is_some() && !backups.is_empty() {
-                        break;
-                    }
-                }
-                assert!(Instant::now() < deadline, "the game never finished");
-                std::thread::sleep(Duration::from_millis(25));
-            }
+                // The exit backup has been recorded once the status is newer than the launch.
+                !state.running.contains(&self.id)
+                    && !state.busy.contains(&self.id)
+                    && self.ctx.artwork_pending.load(Ordering::SeqCst) == 0
+                    && self.ctx.game(&self.id).unwrap().last_backup.is_some()
+                    && !self.kinds().is_empty()
+            });
             // Let the session's own thread finish its bookkeeping.
             std::thread::sleep(Duration::from_millis(200));
         }

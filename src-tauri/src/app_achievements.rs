@@ -50,7 +50,6 @@ pub enum PopupKind {
     Complete,
 }
 
-/// Which chime is played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Chime {
@@ -336,7 +335,6 @@ impl AppCtx {
         }
     }
 
-    /// The pop-up window takes what is waiting.
     pub fn take_popups(&self) -> Vec<Popup> {
         self.popups.lock().unwrap().drain(..).collect()
     }

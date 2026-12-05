@@ -30,7 +30,6 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const ERROR_ELEVATION_REQUIRED: u32 = 740;
 
-/// A running game we can wait on.
 pub enum Running {
     /// Started directly. The job object (when it could be set up) also covers child
     /// processes, so a small launcher stub handing over to the real game is still tracked.
@@ -60,7 +59,6 @@ pub struct ProcessRef {
     pub created: u64,
 }
 
-/// The ids of every process currently in a job.
 fn job_process_ids(job: &OwnedHandle) -> Vec<u32> {
     #[repr(C)]
     struct IdList {
@@ -216,7 +214,6 @@ fn still_running(process: &OwnedHandle) -> bool {
     state == WAIT_TIMEOUT
 }
 
-/// Where a process's program file is.
 fn image_path(process: &OwnedHandle) -> Option<String> {
     let mut buffer = vec![0u16; 4096];
     let mut len = buffer.len() as u32;
@@ -388,7 +385,6 @@ impl Running {
         (!processes.is_empty()).then_some(Stopper { job, processes })
     }
 
-    /// Block until the game has exited.
     #[cfg(test)]
     pub fn wait(self) {
         self.wait_ticking(Duration::from_secs(30), |_| {});
@@ -429,7 +425,6 @@ impl Running {
         let mut next_tick = Duration::from_secs(2).min(every);
         let mut since_tick = Duration::ZERO;
         loop {
-            // Running while any process being followed is, or anything is left in the job.
             let running = self.handles().into_iter().any(still_running) || self.job().is_some_and(|j| active_processes(j).is_some_and(|n| n > 0));
             if !running {
                 return;
@@ -455,6 +450,7 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::wait_until_within;
     use std::time::Instant;
 
     fn cmd_exe() -> String {
@@ -725,10 +721,7 @@ mod tests {
         assert!(matches!(&running, Running::Child { job: Some(_), .. }));
         // What happens when Fireplace exits mid-game: every handle, the job's included, is closed.
         drop(running);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !dir.path().join("survived.txt").exists() {
-            assert!(Instant::now() < deadline, "the game was killed when its job handle was closed");
-            std::thread::sleep(Duration::from_millis(200));
-        }
+        // Timing out here means the game was killed when its job handle was closed.
+        wait_until_within(Duration::from_secs(15), "the game to finish on its own", || dir.path().join("survived.txt").exists());
     }
 }

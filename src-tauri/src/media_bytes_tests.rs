@@ -14,11 +14,11 @@
 //! Steam downloads (`<app id>\library_600x900_2x.jpg`, `library_hero.jpg`, `logo.png`),
 //! which then go through the app's real download pipeline.
 
+use super::test_support::*;
 use super::*;
 use fireplace_core::achievements::SteamAchievement;
 use fireplace_core::artwork::testing::MockSteam;
 use fireplace_core::oauth::MemorySecretStore;
-use std::io::Cursor;
 
 const GAMES: usize = 10;
 const ACHIEVEMENTS: usize = 40;
@@ -27,12 +27,6 @@ const PAGES_OPENED: usize = 3;
 /// Base64 data URL as it crossed IPC: a JSON string.
 fn data_url_bytes(mime: &str, bytes: &[u8]) -> u64 {
     (art::data_url(mime, bytes).len() + 2) as u64
-}
-
-fn encode(img: image::DynamicImage, format: image::ImageFormat) -> Vec<u8> {
-    let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, format).unwrap();
-    out.into_inner()
 }
 
 /// Something like a picture: soft gradients, shapes and a little grain, so the encoders
@@ -116,9 +110,7 @@ fn reference_session_media_and_state_bytes() {
     let (downloaded, kind) = downloads();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
-    let text = |p: &Path| p.to_string_lossy().into_owned();
-    let known = KnownDirs { user_profile: Some(text(&home)), app_data: Some(text(&home.join("AppData").join("Roaming"))), ..Default::default() };
-    let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), known, Arc::new(MockSteam::new()), Arc::new(MemorySecretStore::default())));
+    let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), known_dirs(&home), Arc::new(MockSteam::new()), Arc::new(MemorySecretStore::default())));
     let dest = tmp.path().join("dest");
     fs::create_dir_all(&dest).unwrap();
     ctx.update_settings(&SettingsPatch {
@@ -290,12 +282,13 @@ fn reference_session_media_and_state_bytes() {
 }
 
 fn flush(ctx: &Arc<AppCtx>) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while ctx.queue.count() > 0 || !ctx.snapshot().uploading.is_empty() {
-        let _ = ctx.flush_uploads();
-        assert!(Instant::now() < deadline, "uploads never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until_within(Duration::from_secs(60), "the uploads", || {
+        let done = ctx.queue.count() == 0 && ctx.snapshot().uploading.is_empty();
+        if !done {
+            let _ = ctx.flush_uploads();
+        }
+        done
+    });
 }
 
 fn dir_size(dir: &Path) -> u64 {
