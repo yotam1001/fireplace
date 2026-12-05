@@ -8,6 +8,8 @@ import { GameActionsProvider } from './components/GameActions'
 import { UnlockToasts } from './components/Achievements'
 import { GameDetail, type GameTab } from './components/GameDetail'
 import { Library } from './components/Library'
+import { LibraryFindings } from './components/LibraryFindings'
+import { SpottedNoticeActions } from './components/Spotted'
 import { Onboarding } from './components/Onboarding'
 import { SavesPage } from './components/SavesPage'
 import { SettingsPage } from './components/SettingsPage'
@@ -21,7 +23,7 @@ import { useAppState } from './lib/appState'
 import { getPrefs, setPrefs as writePrefs, usePrefs } from './lib/prefs'
 import { noticeTone } from './lib/notices'
 import { retainProgress } from './lib/progress'
-import type { AppState, Game } from './types'
+import type { AppState, Game, ScanCandidate } from './types'
 
 export type View = { kind: 'library' } | { kind: 'game'; id: string } | { kind: 'saves' } | { kind: 'settings' } | { kind: 'welcome' }
 
@@ -54,6 +56,8 @@ function Shell() {
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState<string | null>(null)
   const [scanning, setScanning] = useState<string | null>(null)
+  // A watched folder's new games, found already: the scan checklist opens with them instead of scanning again.
+  const [scanPreset, setScanPreset] = useState<ScanCandidate[] | undefined>(undefined)
   const [morphId, setMorphId] = useState<string | null>(null)
   const [startDialog, setStartDialog] = useState<{ kind: 'edit' | 'artwork' | 'remove' | 'stop'; id: string } | undefined>(undefined)
   const [restoreOnOpen, setRestoreOnOpen] = useState(false)
@@ -235,8 +239,15 @@ function Shell() {
   const addByScan = () =>
     guard(async () => {
       const folder = await withPicker(() => api.pickFolder('Choose the folder that holds your games'))
-      if (folder) setScanning(folder)
+      if (folder) {
+        setScanPreset(undefined)
+        setScanning(folder)
+      }
     })
+  const reviewFolder = (folder: string, candidates: ScanCandidate[]) => {
+    setScanPreset(candidates)
+    setScanning(folder)
+  }
 
   const onQuery = (q: string) => {
     setQuery(q)
@@ -267,6 +278,7 @@ function Shell() {
         {!welcome && <Sidebar games={games} state={state} view={view} query={query} collapsed={collapsed} attentionCount={attention} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
         <main className="main" ref={mainRef} tabIndex={-1}>
           <Notices state={state} onOpen={openGame} welcome={welcome} />
+          {view.kind === 'library' && <LibraryFindings state={state} onReview={reviewFolder} />}
           {view.kind === 'welcome' && (
             <Onboarding
               state={state}
@@ -285,14 +297,14 @@ function Shell() {
         </main>
         {/* Unlocks are announced by the pop-up over the game; this toast only stands in when that is off. */}
         <UnlockToasts games={state.games} onOpen={openAchievements} enabled={state.settings.achievementPopups === false} />
-        <Adding exePath={adding} folder={scanning} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
+        <Adding exePath={adding} folder={scanning} preset={scanPreset} watched={state.settings.watchedFolders} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
       </div>
     </GameActionsProvider>
   )
 }
 
 /** The two ways in: one executable, or a scanned folder. Both dialogs offer each game's detected save folder themselves. */
-function Adding(props: { exePath: string | null; folder: string | null; welcome: boolean; onDoneAdding: () => void; onDoneScanning: () => void; onOpen: (id: string) => void }) {
+function Adding(props: { exePath: string | null; folder: string | null; preset?: ScanCandidate[]; watched?: string[]; welcome: boolean; onDoneAdding: () => void; onDoneScanning: () => void; onOpen: (id: string) => void }) {
   return (
     <>
       {props.exePath && (
@@ -309,6 +321,8 @@ function Adding(props: { exePath: string | null; folder: string | null; welcome:
       {props.folder && (
         <ScanDialog
           folder={props.folder}
+          preset={props.preset}
+          watched={props.watched}
           onClose={props.onDoneScanning}
           onImported={() => props.onDoneScanning()}
         />
@@ -342,6 +356,7 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
             </div>
             <div className="notice-action">
               {n.kind === 'restoreRecoveryFailed' && n.gameId && <AbandonRestore gameId={n.gameId} />}
+              {n.kind === 'savesSpotted' && game && <SpottedNoticeActions game={game} state={state} />}
               {game && (
                 <button className="btn btn-small" onClick={() => onOpen(game.id)}>
                   Open

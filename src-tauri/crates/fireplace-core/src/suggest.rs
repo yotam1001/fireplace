@@ -92,7 +92,7 @@ pub fn name_match_score(folder_name: &str, game_names: &[String]) -> i32 {
 
 /// Folders in the usual locations that belong to Windows, vendors or tools, never to one
 /// game, whatever a game's name happens to contain.
-fn is_generic_dir(name: &str) -> bool {
+pub(crate) fn is_generic_dir(name: &str) -> bool {
     const GENERIC: [&str; 24] = [
         "microsoft", "windows", "packages", "programs", "temp", "tmp", "google", "mozilla", "nvidia", "nvidia corporation", "amd", "intel",
         "apple", "adobe", "steam", "unity", "unrealengine", "crashdumps", "d3dscache", "comms", "publishers", "virtualstore", "connecteddevicesplatform", "cache",
@@ -100,7 +100,7 @@ fn is_generic_dir(name: &str) -> bool {
     GENERIC.contains(&name.to_ascii_lowercase().as_str())
 }
 
-fn is_save_dir_name(name: &str) -> bool {
+pub(crate) fn is_save_dir_name(name: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"(?i)^(saves?|save ?games?|saved ?games?|save ?data|saved|profiles?|user ?data)$").expect("static regex")

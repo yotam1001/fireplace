@@ -1,0 +1,38 @@
+/* Library findings (watched folders): one quiet line per finding above the library. */
+.library-findings {
+  padding-bottom: 0;
+}
+.notice-quiet {
+  background: var(--ink-2);
+  border-color: var(--line-2);
+}
+.notice-quiet > .icon {
+  color: var(--text-3);
+}
+.finding {
+  align-items: center;
+  padding: 6px 8px 6px 14px;
+}
+.finding-body {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2) var(--s3);
+  min-width: 0;
+}
+.finding-body p {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.finding-body strong {
+  color: var(--text);
+}
+.finding-sub {
+  margin-left: var(--s6);
+}
+.scan-watch {
+  margin-top: var(--s3);
+}

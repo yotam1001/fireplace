@@ -15,6 +15,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
 
 use super::*;
+use crate::shortcuts;
 
 /// The longest the program run before a game is waited for. After that the game is
 /// started anyway (the program keeps running).
@@ -186,7 +187,59 @@ impl AppCtx {
         self.emit();
         Ok(game)
     }
+
+    /// A shortcut that plays the game through Fireplace (`fireplace` is this app's
+    /// executable). Its icon is the game's executable's, or else its Steam icon.
+    pub(crate) fn shortcut_for(&self, id: &str, fireplace: &Path) -> Result<shortcuts::Link> {
+        let game = self.game(id)?;
+        let steam_icon = self.art_dir(id).join(crate::art::ArtKind::Icon.file_name());
+        let icon = if !game.exe_path.is_empty() && Path::new(&game.exe_path).is_file() {
+            Some((PathBuf::from(&game.exe_path), 0))
+        } else {
+            let ico = self.data_dir.join("shortcut-icons").join(format!("{id}.ico"));
+            let made = fs::read(&steam_icon).ok().and_then(|b| shortcuts::ico_from_image(&b)).is_some_and(|bytes| {
+                fs::create_dir_all(self.data_dir.join("shortcut-icons")).is_ok() && fireplace_core::fsutil::write_atomic(&ico, &bytes).is_ok()
+            });
+            made.then_some((ico, 0))
+        };
+        Ok(shortcuts::Link { target: fireplace.to_path_buf(), args: format!("{} {id}", shortcuts::PLAY_FLAG), icon, description: format!("Play {} with Fireplace", game.name) })
+    }
+
+    pub fn create_shortcut(&self, id: &str, place: shortcuts::Place) -> Result<String> {
+        let exe = std::env::current_exe().map_err(|e| Error::Other(format!("Could not find Fireplace's own program file: {e}")))?;
+        let link = self.shortcut_for(id, &exe)?;
+        let dir = shortcuts::folder(place).map_err(Error::Other)?;
+        let path = shortcuts::place_link(&dir, &self.game(id)?.name, &link).map_err(Error::Other)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// A start from a shortcut (`--play <id>`). `false` when the game could not be
+    /// started: a notice then says why, and the caller shows the window.
+    pub fn play_from_shortcut(self: &Arc<Self>, id: &str) -> bool {
+        let started = match self.game(id) {
+            Err(_) => Err(Error::validation("That shortcut is for a game that is no longer in your library. You can delete the shortcut.")),
+            Ok(_) => self.launch_game_with(id, None),
+        };
+        match started {
+            Ok(()) => true,
+            Err(e) => {
+                let game = self.game(id).ok();
+                self.notify(SHORTCUT_FAILED, game.as_ref().map(|g| g.id.as_str()), e.to_string());
+                self.emit();
+                false
+            }
+        }
+    }
+
+    /// Started only to play from a shortcut: once the game's session (and its backup)
+    /// is over, exit, as if the window had been closed. Opening the window cancels it.
+    pub fn exit_after_session(&self) {
+        self.close_requested.store(true, Ordering::SeqCst);
+        self.exit_if_closing();
+    }
 }
+
+pub(crate) const SHORTCUT_FAILED: &str = "shortcutFailed";
 
 #[cfg(test)]
 mod tests {
@@ -341,4 +394,35 @@ mod tests {
         assert!(r.ctx.set_launch_options(&r.id, &[], Some(&bad)).is_err());
         assert_eq!(r.ctx.game(&r.id).unwrap().pre_launch.unwrap().exe_path, text(&tool));
     }
+
+    #[test]
+    fn a_shortcut_plays_through_fireplace_and_one_for_a_removed_game_explains_itself() {
+        let rig = game_rig("Ember Tide", "/c exit", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        let fireplace = PathBuf::from(std::env::var("ComSpec").unwrap());
+        let link = rig.ctx.shortcut_for(&rig.id, &fireplace).unwrap();
+        assert_eq!(link.icon, Some((rig.exe.clone(), 0)), "the game's own icon");
+        // Written into a temporary folder (never the real Desktop) and read back.
+        let path = shortcuts::place_link(rig.tmp.path(), "Ember Tide", &link).unwrap();
+        let back = shortcuts::read_link(&path).unwrap();
+        assert!(shortcuts::same_file(&back.target, &fireplace), "{back:?}");
+        assert_eq!(shortcuts::play_request(back.args.split(' ').map(String::from)), Some(rig.id.clone()));
+
+        assert!(rig.ctx.play_from_shortcut(&rig.id));
+        wait_until("the session to end", || !rig.running() && rig.backups().len() == 1);
+
+        // No executable any more: the Steam icon, as an .ico Fireplace keeps.
+        fs::create_dir_all(rig.ctx.art_dir(&rig.id)).unwrap();
+        fs::write(rig.ctx.art_dir(&rig.id).join(crate::art::ArtKind::Icon.file_name()), jpeg(32, 32)).unwrap();
+        fs::remove_file(&rig.exe).unwrap();
+        let (ico, _) = rig.ctx.shortcut_for(&rig.id, &fireplace).unwrap().icon.unwrap();
+        assert!(ico.starts_with(rig.ctx.data_dir()) && fs::read(&ico).unwrap().starts_with(&[0, 0, 1, 0]));
+
+        rig.ctx.remove_game(&rig.id).unwrap();
+        assert!(!rig.ctx.play_from_shortcut(&rig.id));
+        let notices = rig.ctx.snapshot().notices;
+        assert_eq!(notices.len(), 1);
+        assert_eq!((notices[0].kind, notices[0].game_id.as_deref()), (SHORTCUT_FAILED, None));
+        assert!(notices[0].message.contains("no longer in your library"), "{}", notices[0].message);
+    }
 }
+

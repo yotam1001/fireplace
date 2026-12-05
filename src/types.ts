@@ -164,6 +164,8 @@ export interface Settings {
   sessionBackups: boolean
   /** Minutes between those backups (10-240). Default 30. */
   sessionBackupMinutes: number
+  /** Folders looked through at start (and on request) for new games. Left out while empty. */
+  watchedFolders?: string[]
 }
 
 /** A newer Fireplace found on the release page. */
@@ -229,7 +231,7 @@ export interface Notice {
    * changed, or the user gave up on it); the older files were set aside. restoreRecoveryFailed: it could not
    * be undone yet and the game is held (offer `api.abandonInterruptedRestore`).
    */
-  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed' | 'sessionBackupFailed' | 'queuedBackupIncomplete' | 'queuedBackupHeld' | 'cleanupBlocked'
+  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed' | 'sessionBackupFailed' | 'queuedBackupIncomplete' | 'queuedBackupHeld' | 'cleanupBlocked' | 'savesSpotted' | 'shortcutFailed'
   gameId: string | null
   message: string
   /** A technical detail shown smaller, under the message (a file's path, say). */
@@ -256,7 +258,20 @@ export interface AppState {
   destinationReady: boolean
   /** The number of the last change event this state includes. */
   seq: number
+  /** Folders a game with no save folder wrote to while it ran, best first, by game id. Left out while empty. */
+  spottedSaves?: Record<string, SaveSuggestion[]>
+  /** New games in watched folders and games whose executable is gone. Left out while there are none. */
+  libraryCheck?: LibraryCheck
 }
+
+export interface LibraryCheck {
+  newGames: { folder: string; candidates: ScanCandidate[] }[]
+  /** Ids of games whose executable is gone. */
+  missing: string[]
+  checking: boolean
+}
+
+export type ShortcutPlace = 'desktop' | 'startMenu'
 
 /** `games-changed`: games that changed (sent whole), ids removed, and the full order when it changed. */
 export interface GamesChanged {

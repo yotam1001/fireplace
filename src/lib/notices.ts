@@ -11,6 +11,7 @@ export function noticeTone(kind: Notice['kind']): 'info' | 'warn' | 'error' {
     case 'queuedBackupIncomplete':
     case 'queuedBackupHeld':
     case 'cleanupBlocked':
+    case 'shortcutFailed':
       return 'warn'
     default:
       return 'info'

@@ -119,6 +119,22 @@ pub fn clean_export_folder(value: &str, known: &KnownDirs) -> Result<String> {
     Ok(s)
 }
 
+/// Library folders to look through for new games: absolute folders on a lettered drive,
+/// each once, at most 20.
+pub fn clean_watched_folders(value: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for v in value {
+        let folder = clean_abs_path(v, "Watched folder", false)?;
+        if !out.iter().any(|o| paths::same_path(o, &folder)) {
+            out.push(folder);
+        }
+    }
+    if out.len() > 20 {
+        return Err(Error::validation("Up to 20 folders can be watched."));
+    }
+    Ok(out)
+}
+
 pub fn clean_exe_path(value: &str) -> Result<String> {
     let s = clean_abs_path(value, "Executable path", false)?;
     if !s.to_lowercase().ends_with(".exe") {
@@ -223,6 +239,9 @@ pub fn apply_settings_patch(current: &Settings, patch: &SettingsPatch) -> Result
             return Err(Error::validation("Minutes between backups during a session must be between 10 and 240."));
         }
         next.session_backup_minutes = v;
+    }
+    if let Some(v) = &patch.watched_folders {
+        next.watched_folders = clean_watched_folders(v)?;
     }
     if let Some(v) = &patch.gdrive_client_id {
         let s = clean_string(v, "Client ID", 300, true)?;
@@ -831,6 +850,18 @@ mod tests {
         assert!(apply_settings_patch(&Settings::default(), &SettingsPatch { local_folder: Some("\\\\nas\\backups".into()), ..Default::default() }).is_err());
         assert!(apply_settings_patch(&Settings::default(), &SettingsPatch { local_folder: Some("\\\\?\\D:\\Backups".into()), ..Default::default() }).is_err());
         assert!(apply_settings_patch(&Settings::default(), &SettingsPatch { local_folder: Some("D:\\Backups".into()), ..Default::default() }).is_ok());
+    }
+
+    #[test]
+    fn watched_folders_are_absolute_local_folders_listed_once() {
+        let watch = |folders: &[&str]| apply_settings_patch(&Settings::default(), &SettingsPatch { watched_folders: Some(folders.iter().map(|f| f.to_string()).collect()), ..Default::default() });
+        assert_eq!(watch(&["D:/Games/", "d:\\games", "E:\\More"]).unwrap().watched_folders, vec!["D:\\Games".to_string(), "E:\\More".to_string()]);
+        for bad in ["\\\\nas\\games", "Games", "D:\\Games\\..\\x", "\\\\?\\D:\\Games"] {
+            assert!(watch(&[bad]).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..21).map(|i| format!("D:\\G{i}")).collect();
+        assert!(watch(&many.iter().map(String::as_str).collect::<Vec<_>>()).is_err());
+        assert!(watch(&[]).unwrap().watched_folders.is_empty());
     }
 
     #[test]
