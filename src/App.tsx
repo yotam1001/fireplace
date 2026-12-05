@@ -365,9 +365,7 @@ function Notices({ state, onOpen, welcome, viewing }: { state: AppState; onOpen:
               {n.kind === 'restoreRecoveryFailed' && n.gameId && <AbandonRestore gameId={n.gameId} />}
               {n.kind === 'savesSpotted' && game && <SpottedNoticeActions game={game} state={state} />}
               {n.kind === 'newerSaveHeld' && game && (
-                <button className="btn btn-small btn-primary" onClick={() => actions.play(game.id)}>
-                  Play…
-                </button>
+                <HeldPlayButton gameId={game.id} />
               )}
               {game && game.id !== viewing && (
                 <button className="btn btn-small" onClick={() => onOpen(game.id)}>
@@ -442,5 +440,33 @@ export function App() {
     <ToastProvider>
       <Shell />
     </ToastProvider>
+  )
+}
+
+/**
+ * "Play…" on a start held back for a newer save on another PC. The newer save is looked for again
+ * here, and strictly: if that look fails the game is not started (Play would treat a failed look as
+ * "nothing newer"), so the hold can never turn into starting over the newer save unasked.
+ */
+function HeldPlayButton({ gameId }: { gameId: string }) {
+  const actions = useGameActions()
+  const notify = useToast()
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true)
+    try {
+      const newer = await api.checkNewerSave(gameId)
+      if (newer) actions.offerNewer(gameId, newer)
+      else actions.play(gameId)
+    } catch (e) {
+      notify('error', `Could not check for a newer save, so the game was not started: ${errorText(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <button className="btn btn-small btn-primary" onClick={() => void go()} disabled={busy}>
+      Play…
+    </button>
   )
 }

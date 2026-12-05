@@ -231,8 +231,9 @@ fn overlapped(handle: HANDLE, limit: Option<Duration>, start: impl FnOnce(*mut O
                 if WaitForSingleObject(ov.hEvent, millis) != WAIT_OBJECT_0 {
                     let _ = CancelIoEx(handle, Some(&ov));
                     let mut moved = 0u32;
-                    let _ = GetOverlappedResult(handle, &ov, &mut moved, true);
-                    return None;
+                    // It may have finished just as it was cancelled: then it did happen,
+                    // and saying otherwise would lose (or repeat) a hand-over.
+                    return GetOverlappedResult(handle, &ov, &mut moved, true).is_ok().then_some(moved);
                 }
             }
         }

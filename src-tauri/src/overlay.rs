@@ -104,7 +104,8 @@ fn show_more(app: &AppHandle, window: &WebviewWindow, corner: PopupCorner, repos
 /// wanted; this only notes it and returns. The window is destroyed on a thread of its
 /// own, in turn with any window being made, unless a pop-up queued meanwhile kept it.
 pub fn close(app: &AppHandle) {
-    if app.get_webview_window(LABEL).is_none() {
+    // Already on its way out: a second request must not turn it back into "wanted".
+    if app.get_webview_window(LABEL).is_none() || phase() == Phase::Destroying {
         return;
     }
     set_phase(Phase::CloseWanted);
