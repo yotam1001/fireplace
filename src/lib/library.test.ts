@@ -119,6 +119,8 @@ describe('generated art', () => {
     expect(mix('#000000', '#ffffff', 0.5)).toBe('#808080')
     expect(titleScale('Owl Hours')).toBe('xl')
     expect(titleScale('Mossgate')).toBe('l')
+    // An 11-letter word with wide letters must step down so it never breaks mid-word.
+    expect(titleScale('Glimmerwood')).toBe('s')
     expect(titleScale('Antikytheria_Supercalifragilistic_DirectorsCut')).toBe('xs')
   })
 })

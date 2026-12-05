@@ -91,7 +91,7 @@ export function titleScale(name: string): 'xl' | 'l' | 'm' | 's' | 'xs' {
   const longestWord = name.split(/\s+/).reduce((m, w) => Math.max(m, w.length), 0)
   if (n <= 9 && longestWord <= 7) return 'xl'
   if (n <= 18 && longestWord <= 9) return 'l'
-  if (n <= 30 && longestWord <= 12) return 'm'
-  if (n <= 48 && longestWord <= 16) return 's'
+  if (n <= 30 && longestWord <= 10) return 'm'
+  if (n <= 48 && longestWord <= 13) return 's'
   return 'xs'
 }
