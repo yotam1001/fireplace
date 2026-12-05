@@ -273,7 +273,8 @@ fn plain_name(text: &str, fallback: &str) -> String {
 
 /// `<game> <date> <time>` for an export, from the backup's own time.
 fn export_name(game: &Game, created_at: &str) -> String {
-    let when = DateTime::parse_from_rfc3339(created_at).map(|t| t.with_timezone(&Utc).format("%Y-%m-%d %H%M").to_string()).unwrap_or_else(|_| "backup".into());
+    // In this PC's own time, as the timeline shows it.
+    let when = DateTime::parse_from_rfc3339(created_at).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H%M").to_string()).unwrap_or_else(|_| "backup".into());
     format!("{} {when}", plain_name(&game.name, "Game"))
 }
 
@@ -410,6 +411,16 @@ fn write_zip(root: &Path, out: &Path) -> Result<()> {
     let mut zip = zip::ZipWriter::new(io::BufWriter::new(File::create(out)?));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
     for e in &collected.entries {
+        // Each file keeps its own last-modified time (local time, as zip tools show it).
+        let stamped = fs::metadata(&e.abs).ok().and_then(|m| m.modified().ok()).and_then(|t| {
+            use chrono::{Datelike, Timelike};
+            let t = DateTime::<chrono::Local>::from(t);
+            zip::DateTime::from_date_and_time(t.year().try_into().ok()?, t.month() as u8, t.day() as u8, t.hour() as u8, t.minute() as u8, t.second() as u8).ok()
+        });
+        let options = match stamped {
+            Some(at) => options.last_modified_time(at),
+            None => options,
+        };
         zip.start_file(e.rel.as_str(), options).map_err(|e| Error::Other(format!("Could not write the zip: {e}")))?;
         io::copy(&mut BufReader::new(File::open(&e.abs)?), &mut zip)?;
     }

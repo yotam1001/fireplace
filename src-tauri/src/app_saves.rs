@@ -257,7 +257,6 @@ impl AppCtx {
         }))
     }
 
-    #[cfg(test)]
     pub fn set_session_timing(&self, timing: SessionTiming) {
         *self.session_timing.lock().unwrap() = timing;
     }

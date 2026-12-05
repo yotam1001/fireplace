@@ -81,6 +81,7 @@ pub fn run() {
             // Secrets live in Windows Credential Manager, which is shared by everything this
             // Windows user runs. An overridden data folder gets its own entries there, so
             // trying things out can never touch the real app's Google sign-in.
+            let trial_copy = data_dir_override.is_some();
             let (data_dir, secrets) = match data_dir_override {
                 Some(dir) => {
                     let secrets = secrets::CredentialManagerStore::for_data_dir(&dir);
@@ -97,6 +98,17 @@ pub fn run() {
             }
             let ctx = Arc::new(AppCtx::new(data_dir, known, Arc::new(UreqClient::new()), Arc::new(secrets)));
             ctx.attach(app.handle().clone());
+            // A trial copy (own data folder) may shorten the wait between backups during
+            // play, to see them happen: FIREPLACE_SESSION_SECONDS=60. Never the real app.
+            if trial_copy {
+                if let Some(secs) = std::env::var("FIREPLACE_SESSION_SECONDS").ok().and_then(|s| s.parse::<u64>().ok()).filter(|s| (10..=3600).contains(s)) {
+                    ctx.set_session_timing(app::saves::SessionTiming {
+                        poll: std::time::Duration::from_secs(2),
+                        quiet: std::time::Duration::from_secs((secs / 2).min(60)),
+                        interval: Some(std::time::Duration::from_secs(secs)),
+                    });
+                }
+            }
             // Before anything else touches the library: undo restores that were cut
             // short, and settle play sessions that were open when the app last stopped.
             ctx.startup();
