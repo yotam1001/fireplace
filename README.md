@@ -143,6 +143,25 @@ are and still list, restore and count towards retention.
     on its page, and under a "100%" filter in the library, with a pop-up of its own when it
     happens. The badge stays if the achievement files later go (a reinstall, another PC); a
     game update that adds achievements takes it away until those are earned too.
+13. **Saves spotted after play.** Play a game that has no save folder yet and Fireplace
+    compares the usual save places (Documents, My Games, Saved Games, AppData, emulator
+    folders, the game's folder) before and after the session. The folders the game created
+    or wrote saves to are offered ("Spotted saves from your session of …"), on the game page
+    and as a notice: **Use and back up now** sets the folder and takes the first backup;
+    nothing is set up by itself. Caches, logs, crash dumps and browser or launcher folders
+    are left out, and the look is capped at a few seconds.
+14. **Shortcuts that go through Fireplace.** Manage, **Create desktop shortcut** or **Add
+    to Start menu**: the shortcut starts the game through Fireplace, so the session is timed
+    and the saves are backed up however you start it. If Fireplace is already open, it
+    starts the game without bringing its window up; if not, it waits in the notification
+    area while you play and closes once the exit backup is done. A shortcut to a game you
+    have since removed says so.
+15. **Watched library folders.** Settings, Library & artwork: folders Fireplace looks
+    through when it starts (and on **Check now**) for games not in your library yet, also
+    offered as "Watch this folder" when you scan one. Fireplace also checks that every
+    game's executable is still there. The library then shows one quiet line per finding,
+    "2 new games in D:\Games — Review" (the scan checklist, ready) or "1 game's executable
+    is missing — Find it / Remove", each dismissable for good.
 
 **Redesigned**
 

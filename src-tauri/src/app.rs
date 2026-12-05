@@ -82,6 +82,12 @@ pub struct AppState {
     /// The number of the last state event this state includes (see `app_deltas.rs`).
     /// Only meaningful in the answer to `get_state`.
     pub seq: u64,
+    /// Folders a game with no save folder wrote to while it ran, by game id (`app_spotted.rs`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub spotted_saves: BTreeMap<String, Vec<SaveSuggestion>>,
+    /// New games in watched folders and missing executables (`app_watch.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_check: Option<watch::LibraryCheck>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -242,6 +248,8 @@ pub struct AppCtx {
     session_timing: Mutex<saves::SessionTiming>,
     /// Notices that are said once per run (`kind:game key`), however often their cause recurs.
     told_once: Mutex<HashSet<String>>,
+    spots: spotted::Spots,
+    watch: watch::LibraryWatch,
     /// Tests: run right before a restore or delete claims the game.
     #[cfg(test)]
     before_claim: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -453,6 +461,8 @@ impl AppCtx {
             machine: saves::load_machine(&data_dir_for_machine),
             session_timing: Mutex::new(saves::SessionTiming::default()),
             told_once: Mutex::new(HashSet::new()),
+            spots: spotted::Spots::load(&data_dir_for_machine),
+            watch: watch::LibraryWatch::load(&data_dir_for_machine),
             #[cfg(test)]
             before_claim: Mutex::new(None),
         }
@@ -605,6 +615,7 @@ impl AppCtx {
         for game in &mut games {
             game.pending_uploads = stats.get(&game.backup_key).map_or(0, |(count, _)| *count as u32);
         }
+        let library_check = Some(self.watch.view(&games)).filter(|c| !c.is_empty());
         let queue_warning = (!destination_ready && queue_bytes > self.queue_warning_bytes.load(Ordering::SeqCst)).then(|| {
             format!(
                 "{} of backups are waiting on this PC because {}. They are kept (up to {} per game), but nothing is protected off this PC until they can be sent.",
@@ -631,6 +642,8 @@ impl AppCtx {
             notices: self.notices.lock().unwrap().clone(),
             destination_ready,
             seq: 0,
+            spotted_saves: self.spots.all(),
+            library_check,
         }
     }
 
@@ -952,6 +965,9 @@ impl AppCtx {
         // Held (when the saves move) until the change is stored, so nothing can start in between.
         let game = self.library.lock().unwrap().update(id, patch)?;
         drop(activity);
+        if !game.save_folders.is_empty() {
+            self.forget_spotted(id);
+        }
         let game = if !paths::same_path(&before.exe_path, &game.exe_path) {
             let _ = fs::remove_file(self.icon_path(id));
             self.note_steam_app(game)
@@ -983,6 +999,7 @@ impl AppCtx {
             self.remove_art_files(id);
         }
         self.history.remove(id);
+        self.forget_spotted(id);
         self.emit();
         Ok(())
     }
@@ -1117,10 +1134,12 @@ impl AppCtx {
             }
             activity.running.insert(id.to_string(), RunningGame { started_at, stopper: None });
         }
+        self.watch_for_saves(&game);
         let started = self.run_pre_launch(&game).and_then(|()| launch::launch(&spec.exe_path, &spec.args, &spec.cwd).map_err(Error::Other));
         let process = match started {
             Ok(process) => process,
             Err(e) => {
+                self.stop_watching_for_saves(id);
                 self.activity.lock().unwrap().running.remove(id);
                 self.activity_changed.notify_all();
                 return Err(e);
@@ -1188,6 +1207,9 @@ impl AppCtx {
         if backing_up {
             // The outcome, including any failure, is recorded on the game and shown in the UI.
             let _ = self.backup_claimed(id, BackupKind::Auto, claim);
+        }
+        if !has_saves {
+            self.spot_saves(id, started_at);
         }
         self.activity.lock().unwrap().settling -= 1;
         self.activity_changed.notify_all();
@@ -2642,6 +2664,10 @@ pub mod import;
 pub(crate) mod saves;
 #[path = "app_launch.rs"]
 pub mod launching;
+#[path = "app_spotted.rs"]
+pub mod spotted;
+#[path = "app_watch.rs"]
+pub mod watch;
 
 #[cfg(test)]
 #[path = "test_support.rs"]

@@ -299,6 +299,9 @@ pub struct Settings {
     /// Minutes between backups during a session, when `session_backups` is on.
     #[serde(default = "default_session_minutes", skip_serializing_if = "is_default_session_minutes")]
     pub session_backup_minutes: u32,
+    /// Folders looked through at start (and on request) for games not in the library yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watched_folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +363,7 @@ impl Default for Settings {
             achievement_popup_corner: PopupCorner::BottomRight,
             session_backups: false,
             session_backup_minutes: 30,
+            watched_folders: Vec::new(),
         }
     }
 }
@@ -382,6 +386,7 @@ pub struct SettingsPatch {
     pub achievement_popup_corner: Option<PopupCorner>,
     pub session_backups: Option<bool>,
     pub session_backup_minutes: Option<u32>,
+    pub watched_folders: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -399,7 +404,7 @@ pub struct ScanCandidate {
     pub folder_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSuggestion {
     pub path: String,
@@ -544,7 +549,7 @@ pub struct LaunchCommandInput {
 }
 
 /// How a save-folder suggestion was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SuggestionKind {
     /// A Steam emulator's per-app folder for this game's app id.
@@ -557,7 +562,7 @@ pub enum SuggestionKind {
     GameFolder,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
     Low,

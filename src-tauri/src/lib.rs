@@ -11,6 +11,7 @@ mod logging;
 mod overlay;
 mod secrets;
 mod sessions;
+mod shortcuts;
 mod tray;
 mod updates;
 
@@ -44,7 +45,9 @@ pub fn run() {
     // window and stop here. Two copies would fight over the library, the upload
     // queue and the running game.
     let data_dir_override = std::env::var("FIREPLACE_DATA_DIR").ok().filter(|d| paths::is_absolute(d));
-    let instance = match instance::acquire(&instance::key_for(data_dir_override.as_deref())) {
+    // Started from a game's shortcut. A running copy is handed the game instead.
+    let play = shortcuts::play_request(std::env::args().skip(1));
+    let instance = match instance::acquire(&instance::key_for(data_dir_override.as_deref()), play.as_deref()) {
         instance::Acquired::First(instance) => instance,
         instance::Acquired::AlreadyRunning => return,
         instance::Acquired::Blocked(why) => {
@@ -64,6 +67,14 @@ pub fn run() {
     // configuration stays https-only, and signatures are checked as always.
     let update_endpoint = updates::endpoint_override(data_dir_override.is_some(), std::env::var(updates::ENDPOINT_OVERRIDE_VAR).ok().as_deref());
     let mut context = tauri::generate_context!();
+    // Started only to play a game: Fireplace stays in the notification area while the
+    // game runs (it times the session and backs the saves up), and exits once that is done.
+    // The window opens only if the game cannot be started, to say why.
+    if play.is_some() {
+        if let Some(window) = context.config_mut().app.windows.get_mut(0) {
+            window.visible = false;
+        }
+    }
     if update_endpoint.is_some() {
         if let Some(updater) = context.config_mut().plugins.0.get_mut("updater").and_then(|v| v.as_object_mut()) {
             updater.insert("dangerousInsecureTransportProtocol".into(), true.into());
@@ -116,9 +127,33 @@ pub fn run() {
             ctx.startup();
             ctx.spawn_upload_worker();
             tray::build(app.handle(), ctx.clone())?;
-            // A second start of the app does what the tray's "Open Fireplace" does.
+            // A second start of the app does what the tray's "Open Fireplace" does; one
+            // from a game's shortcut starts the game, and opens the window only on failure.
             let (handle, for_show) = (app.handle().clone(), ctx.clone());
-            instance.listen(move || tray::open_window(&handle, &for_show));
+            let (play_handle, for_play) = (app.handle().clone(), ctx.clone());
+            instance.listen(
+                move || tray::open_window(&handle, &for_show),
+                move |id| {
+                    if !for_play.play_from_shortcut(&id) {
+                        tray::open_window(&play_handle, &for_play);
+                    }
+                },
+            );
+            if let Some(id) = play.clone() {
+                let (handle, ctx) = (app.handle().clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    if ctx.play_from_shortcut(&id) {
+                        tray::set_visible(&handle, true);
+                        ctx.exit_after_session();
+                    } else {
+                        tray::open_window(&handle, &ctx);
+                    }
+                });
+            }
+            // New games in watched folders, and executables gone missing: looked for once
+            // at start (and again only when asked).
+            let for_check = ctx.clone();
+            std::thread::spawn(move || for_check.check_library());
             // Updates: checked quietly a few seconds after start and every six hours,
             // installed only when the user asks and nothing would be cut short.
             let updates = updates::Updates::new(app.handle().clone(), ctx.clone(), update_endpoint);
@@ -213,6 +248,11 @@ pub fn run() {
             commands::find_restorable_games,
             commands::adopt_game,
             commands::check_newer_save,
+            commands::use_spotted_save,
+            commands::dismiss_spotted,
+            commands::create_shortcut,
+            commands::check_library,
+            commands::dismiss_library_finding,
         ])
         .run(context)
         .expect("error while running Fireplace");

@@ -10,6 +10,8 @@
 //   achievements=off                                start with achievements turned off in Settings
 //   badge=gone                                      games with every achievement keep the 100% badge, but their unlock files are gone
 //   notice=1                                        start with a one-time notice showing
+//   spotted=1                                       a game with no save folder whose saves were spotted after play
+//   watch=1                                         a watched folder with new games, and a game whose .exe is gone
 //   pending=<n>                                     backups waiting to upload (default: 2)
 //   chrome=native                                   pretend Windows still draws its own title bar
 //   update=ready | downloading | error | none       an update downloaded and ready (shows the notice), one being
@@ -22,7 +24,7 @@ import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { hashName, seededRandom } from '../lib/art'
 import { setMediaResolver } from '../lib/media'
-import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, DriveStatus, FlushReport, Game, GameInput, GamePatch, LaunchCommand, LaunchProfileInput, RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, UpdateStatus } from '../types'
+import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, LibraryCheck, Notice, Progress, QueueReason, BackupSummary, DriveStatus, FlushReport, Game, GameInput, GamePatch, LaunchCommand, LaunchProfileInput, RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, UpdateStatus } from '../types'
 import { mockAchievements, mockSessions } from './mockExtras'
 import { standInAchievementIcon, standInCover, standInGameIcon, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
 
@@ -175,11 +177,52 @@ export function installMockBackend(): void {
     achievements: params.get('achievements') !== 'off',
     autoUpdateCheck: params.get('updates') !== 'off',
     sessionBackups: false,
-    sessionBackupMinutes: 30
+    sessionBackupMinutes: 30,
+    ...(params.get('watch') ? { watchedFolders: ['D:\\Games', 'E:\\More games'] } : {})
   }
   let running: string[] = empty ? [] : ['g1']
   const runningSince: Record<string, string> = empty ? {} : { g1: ago(0.31) }
   let notices: Notice[] = params.get('notice') ? [{ id: 'n1', kind: 'sessionRecovered', gameId: 'g2', message: 'Fireplace closed while this game was running. The session was recorded as 1 h 12 min and its saves were backed up.' }] : []
+  // Saves spotted after play, and what the last look through the watched folders found.
+  const spottedSaves: Record<string, SaveSuggestion[]> = {}
+  const spotFor = (g: MockGame): SaveSuggestion[] => {
+    const studio = g.name.split(' ')[0] ?? 'Studio'
+    return [
+      { path: `C:\\Users\\sam\\AppData\\LocalLow\\${studio} Works\\${g.name}`, origin: 'AppData\\LocalLow', score: 90, kind: 'name', confidence: 'high', displayPath: `%LOCALLOW%\\${studio} Works\\${g.name}` },
+      { path: `C:\\Users\\sam\\Documents\\My Games\\${g.name}\\Config`, origin: 'Documents\\My Games', score: 45, kind: 'name', confidence: 'low', displayPath: `%DOCUMENTS%\\My Games\\${g.name}\\Config` }
+    ]
+  }
+  const spot = (g: MockGame) => {
+    spottedSaves[g.id] = spotFor(g)
+    notices = [...notices.filter((n) => !(n.kind === 'savesSpotted' && n.gameId === g.id)), { id: `spot-${g.id}`, kind: 'savesSpotted', gameId: g.id, message: `Spotted saves from your session of ${g.name}: ${spottedSaves[g.id]![0]!.displayPath}` }]
+  }
+  const forgetSpot = (id: string) => {
+    delete spottedSaves[id]
+    notices = notices.filter((n) => !(n.kind === 'savesSpotted' && n.gameId === id))
+  }
+  const watchCandidate = (folder: string, name: string, exe: string, appId?: number): ScanCandidate => ({
+    name,
+    folderName: name,
+    folder: `${folder}\\${name}`,
+    exePath: `${folder}\\${name}\\${exe}`,
+    alternatives: [],
+    alreadyInLibrary: false,
+    steamApp: appId ? { appId, source: 'steam_appid.txt' } : null
+  })
+  let libraryCheck: LibraryCheck = { newGames: [], missing: [], checking: false }
+  const lookThroughWatched = () => {
+    const missing = games.filter((g) => g.name === 'Understory' || (params.get('watch') === '2' && g.name === 'Kiln & Compass')).map((g) => g.id)
+    const newGames = (settings.watchedFolders ?? []).includes('D:\\Games')
+      ? [{ folder: 'D:\\Games', candidates: [watchCandidate('D:\\Games', 'Hollow Lantern', 'HollowLantern.exe', 367520), watchCandidate('D:\\Games', 'Tinderbox Tactics', 'Tinderbox.exe')] }]
+      : []
+    libraryCheck = { newGames, missing, checking: false }
+  }
+  const visibleCheck = (): LibraryCheck | undefined => {
+    const known = new Set(games.map((g) => g.exePath.toLowerCase()))
+    const newGames = libraryCheck.newGames.map((n) => ({ ...n, candidates: n.candidates.filter((c) => !known.has(c.exePath.toLowerCase())) })).filter((n) => n.candidates.length > 0)
+    const missing = libraryCheck.missing.filter((id) => games.some((g) => g.id === id))
+    return newGames.length + missing.length > 0 || libraryCheck.checking ? { newGames, missing, checking: libraryCheck.checking } : undefined
+  }
   let busy: string[] = []
   let uploading: string[] = []
   let pendingUploads = empty ? 0 : Number(params.get('pending') ?? 2)
@@ -227,7 +270,11 @@ export function installMockBackend(): void {
   // (The mock sends every game each time; the interface's handling is the same.)
   let seq = 0
   const snapshot = (): AppState =>
-    structuredClone({ games, running, uploading, runningSince, queueBytes: pendingUploads * 1_480_000, queueWarning: null, notices, busy, settings, drive, pendingUploads, destinationReady: destinationReady(), seq })
+    structuredClone({
+      games, running, uploading, runningSince, queueBytes: pendingUploads * 1_480_000, queueWarning: null, notices, busy, settings, drive, pendingUploads, destinationReady: destinationReady(), seq,
+      ...(Object.keys(spottedSaves).length > 0 ? { spottedSaves } : {}),
+      ...(visibleCheck() ? { libraryCheck: visibleCheck() } : {})
+    })
   const progress = (p: Progress) => void emit('progress', p)
   /** Reports byte progress for one stage over roughly `ms`. */
   const stage = async (gameId: string, op: Progress['op'], name: Progress['stage'], total: number, ms: number) => {
@@ -357,9 +404,15 @@ export function installMockBackend(): void {
     running = running.filter((x) => x !== g.id)
     delete runningSince[g.id]
     g.playtimeSeconds += since ? Math.round((Date.now() - new Date(since).getTime()) / 1000) : 0
+    if (g.saveFolders.length === 0) spot(g)
     changed()
     if (settings.autoBackupOnExit && g.saveFolders.length > 0) await takeBackup(g, 'auto')
   }
+  if (params.get('spotted')) {
+    const g = games.find((x) => x.saveFolders.length === 0)
+    if (g) spot(g)
+  }
+  if (params.get('watch')) lookThroughWatched()
 
   for (const g of games.slice(0, 40)) summarize(g)
   // One matched game's small icon is backfilled a few seconds in, as it is for games matched before
@@ -884,7 +937,40 @@ export function installMockBackend(): void {
     adopt_game: async () => {
       throw 'Not available in the mock backend.'
     },
-    check_newer_save: async () => null
+    check_newer_save: async () => null,
+    use_spotted_save: async (a) => {
+      const g = find(String(a.id))
+      const pick = spottedSaves[g.id]?.find((s) => s.path === a.path)
+      if (!pick) throw 'That folder is no longer offered. Choose the save folder on the game’s Saves tab.'
+      await wait(400)
+      g.saveFolders = [...g.saveFolders, pick.path]
+      forgetSpot(g.id)
+      changed()
+      return takeBackup(g, 'manual')
+    },
+    dismiss_spotted: async (a) => {
+      forgetSpot(String(a.id))
+      changed()
+    },
+    create_shortcut: async (a) => {
+      const g = find(String(a.id))
+      await wait(250)
+      return a.place === 'desktop' ? `C:\\Users\\sam\\Desktop\\${g.name}.lnk` : `C:\\Users\\sam\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\${g.name}.lnk`
+    },
+    check_library: async () => {
+      libraryCheck = { ...libraryCheck, checking: true }
+      changed()
+      await wait(1200)
+      lookThroughWatched()
+      changed()
+      return visibleCheck() ?? { newGames: [], missing: [], checking: false }
+    },
+    dismiss_library_finding: async (a) => {
+      await wait(150)
+      if (a.kind === 'new') libraryCheck = { ...libraryCheck, newGames: libraryCheck.newGames.filter((n) => n.folder !== a.target) }
+      else libraryCheck = { ...libraryCheck, missing: libraryCheck.missing.filter((id) => id !== a.target) }
+      changed()
+    }
   }
 
   const windowCommands: Record<string, () => unknown> = {

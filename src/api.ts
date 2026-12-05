@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type {
   AchievementList, AchievementPopup, AchievementUnlocked, Chime, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, Diagnostics, DriveStatus, FlushReport, Game, GameInput, GamePatch,
   RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged, LaunchCommand, LaunchProfileInput, DetectedApp,
-  AdoptInput, BackupChange, BackupContents, BackupSummary, ExportFormat, ExportOutcome, FolderStats, NewerSave, RestorableGame, RestorePick
+  AdoptInput, BackupChange, BackupContents, BackupSummary, ExportFormat, ExportOutcome, FolderStats, NewerSave, RestorableGame, RestorePick, LibraryCheck, ShortcutPlace
 } from './types'
 
 /** Every call into the Rust backend. The UI holds no logic of its own beyond presentation. */
@@ -130,7 +130,18 @@ export const api = {
   /** Add one of those games; it takes over its backups. Nothing is restored by this. */
   adoptGame: (input: AdoptInput) => invoke<Game>('adopt_game', { input }),
   /** Before Play: the newest backup, if it is from another PC and newer than the saves here. Null when not (or not known quickly). */
-  checkNewerSave: (id: string) => invoke<NewerSave | null>('check_newer_save', { id })
+  checkNewerSave: (id: string) => invoke<NewerSave | null>('check_newer_save', { id }),
+
+  /** Set a folder spotted after play (one of `state.spottedSaves[id]`) as the save folder, then take the first backup. */
+  useSpottedSave: (id: string, path: string) => invoke<BackupOutcome>('use_spotted_save', { id, path }),
+  /** "Not these": forget the folders spotted for a game. */
+  dismissSpotted: (id: string) => invoke<void>('dismiss_spotted', { id }),
+  /** A shortcut that plays the game through Fireplace. Resolves with the shortcut's path. */
+  createShortcut: (id: string, place: ShortcutPlace) => invoke<string>('create_shortcut', { id, place }),
+  /** Look through the watched folders for new games and check every game's executable. */
+  checkLibrary: () => invoke<LibraryCheck>('check_library'),
+  /** Do not bring a finding up again: the new games in a watched folder, or a game's missing executable. */
+  dismissLibraryFinding: (kind: 'new' | 'missing', target: string) => invoke<void>('dismiss_library_finding', { kind, target })
 }
 
 /** Rust commands reject with a plain string. */

@@ -5,6 +5,7 @@ import { api, errorText } from '../api'
 import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
 import type { AppState, Diagnostics, PopupCorner, SettingsPatch } from '../types'
 import { ConfirmDialog } from './dialogs'
+import { WatchedFolders } from './WatchedFolders'
 import { Chip, Field, Icon, Notice, Panel, Spinner, SwitchRow, useAction, useGuard, useLoad, usePickerOpen, useToast, withPicker, type IconName } from './ui'
 import { UpdatesSection } from './Updates'
 
@@ -723,6 +724,7 @@ export function SettingsPage({ state }: { state: AppState }) {
               )}
             </Panel>
           )}
+          {section === 'library' && <WatchedFolders state={state} />}
 
           {section === 'achievements' && (
             <Panel id="set-ach" title="Achievements">

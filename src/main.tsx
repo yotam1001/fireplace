@@ -10,6 +10,7 @@ import './styles/import.css'
 import './styles/saves.css'
 import './styles/badges.css'
 import './styles/achievements.css'
+import './styles/watch.css'
 
 async function start() {
   // In a plain browser during development there is no Rust backend, so a mock one answers instead.

@@ -5,7 +5,7 @@ import { formatDateTime, formatPlaytime, formatRelative, formatSession } from '.
 import { destinationUsable, saveHealth, uploadingIds } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
 import { useNow } from '../lib/virtual'
-import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion } from '../types'
+import type { AppState, BackupList, BackupSummary, Game, SaveSuggestion, ShortcutPlace } from '../types'
 import { AchievementsBlock, AchievementsPanel } from './Achievements'
 import { EARNED_BEFORE, headline } from '../lib/achievements'
 import { ActivityCard, ActivityPanel } from './Activity'
@@ -13,6 +13,7 @@ import { Backdrop, Cover, GameTitle, useTint } from './Cover'
 import { ConfirmDialog } from './dialogs'
 import { useGameActions, useLaunching } from './GameActions'
 import { PlayButton } from './PlayButton'
+import { SpottedSaves } from './Spotted'
 import { BackupTimeline, BackupTotals, FolderCards, SaveProtectionCard, useFolderStats } from './SavesTab'
 import { PathText, SuggestionSource } from './SuggestionBits'
 import { rankSuggestions } from '../lib/suggestions'
@@ -96,6 +97,11 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   }
 
   const act = useGuard()
+  const shortcut = (place: ShortcutPlace) =>
+    void act(async () => {
+      await api.createShortcut(game.id, place)
+      notify('ok', `${place === 'desktop' ? 'Shortcut created on the desktop' : 'Added to the Start menu'}. It starts ${game.name} through Fireplace, so play is timed and saves are backed up.`)
+    })
 
   const foldersKey = game.saveFolders.join('|')
   useLoad(() => api.suggestSaveFolders(game.id), [game.id, game.name, game.exePath, foldersKey], setSuggestions, () => setSuggestions([]))
@@ -342,6 +348,9 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               { key: '---0', label: '', onSelect: () => undefined },
               ...(game.exePath ? [{ key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) }] : []),
               ...(hasFolders ? [{ key: 'saves', label: game.saveFolders.length > 1 ? 'Open first save folder' : 'Open save folder', onSelect: () => void act(() => api.openSaveFolder(game.id, 0)) }] : []),
+              { key: '---s', label: '', onSelect: () => undefined },
+              { key: 'desktop', label: 'Create desktop shortcut', onSelect: () => shortcut('desktop') },
+              { key: 'start', label: 'Add to Start menu', onSelect: () => shortcut('startMenu') },
               { key: '---1', label: '', onSelect: () => undefined },
               { key: 'remove', label: 'Remove from library…', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
             ]}
@@ -387,6 +396,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
               {folderError}
             </p>
           )}
+          <SpottedSaves game={game} state={state} card />
 
           {achievementsOn && <AchievementsBlock game={game} onView={() => setTab('achievements')} />}
           <ActivityCard game={game} running={running} />
@@ -569,6 +579,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 {folderError}
               </p>
             )}
+            <SpottedSaves game={game} state={state} />
             {suggestions.length > 0 && (
               <div className="suggestions">
                 <h3>Likely save locations</h3>

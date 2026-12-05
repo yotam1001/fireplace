@@ -438,3 +438,36 @@ pub async fn adopt_game(app: AppHandle, input: crate::app::saves::AdoptInput) ->
 by_id! {
     fn check_newer_save(id) -> Option<crate::app::saves::NewerSave> => |c| c.check_newer_save(&id);
 }
+
+/// Set one of the folders spotted after play as the game's save folder, then back it up.
+#[tauri::command]
+pub async fn use_spotted_save(app: AppHandle, id: String, path: String) -> CmdResult<BackupOutcome> {
+    check_id(&id)?;
+    check_text(&path, 1024, "folder")?;
+    run(&app, move |c| c.use_spotted_save(&id, &crate::app::spotted::UseSpotted { path })).await
+}
+
+by_id! {
+    fn dismiss_spotted(id) -> () => |c| {
+        c.dismiss_spotted(&id);
+        Ok(())
+    };
+    fn create_shortcut(id, place: crate::shortcuts::Place) -> String => |c| c.create_shortcut(&id, place);
+}
+
+#[tauri::command]
+pub async fn check_library(app: AppHandle) -> CmdResult<crate::app::watch::LibraryCheck> {
+    run(&app, |c| Ok(c.check_library())).await
+}
+
+/// `kind` "new": the new games found in the watched folder `target`; "missing": the
+/// missing executable of the game `target`.
+#[tauri::command]
+pub async fn dismiss_library_finding(app: AppHandle, kind: String, target: String) -> CmdResult<()> {
+    match kind.as_str() {
+        "missing" => check_id(&target)?,
+        "new" => check_text(&target, 1024, "folder")?,
+        _ => return Err("Unknown finding.".into()),
+    }
+    run(&app, move |c| c.dismiss_library_finding(&kind, &target)).await
+}

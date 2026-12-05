@@ -242,8 +242,19 @@ interface Row extends ScanCandidate {
  * Everything found in a folder, as a checklist: each game with its cleaned (editable) name, the executable to use,
  * the Steam match its files name, and the save folder to back up. One "Add N games" adds the ticked ones.
  */
-export function ScanDialog(props: { folder: string; onClose: () => void; /** Called instead of onClose after an import, with the games that were added. */ onImported?: (added: Game[]) => void }) {
+export function ScanDialog(props: {
+  folder: string
+  onClose: () => void
+  /** Called instead of onClose after an import, with the games that were added. */
+  onImported?: (added: Game[]) => void
+  /** Already found (a watched folder's new games): shown instead of scanning again. */
+  preset?: ScanCandidate[]
+  /** The watched folders; "Watch this folder" is offered when this one is not among them. */
+  watched?: string[]
+}) {
   const notify = useToast()
+  const alreadyWatched = (props.watched ?? []).some((f) => f.toLowerCase() === props.folder.toLowerCase())
+  const [watch, setWatch] = useState(false)
   const [rows, setRows] = useState<Row[] | null>(null)
   const [previews, setPreviews] = useState<Record<number, ArtworkMatch | null>>({})
   const [error, setError] = useState<string | null>(null)
@@ -271,8 +282,8 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
     )
 
   useEffect(() => {
-    api
-      .scanFolder(props.folder)
+    const scan = props.preset ? Promise.resolve(props.preset) : api.scanFolder(props.folder)
+    scan
       .then((found) => {
         if (!alive.current) return
         // A row the scanner could not name starts unticked, and is flagged for a name if ticked.
@@ -335,6 +346,7 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
     if (added > 0) notify('ok', `Added ${added} ${added === 1 ? 'game' : 'games'} to your library.`)
     if (noFolder.length > 0) notify('info', `${noFolder.length === 1 ? 'One game was' : `${noFolder.length} games were`} added without a save folder. ${noFolder.join(' ')}`)
     if (failures.length > 0) notify('error', `${failures.length === 1 ? 'One game was' : `${failures.length} games were`} not added. ${failures.join(' ')}`)
+    if (watch && !alreadyWatched) await api.updateSettings({ watchedFolders: [...(props.watched ?? []), props.folder] }).catch((e) => notify('error', errorText(e)))
     if (props.onImported) props.onImported(games)
     else props.onClose()
   }
@@ -468,6 +480,12 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
               )
             })}
           </ul>
+          {!alreadyWatched && (
+            <label className="scan-all scan-watch">
+              <input type="checkbox" checked={watch} onChange={(e) => setWatch(e.target.checked)} disabled={busy} />
+              <span>Watch this folder: look here for new games each time Fireplace starts</span>
+            </label>
+          )}
         </>
       )}
     </Modal>
