@@ -59,12 +59,31 @@ export function useAchievementList(gameId: string, enabled: boolean, stamp: stri
   return { list: entry?.list ?? null, loading: entry ? entry.loading : enabled, failed: entry?.failed ?? null }
 }
 
+/** Unlocks seen live, by game and achievement, with when; an open tab marks them as they arrive. */
+const fresh = new Map<string, number>()
+const freshKey = (gameId: string, id: string) => `${gameId}
+${id}`
+/** How long an unlock counts as just arrived (its row's highlight is a little shorter). */
+export const FRESH_MS = 1500
+
+/** True for a moment after `recordUnlock` first saw this achievement unlock. */
+export function isFreshUnlock(gameId: string, id: string, now = Date.now()): boolean {
+  const at = fresh.get(freshKey(gameId, id))
+  if (at === undefined) return false
+  if (now - at < FRESH_MS) return true
+  fresh.delete(freshKey(gameId, id))
+  return false
+}
+
 /**
  * Called for every `achievement-unlocked` event: an open Achievements tab or Overview shows the
  * unlock straight away, without waiting for the next fetch. (The pop-up over the game announces
  * it; the window itself shows no toast.)
  */
-export function recordUnlock(event: AchievementUnlocked): void {
+export function recordUnlock(event: AchievementUnlocked, now = Date.now()): void {
+  // Marked even when the list already has it: the game's state change can bring a fresh list
+  // (with the unlock in it) a moment before this event arrives.
+  fresh.set(freshKey(event.gameId, event.achievement.id), now)
   const entry = entries.get(event.gameId)
   if (!entry?.list) return
   const unlocked: Achievement = { ...event.achievement, unlocked: true, unlockedAt: event.achievement.unlockedAt ?? new Date().toISOString() }

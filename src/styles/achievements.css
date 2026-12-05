@@ -62,6 +62,35 @@
   border-radius: var(--r2);
   background: var(--ink-1);
 }
+/* Unlocked while the tab is open: the row arrives at the top under a warm wash that fades, and
+   its icon turns from grey to colour. Opacity and transform, apart from the icon's short filter. */
+.ach.is-fresh {
+  position: relative;
+  animation: ach-arrive 220ms var(--ease-out) both;
+}
+.ach.is-fresh::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(255 214 170 / 0.1);
+  pointer-events: none;
+  animation: leave 1200ms 200ms ease-out both;
+}
+.ach.is-fresh .ach-icon img {
+  animation: ach-colour 400ms 120ms ease-out both;
+}
+@keyframes ach-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+@keyframes ach-colour {
+  from {
+    filter: grayscale(1) brightness(0.8);
+  }
+}
 .ach-icon {
   display: grid;
   place-items: center;
