@@ -51,16 +51,18 @@ function Overall({ h, perfect }: { h: Headline; perfect: boolean }) {
   )
 }
 
-function AchievementRow({ gameId, appId, a }: { gameId: string; appId?: number; a: Achievement }) {
+/** `earnedBefore`: counted as earned by the 100% badge though its unlock file is not on this PC now: shown as earned. */
+function AchievementRow({ gameId, appId, a, earnedBefore = false }: { gameId: string; appId?: number; a: Achievement; earnedBefore?: boolean }) {
   const rarity = rarityLabel(a.globalPercent)
-  const progress = !a.unlocked && a.progress && a.progress.max > 0 ? a.progress : null
+  const earned = a.unlocked || earnedBefore
+  const progress = !earned && a.progress && a.progress.max > 0 ? a.progress : null
   // Unlocked while this tab is open: the row arrives at the top with a brief warm wash, its icon
   // turning from grey to colour. Kept once seen, so the class (and its one-off animation) stays put.
   const [fresh, setFresh] = useState(false)
   if (!fresh && a.unlocked && isFreshUnlock(gameId, a.id)) setFresh(true)
   return (
-    <li className={`ach${a.unlocked ? ' is-unlocked' : ' is-locked'}${fresh ? ' is-fresh' : ''}`}>
-      <AchievementIcon gameId={gameId} appId={appId} achievement={a} />
+    <li className={`ach${earned ? ' is-unlocked' : ' is-locked'}${fresh ? ' is-fresh' : ''}`}>
+      <AchievementIcon gameId={gameId} appId={appId} achievement={earned === a.unlocked ? a : { ...a, unlocked: true }} />
       <div className="ach-text">
         <strong className="ach-name">{a.name}</strong>
         <span className="ach-desc">{a.description || (a.hidden ? 'A hidden achievement; Steam gives no description.' : '')}</span>
@@ -170,7 +172,10 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
 
   const h = headline({ unlocked: groups.unlocked.length, total: items.length }, game.achievements)
   const lockedCount = groups.locked.length + groups.hidden.length
-  const row = (a: Achievement) => <AchievementRow key={a.id} gameId={game.id} appId={game.artwork?.appId} a={a} />
+  const row = (a: Achievement) => <AchievementRow key={a.id} gameId={game.id} appId={game.artwork?.appId} a={a} earnedBefore={h.earnedBefore} />
+  // Earned before (the 100% badge stands, the files are gone): its own group, never "locked" under a 100% headline.
+  const restLabel = h.earnedBefore ? 'Earned before' : 'Locked achievements'
+  const hiddenCount = `${groups.hidden.length} hidden ${groups.hidden.length === 1 ? 'achievement' : 'achievements'}`
 
   return shell(
     <>
@@ -196,20 +201,17 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
 
       {lockedCount > 0 && (
         <>
-          {/* Earned before (the 100% badge stands, the files are gone): not "locked" under a 100% headline. */}
-          <h3 className="ach-group">{h.earnedBefore ? 'Achievements' : 'Locked achievements'}</h3>
-          <ul className="ach-list" aria-label={h.earnedBefore ? 'Achievements' : 'Locked achievements'}>
+          <h3 className="ach-group">{restLabel}</h3>
+          <ul className="ach-list" aria-label={restLabel}>
             {groups.locked.map(row)}
             {groups.hidden.length > 0 && (
               <li className="ach ach-hidden">
-                <span className="ach-icon" aria-hidden="true">
-                  <Icon name="lock" size={18} />
+                <span className={`ach-icon${h.earnedBefore ? ' is-unlocked' : ''}`} aria-hidden="true">
+                  <Icon name={h.earnedBefore ? 'trophy' : 'lock'} size={18} />
                 </span>
                 <div className="ach-text">
-                  <strong className="ach-name">
-                    {groups.hidden.length} hidden {groups.hidden.length === 1 ? 'achievement' : 'achievements'} remaining
-                  </strong>
-                  <span className="ach-desc">Details for each are revealed once unlocked.</span>
+                  <strong className="ach-name">{h.earnedBefore ? hiddenCount : `${hiddenCount} remaining`}</strong>
+                  <span className="ach-desc">{h.earnedBefore ? 'Steam keeps their details hidden.' : 'Details for each are revealed once unlocked.'}</span>
                 </div>
                 <button className="btn btn-quiet" onClick={() => setRevealed((r) => !r)} aria-expanded={revealed}>
                   {revealed ? 'Hide them' : 'Reveal'}

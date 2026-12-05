@@ -113,8 +113,8 @@ impl LibraryWatch {
         LibraryWatch { file, found: Mutex::new(Found::default()), checking: AtomicBool::new(false), dismissed: Mutex::new(stored.dismissed) }
     }
 
-    fn dismiss(&self, keys: Vec<String>) {
-        let mut dismissed = self.dismissed.lock().unwrap();
+    /// Note `keys` as dismissed and save the list. The caller holds `dismissed`.
+    fn dismiss(&self, dismissed: &mut Vec<String>, keys: Vec<String>) {
         for key in keys {
             // Dismissed again: it moves to the newest end, kept for longest.
             dismissed.retain(|k| *k != key);
@@ -181,8 +181,11 @@ impl AppCtx {
         let missing: Vec<Missing> = games.into_iter().filter(|(_, exe)| known_missing(exe)).collect();
         {
             // Filtered against what is dismissed now, not at the start: something
-            // dismissed while the folders were being scanned stays dismissed.
-            let dismissed: HashSet<String> = self.watch.dismissed.lock().unwrap().iter().cloned().collect();
+            // dismissed while the folders were being scanned stays dismissed. Both are
+            // held (dismissed, then found, as in a dismiss) until the findings are in, so
+            // a dismiss can never fall between the look and the store.
+            let dismissed_now = self.watch.dismissed.lock().unwrap();
+            let dismissed: HashSet<&String> = dismissed_now.iter().collect();
             let mut found = self.watch.found.lock().unwrap();
             for n in &mut new_games {
                 n.candidates.retain(|c| !dismissed.contains(&new_key(&c.exe_path)));
@@ -200,9 +203,11 @@ impl AppCtx {
     /// or the missing executable of game `target`.
     pub fn dismiss_library_finding(&self, kind: &str, target: &str) -> Result<()> {
         let known = known_exes(&self.library.lock().unwrap().list());
-        let keys = {
+        {
+            // Dismissed, then found: the order a check takes them in.
+            let mut dismissed = self.watch.dismissed.lock().unwrap();
             let mut found = self.watch.found.lock().unwrap();
-            match kind {
+            let keys = match kind {
                 // Only what the banner still offers: a game already added from it is not
                 // dismissed along with the rest (were it removed later, it would be offered again).
                 "new" => {
@@ -219,9 +224,9 @@ impl AppCtx {
                     taken.iter().map(|(id, exe)| missing_key(id, exe)).collect()
                 }
                 _ => return Err(Error::validation("Unknown finding.")),
-            }
-        };
-        self.watch.dismiss(keys);
+            };
+            self.watch.dismiss(&mut dismissed, keys);
+        }
         self.emit();
         Ok(())
     }
@@ -327,9 +332,10 @@ mod tests {
     fn dismissals_are_forgotten_oldest_first_and_odd_paths_are_never_missing() {
         let tmp = tempfile::tempdir().unwrap();
         let watch = LibraryWatch::load(tmp.path());
-        watch.dismiss(vec!["new:z-oldest".into()]);
-        watch.dismiss((0..MAX_DISMISSED).map(|i| format!("new:a{i:05}")).collect());
-        watch.dismiss(vec!["new:a00001".into()]);
+        let dismiss = |keys: Vec<String>| watch.dismiss(&mut watch.dismissed.lock().unwrap(), keys);
+        dismiss(vec!["new:z-oldest".into()]);
+        dismiss((0..MAX_DISMISSED).map(|i| format!("new:a{i:05}")).collect());
+        dismiss(vec!["new:a00001".into()]);
         let kept = watch.dismissed.lock().unwrap().clone();
         assert_eq!(kept.len(), MAX_DISMISSED);
         assert!(!kept.contains(&"new:z-oldest".to_string()), "the oldest goes, not the last in sort order");

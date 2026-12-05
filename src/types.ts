@@ -518,3 +518,9 @@ export interface NewerSave {
   backup: BackupSummary
   machineName: string
 }
+
+/** A shortcut start held back for a newer save on another PC (event `play-held`), with that save. */
+export interface PlayHeld {
+  gameId: string
+  newer: NewerSave
+}

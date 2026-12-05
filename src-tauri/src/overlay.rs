@@ -7,7 +7,6 @@
 //! Alt+Tab. It shows over windowed and borderless games; a game in exclusive
 //! full-screen mode owns the screen, and nothing can be drawn over it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -24,14 +23,32 @@ const WAKE_EVENT: &str = "popups-waiting";
 const WIDTH: f64 = 280.0;
 const HEIGHT: f64 = 76.0;
 
-/// Held while the window is looked for and made, so that two pop-ups queued together
-/// never try to make two windows.
+/// Held for every change to the window (made, kept, destroyed), so that two pop-ups
+/// queued together never try to make two windows and a close never crosses a make.
 static MAKING: Mutex<()> = Mutex::new(());
-/// Set from the moment the window is told to close until a new one may be made: a
-/// window on its way out would never show what it is told about.
-static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Where the window is between being open and gone.
+static PHASE: Mutex<Phase> = Mutex::new(Phase::Open);
 /// The corner the window is in, while there is one.
 static CORNER: Mutex<Option<PopupCorner>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Open (or not made yet): told about pop-ups directly.
+    Open,
+    /// To be closed, not yet destroyed: a pop-up arriving now keeps it instead.
+    CloseWanted,
+    /// Destroyed and on its way out: it would never show what it is told about, so a
+    /// new one is made once it has gone.
+    Destroying,
+}
+
+fn phase() -> Phase {
+    *PHASE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_phase(phase: Phase) {
+    *PHASE.lock().unwrap_or_else(|e| e.into_inner()) = phase;
+}
 
 /// The corner the pop-up window sits in, if it is open.
 pub fn window_corner() -> Option<PopupCorner> {
@@ -42,13 +59,9 @@ pub fn window_corner() -> Option<PopupCorner> {
 /// window goes in `corner` of the game's screen; an open one moves there only when
 /// `reposition` says nothing is on screen (moving it under a toast would jump it).
 pub fn wake(app: &AppHandle, corner: PopupCorner, reposition: bool) {
-    if !CLOSING.load(Ordering::SeqCst) {
+    if phase() == Phase::Open {
         if let Some(window) = app.get_webview_window(LABEL) {
-            if reposition {
-                place(app, &window, corner);
-            }
-            raise(&window);
-            let _ = app.emit_to(LABEL, WAKE_EVENT, ());
+            show_more(app, &window, corner, reposition);
             return;
         }
     }
@@ -56,19 +69,20 @@ pub fn wake(app: &AppHandle, corner: PopupCorner, reposition: bool) {
     let app = app.clone();
     std::thread::spawn(move || {
         let _making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
-        if CLOSING.load(Ordering::SeqCst) {
-            let since = Instant::now();
-            while app.get_webview_window(LABEL).is_some() && since.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(30));
+        match phase() {
+            Phase::Open => {}
+            // Not destroyed yet: it stays for this pop-up.
+            Phase::CloseWanted => set_phase(Phase::Open),
+            Phase::Destroying => {
+                let since = Instant::now();
+                while app.get_webview_window(LABEL).is_some() && since.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                set_phase(Phase::Open);
             }
-            CLOSING.store(false, Ordering::SeqCst);
         }
         if let Some(window) = app.get_webview_window(LABEL) {
-            if reposition {
-                place(&app, &window, corner);
-            }
-            raise(&window);
-            let _ = app.emit_to(LABEL, WAKE_EVENT, ());
+            show_more(&app, &window, corner, reposition);
             return;
         }
         if let Err(e) = open(&app, corner) {
@@ -77,17 +91,40 @@ pub fn wake(app: &AppHandle, corner: PopupCorner, reposition: bool) {
     });
 }
 
+fn show_more(app: &AppHandle, window: &WebviewWindow, corner: PopupCorner, reposition: bool) {
+    if reposition {
+        place(app, window, corner);
+    }
+    raise(window);
+    let _ = app.emit_to(LABEL, WAKE_EVENT, ());
+}
+
 /// Close the pop-up window (nothing is left to show). The caller holds the pop-up
-/// queue's lock, so nothing can be queued between its check and this.
+/// queue's lock, so nothing can be queued between its check and the close being
+/// wanted; this only notes it and returns. The window is destroyed on a thread of its
+/// own, in turn with any window being made, unless a pop-up queued meanwhile kept it.
 pub fn close(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(LABEL) {
-        CLOSING.store(true, Ordering::SeqCst);
+    if app.get_webview_window(LABEL).is_none() {
+        return;
+    }
+    set_phase(Phase::CloseWanted);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        if phase() != Phase::CloseWanted {
+            return;
+        }
+        let Some(window) = app.get_webview_window(LABEL) else {
+            set_phase(Phase::Open);
+            return;
+        };
+        set_phase(Phase::Destroying);
         if window.destroy().is_err() {
-            CLOSING.store(false, Ordering::SeqCst);
+            set_phase(Phase::Open);
         } else {
             *CORNER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
-    }
+    });
 }
 
 fn open(app: &AppHandle, corner: PopupCorner) -> tauri::Result<()> {

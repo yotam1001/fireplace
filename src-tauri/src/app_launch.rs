@@ -229,7 +229,9 @@ impl AppCtx {
                     );
                     self.emit();
                     if let Some(app) = self.app.get() {
-                        let _ = app.emit(PLAY_HELD_EVENT, id);
+                        // With the save found: the window asks about it as it is, rather than
+                        // looking again (a second look that failed would start the game).
+                        let _ = app.emit(PLAY_HELD_EVENT, PlayHeld { game_id: id.to_string(), newer });
                     }
                     return ShortcutStart::HeldForNewerSave;
                 }
@@ -270,18 +272,30 @@ impl AppCtx {
         Some(PlayClaim { ctx: Arc::clone(self), exit_after })
     }
 
-    /// The window is being opened: stay. `hide_tray` runs in the same step, so a play
-    /// claim deciding about the tray at the same moment sees either before or after.
-    pub fn reopen(&self, hide_tray: impl FnOnce()) {
+    /// The window is being opened: stay, and no tray icon. Decided in one step with a
+    /// play claim's choice about the icon; the caller then brings the icon in line
+    /// (`tray::sync`), with no lock held.
+    pub fn reopen(&self) {
         let _presence = self.presence.lock().unwrap();
         self.cancel_close();
-        hide_tray();
+        self.tray_wanted.store(false, Ordering::SeqCst);
     }
 
-    /// Run `f` (the window being closed) with the window's presence held still.
-    pub fn with_presence<T>(&self, f: impl FnOnce() -> T) -> T {
+    /// The user closed the window (see [`Self::request_close`]). `false`: stay, out of
+    /// sight; the caller hides the window and brings the tray icon in line, after this
+    /// has let go of the lock.
+    pub fn close_window(&self) -> bool {
         let _presence = self.presence.lock().unwrap();
-        f()
+        let now = self.request_close();
+        if !now {
+            self.tray_wanted.store(true, Ordering::SeqCst);
+        }
+        now
+    }
+
+    /// Whether the notification-area icon should show now.
+    pub fn tray_wanted(&self) -> bool {
+        self.tray_wanted.load(Ordering::SeqCst)
     }
 
     /// Fireplace is about to exit: no more plays are taken on. False if it is not, since
@@ -312,13 +326,22 @@ pub struct PlayClaim {
 }
 
 impl PlayClaim {
-    /// Start the game. Started and still set to exit afterwards: `show_tray` (the icon
-    /// that keeps Fireplace reachable meanwhile). Not started: `open_window`, to say why.
+    /// Start the game. Started and still set to exit afterwards: the tray icon is wanted
+    /// (it keeps Fireplace reachable meanwhile) and `show_tray` brings it in line. Not
+    /// started: `open_window`, to say why.
     pub fn play(self, id: &str, show_tray: impl FnOnce(), open_window: impl FnOnce()) -> ShortcutStart {
         let outcome = self.ctx.play_from_shortcut(id);
         if outcome == ShortcutStart::Started {
-            let _presence = self.ctx.presence.lock().unwrap();
-            if self.exit_after && self.ctx.closing() {
+            let wanted = {
+                let _presence = self.ctx.presence.lock().unwrap();
+                let wanted = self.exit_after && self.ctx.closing();
+                if wanted {
+                    self.ctx.tray_wanted.store(true, Ordering::SeqCst);
+                }
+                wanted
+            };
+            // Outside the lock: the icon may wait for the main thread, which takes it.
+            if wanted {
                 show_tray();
             }
         } else {
@@ -340,8 +363,16 @@ impl Drop for PlayClaim {
 pub(crate) const SHORTCUT_FAILED: &str = "shortcutFailed";
 /// A shortcut's game was not started because a newer save is on another PC.
 pub(crate) const NEWER_SAVE_HELD: &str = "newerSaveHeld";
-/// Tells the window which game's shortcut start is waiting for the user (the game id).
+/// Tells the window which game's shortcut start is waiting for the user ([`PlayHeld`]).
 pub const PLAY_HELD_EVENT: &str = "play-held";
+
+/// The `play-held` event: the game, and the newer save on another PC it was held for.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayHeld {
+    pub game_id: String,
+    pub newer: super::saves::NewerSave,
+}
 
 #[cfg(test)]
 mod tests {
@@ -540,7 +571,7 @@ mod tests {
             let (tray, window, ctx) = (self.clone(), self.clone(), ctx.clone());
             claim.play(id, move || tray.tray.store(true, Ordering::SeqCst), move || {
                 window.window.store(true, Ordering::SeqCst);
-                ctx.reopen(|| {});
+                ctx.reopen();
             })
         }
     }
@@ -575,10 +606,10 @@ mod tests {
         let rig = game_rig("Ember Tide", "/c ping -n 2 127.0.0.1 >nul", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
         // Opened (a second start, the tray) before the game was even started.
         let claim = rig.ctx.claim_play(true).unwrap();
-        rig.ctx.reopen(|| {});
+        rig.ctx.reopen();
         let shell = Arc::new(Shell::default());
         assert_eq!(shell.play(claim, &rig.ctx, &rig.id), ShortcutStart::Started);
-        assert!(!shell.tray.load(Ordering::SeqCst), "no tray icon over an open window");
+        assert!(!shell.tray.load(Ordering::SeqCst) && !rig.ctx.tray_wanted(), "no tray icon over an open window");
         assert!(!rig.ctx.closing());
         wait_for_session(&rig);
         assert_eq!(exits(&rig), 0, "the window is open: stay");
@@ -587,8 +618,9 @@ mod tests {
         let claim = rig.ctx.claim_play(true).unwrap();
         let shell = Arc::new(Shell::default());
         assert_eq!(shell.play(claim, &rig.ctx, &rig.id), ShortcutStart::Started);
-        assert!(shell.tray.load(Ordering::SeqCst));
-        rig.ctx.reopen(|| {});
+        assert!(shell.tray.load(Ordering::SeqCst) && rig.ctx.tray_wanted());
+        rig.ctx.reopen();
+        assert!(!rig.ctx.tray_wanted(), "no icon once the window is open");
         wait_until("the session", || !rig.running() && rig.ctx.pending_work().is_none());
         assert_eq!(exits(&rig), 0);
         assert!(rig.ctx.claim_play(false).is_some(), "still taking games from shortcuts");
@@ -605,5 +637,35 @@ mod tests {
         assert_eq!(exits(&rig), 0, "the window says why: stay");
         assert!(rig.ctx.pending_work().is_none(), "the claim was let go");
     }
-}
 
+    #[test]
+    fn a_window_opened_as_the_last_work_ends_is_never_closed_under_it() {
+        let rig = game_rig("Ember Tide", "/c exit", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        // Set to exit, with a play claim as the last work.
+        let claim = rig.ctx.claim_play(true).unwrap();
+        // The window is being opened: its presence is held while the close is cancelled.
+        let presence = rig.ctx.presence.lock().unwrap();
+        let ending = std::thread::spawn(move || drop(claim));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(exits(&rig), 0, "the exit decision waits for the window's presence");
+        rig.ctx.cancel_close();
+        drop(presence);
+        ending.join().unwrap();
+        assert_eq!(exits(&rig), 0, "decided after the window opened: stay");
+        assert!(rig.ctx.claim_play(false).is_some());
+    }
+
+    #[test]
+    fn closing_the_window_with_work_pending_wants_the_tray_icon_and_opening_it_does_not() {
+        let rig = game_rig("Ember Tide", "/c exit", Arc::new(fireplace_core::artwork::testing::MockSteam::new()), true);
+        let claim = rig.ctx.claim_play(false).unwrap();
+        assert!(!rig.ctx.close_window(), "a game is being started: stay out of sight");
+        assert!(rig.ctx.tray_wanted() && rig.ctx.closing());
+        rig.ctx.reopen();
+        assert!(!rig.ctx.tray_wanted() && !rig.ctx.closing());
+        drop(claim);
+        assert_eq!(exits(&rig), 0);
+        assert!(rig.ctx.close_window(), "nothing pending: close now");
+        assert!(!rig.ctx.tray_wanted(), "and no icon for a Fireplace on its way out");
+    }
+}

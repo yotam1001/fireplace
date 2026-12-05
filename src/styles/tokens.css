@@ -70,8 +70,9 @@
   --fs-2xl: 40px;
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  /* Charts: one step of the ember ramp that sits inside the dark-surface lightness band. */
-  --chart-1: #d86a2a;
+  /* Charts: bars are data, not status, so a warm neutral (over 3:1 on the dark surfaces); the
+     ember accent marks only the column being read. */
+  --chart-1: #8f857c;
   --chart-1-active: #f08a4b;
   /* Reading pages and the game page share one measure, so wide windows line up. */
   --page-max: 1500px;

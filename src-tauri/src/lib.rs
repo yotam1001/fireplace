@@ -149,7 +149,7 @@ pub fn run() {
             if let Some((id, claim)) = first_play {
                 let (handle, ctx) = (app.handle().clone(), ctx.clone());
                 std::thread::spawn(move || {
-                    claim.play(&id, || tray::set_visible(&handle, true), || tray::open_window(&handle, &ctx));
+                    claim.play(&id, || tray::sync(&handle, &ctx), || tray::open_window(&handle, &ctx));
                 });
             }
             // New games in watched folders, and executables gone missing: looked for once
@@ -175,16 +175,13 @@ pub fn run() {
                 // A game is running, or a backup is under way: closing now would lose
                 // that session's playtime and its exit backup. Stay alive out of sight
                 // instead, and exit once that work is done.
-                let closing_now = ctx.with_presence(|| {
-                    let now = ctx.request_close();
-                    if !now {
-                        api.prevent_close();
-                        let _ = window.hide();
-                        tray::set_visible(window.app_handle(), true);
-                    }
-                    now
-                });
-                if closing_now {
+                // Decided under the lock; the window and the icon change after it is let go.
+                let closing_now = ctx.close_window();
+                if !closing_now {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    tray::sync(window.app_handle(), &ctx);
+                } else {
                     // Closing with nothing pending. If the user had asked to "update when
                     // I'm done", this is that moment: install (it ends the process) and
                     // leave the app closed afterwards.

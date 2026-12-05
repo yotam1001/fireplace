@@ -13,16 +13,25 @@ use crate::app::AppCtx;
 
 const TRAY_ID: &str = "main";
 
-pub fn set_visible(app: &AppHandle, visible: bool) {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_visible(visible);
-    }
+/// Show or hide the icon as `ctx` wants it now. Queued for the main thread, never waited
+/// for: from another thread the tray waits for the main thread, which may be waiting for
+/// a lock the caller holds. The queued step reads the wanted state when it runs, so
+/// steps that run in any order still leave the icon as last decided. Call with no lock
+/// held (on the main thread it runs at once).
+pub fn sync(app: &AppHandle, ctx: &Arc<AppCtx>) {
+    let (handle, ctx) = (app.clone(), Arc::clone(ctx));
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id(TRAY_ID) {
+            let _ = tray.set_visible(ctx.tray_wanted());
+        }
+    });
 }
 
 /// Bring the window back: used by the tray icon and by a second start of the app.
-pub fn open_window(app: &AppHandle, ctx: &AppCtx) {
+pub fn open_window(app: &AppHandle, ctx: &Arc<AppCtx>) {
     // Opening the window again means "stay": do not exit when the game ends.
-    ctx.reopen(|| set_visible(app, false));
+    ctx.reopen();
+    sync(app, ctx);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

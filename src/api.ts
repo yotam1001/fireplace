@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type {
   AchievementList, AchievementPopup, AchievementUnlocked, Chime, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, Diagnostics, DriveStatus, FlushReport, Game, GameInput, GamePatch,
   RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged, LaunchCommand, LaunchProfileInput, DetectedApp,
-  AdoptInput, BackupChange, BackupContents, BackupSummary, ExportFormat, ExportOutcome, FolderStats, NewerSave, RestorableGame, RestorePick, LibraryCheck, ShortcutPlace
+  AdoptInput, BackupChange, BackupContents, BackupSummary, ExportFormat, ExportOutcome, FolderStats, NewerSave, PlayHeld, RestorableGame, RestorePick, LibraryCheck, ShortcutPlace
 } from './types'
 
 /** Every call into the Rust backend. The UI holds no logic of its own beyond presentation. */
@@ -17,8 +17,8 @@ export const api = {
   /** Progress of backups, restores and uploads (at most ~10 events a second per operation). */
   onProgress: (handler: (progress: Progress) => void) => listen<Progress>('progress', (e) => handler(e.payload)),
   dismissNotice: (id: string) => invoke<void>('dismiss_notice', { id }),
-  /** A game's shortcut did not start it because a newer save is on another PC; the window asks what to do. */
-  onPlayHeld: (handler: (gameId: string) => void) => listen<string>('play-held', (e) => handler(e.payload)),
+  /** A game's shortcut did not start it because a newer save (given) is on another PC; the window asks what to do. */
+  onPlayHeld: (handler: (held: PlayHeld) => void) => listen<PlayHeld>('play-held', (e) => handler(e.payload)),
   /**
    * Give up on undoing an interrupted restore that keeps failing (notice kind `restoreRecoveryFailed`): the
    * saves stay as they are now and the restore's leftovers are set aside, not deleted. Resolves with the

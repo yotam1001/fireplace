@@ -18,6 +18,8 @@ interface GameActions {
   open: (id: string, fromCover?: boolean, tab?: GameTab) => void
   /** `profile`: a launch profile's id; the game's own settings when left out. */
   play: (id: string, profile?: string) => void
+  /** Ask about a newer save already found on another PC (a shortcut start held for it), then play. */
+  offerNewer: (id: string, newer: NewerSave) => void
   /** Asks first. */
   stop: (game: Game) => void
   backup: (game: Game) => Promise<void>
@@ -37,7 +39,7 @@ interface GameActions {
 
 const noop = () => undefined
 const ActionsContext = createContext<GameActions>({
-  open: noop, play: noop, stop: noop, backup: async () => undefined, toggleFavorite: noop, edit: noop, artwork: noop, remove: noop, openFolder: noop, shortcut: noop, menu: noop
+  open: noop, play: noop, offerNewer: noop, stop: noop, backup: async () => undefined, toggleFavorite: noop, edit: noop, artwork: noop, remove: noop, openFolder: noop, shortcut: noop, menu: noop
 })
 const LaunchingContext = createContext<readonly string[]>([])
 
@@ -88,6 +90,7 @@ export function GameActionsProvider({ state, onOpen, initialDialog, children }: 
           await api.launchGame(id, profile)
         }).finally(() => setLaunching((l) => l.filter((x) => x !== id)))
       },
+      offerNewer: (id, newer) => setDialog({ kind: 'newer', id, newer }),
       stop: (game) => setDialog({ kind: 'stop', id: game.id }),
       backup: (game) =>
         guard(async () => {

@@ -333,14 +333,15 @@ function Notices({ state, onOpen, welcome, viewing }: { state: AppState; onOpen:
   // A new version of Fireplace, downloaded and verified. Not during first run, and never more than this one calm line.
   const updateStatus = useUpdateStatus()
   const update = !welcome && showUpdateNotice(updateStatus, prefs.updateDismissed)
-  // A shortcut start held back for a newer save on another PC: open the game and ask, as Play does.
+  // A shortcut start held back for a newer save on another PC: open the game and ask about that save, as
+  // Play does. Asked straight from what the backend found: looking again could fail and start the game unasked.
   const actions = useGameActions()
-  const live = useRef({ onOpen, play: actions.play })
-  live.current = { onOpen, play: actions.play }
+  const live = useRef({ onOpen, offerNewer: actions.offerNewer })
+  live.current = { onOpen, offerNewer: actions.offerNewer }
   useEffect(() => {
-    const stop = api.onPlayHeld((id) => {
-      live.current.onOpen(id)
-      live.current.play(id)
+    const stop = api.onPlayHeld(({ gameId, newer }) => {
+      live.current.onOpen(gameId)
+      live.current.offerNewer(gameId, newer)
     })
     return () => void stop.then((f) => f())
   }, [])

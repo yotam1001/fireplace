@@ -186,7 +186,9 @@ pub async fn take_popups(app: AppHandle) -> Vec<crate::app::achievements::Popup>
 /// The pop-up window has nothing left on screen; `last_shown` is the last pop-up it showed.
 #[tauri::command]
 pub async fn popups_done(app: AppHandle, last_shown: u64) {
-    ctx(&app).popups_done(last_shown)
+    // Waking the window may wait for the main thread: kept off the async workers.
+    let ctx = ctx(&app);
+    let _ = tauri::async_runtime::spawn_blocking(move || ctx.popups_done(last_shown)).await;
 }
 
 #[tauri::command]

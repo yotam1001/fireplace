@@ -404,7 +404,11 @@ impl AppCtx {
         };
         let push = |kind, achievement, sound: Option<Chime>| {
             let popup = self.popup(kind, None, achievement, sound);
-            self.popups.lock().unwrap().push_back(popup);
+            let mut queue = self.popups.lock().unwrap();
+            // Asked for again and again, examples never pile up past the usual limit.
+            if queue.len() < MAX_QUEUED_POPUPS {
+                queue.push_back(popup);
+            }
         };
         push(PopupKind::Unlock, Some(sample("PREVIEW_UNLOCK", "Kindling", "This is how an unlock looks over your game.", true, None)), Some(Chime::Rare));
         if self.settings().achievement_progress {

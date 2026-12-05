@@ -196,8 +196,13 @@ pub struct AppCtx {
     notices: Mutex<Vec<Notice>>,
     /// Set when the window was closed while work was pending: exit once it is done.
     close_requested: AtomicBool,
-    /// Held while the close flag and the tray icon change together (see `app_launch.rs`).
+    /// Held while the close flag and whether the tray icon is wanted change together (see
+    /// `app_launch.rs`). Never held across a call into the window or the tray: those may
+    /// wait for the main thread, which takes this lock itself.
     presence: Mutex<()>,
+    /// Whether the notification-area icon should show (changed only with `presence` held;
+    /// the shell brings the icon in line, see `tray::sync`).
+    tray_wanted: AtomicBool,
     /// Set once Fireplace has decided to exit: no more plays are taken on from shortcuts.
     exiting: AtomicBool,
     http: Arc<dyn HttpClient>,
@@ -436,6 +441,7 @@ impl AppCtx {
             notices: Mutex::new(Vec::new()),
             close_requested: AtomicBool::new(false),
             presence: Mutex::new(()),
+            tray_wanted: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
             steam: SteamClient::new(http.clone()),
             artwork_jobs: Mutex::new(()),
@@ -1526,9 +1532,15 @@ impl AppCtx {
     }
 
     fn exit_if_closing(&self) {
-        // Decided under the activity lock, so a play handed over from a shortcut is
-        // either taken on before this (and keeps Fireplace running) or refused after.
-        if self.close_requested.load(Ordering::SeqCst) && self.begin_exit() {
+        // Decided in one step under the presence and activity locks (in that order, as
+        // everywhere), so a play handed over from a shortcut is either taken on before
+        // this (and keeps Fireplace running) or refused after, and a window opened again
+        // in between is never closed by a look taken before it.
+        let leaving = {
+            let _presence = self.presence.lock().unwrap();
+            self.close_requested.load(Ordering::SeqCst) && self.begin_exit()
+        };
+        if leaving {
             #[cfg(test)]
             self.would_exit.fetch_add(1, Ordering::SeqCst);
             // An update the user asked for "when I'm done" is installed on the way out
