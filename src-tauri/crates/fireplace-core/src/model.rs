@@ -377,7 +377,6 @@ pub struct SaveSuggestion {
     /// Human label of the location family, e.g. "Documents\\My Games".
     pub origin: String,
     pub score: i32,
-    /// How the folder was found.
     pub kind: SuggestionKind,
     pub confidence: Confidence,
     /// `path` shortened with `%APPDATA%`-style tokens, for display only.
@@ -442,7 +441,6 @@ impl MachineTag {
     }
 }
 
-/// How a backup is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BackupFormat {

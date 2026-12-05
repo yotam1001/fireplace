@@ -91,12 +91,10 @@ impl CleanupMarks {
         Self::write(&path, &Mark { due_after: Some(format(due)), blocked: blocked.map(str::to_string).or(mark.blocked) });
     }
 
-    /// Is the game's clean-up due at `now`?
     pub fn due(&self, key: &str, now: SystemTime) -> bool {
         self.path(key).is_some_and(|p| Self::read(&p).due_after.as_deref().and_then(parse).is_some_and(|at| at <= now))
     }
 
-    /// Every game whose clean-up is due at `now`.
     pub fn due_keys(&self, now: SystemTime) -> Vec<String> {
         let Ok(read) = fs::read_dir(&self.dir) else { return Vec::new() };
         let mut keys: Vec<String> = read

@@ -185,7 +185,6 @@ pub fn find_links(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// SHA-256 of a piece of text, as lowercase hex.
 pub fn hash_text(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
 }
@@ -415,7 +414,6 @@ struct JournalEntry {
 struct JournalFolder {
     /// The save folder, links resolved.
     root: String,
-    /// Its staging folder.
     stage: String,
     /// The folder's own entries, which move to `old\`.
     originals: Vec<JournalEntry>,

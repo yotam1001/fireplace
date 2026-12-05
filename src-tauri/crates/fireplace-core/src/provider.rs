@@ -117,7 +117,6 @@ pub trait BackupProvider: Send + Sync {
 
     /// Every content blob stored for the game, in one listing.
     fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>>;
-    /// Store one blob, named `hash`, from the local file `path`.
     fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob>;
     fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()>;
     fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()>;
@@ -623,7 +622,6 @@ impl PendingQueue {
         Ok(self.root.join(game_key).join(file_name))
     }
 
-    /// Where queued snapshots of the game keep their blobs.
     pub fn blobs_dir(&self, game_key: &str) -> Result<PathBuf> {
         check_game_key(game_key)?;
         Ok(self.root.join(game_key).join(BLOBS_DIR))

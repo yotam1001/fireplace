@@ -42,7 +42,6 @@ pub const BLOBS_DIR: &str = "blobs";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 200_000;
 
-/// One file in a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotFile {

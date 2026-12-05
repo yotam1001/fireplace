@@ -34,7 +34,6 @@ const MAX_BACKOFF: Duration = Duration::from_secs(32);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Files smaller than this go up in one multipart request; larger ones resumably, in chunks.
 pub const MULTIPART_LIMIT: u64 = 5 * 1024 * 1024;
-/// Line break of a multipart body.
 const CRLF: &str = "\u{000D}\u{000A}";
 /// A folder id confirmed (found by name, or checked) this recently is used for reading
 /// without asking Drive again. Anything older is checked first.
@@ -67,7 +66,6 @@ pub struct DriveProvider {
     /// cannot both decide the folder is missing and create it twice.
     resolving: Mutex<()>,
     chunk_size: usize,
-    /// Files below this size are uploaded in one multipart request.
     multipart_limit: u64,
     retry_delay: Duration,
     sleep: Sleeper,
@@ -382,7 +380,6 @@ impl DriveProvider {
         }
     }
 
-    /// The signed-in account's email address, for display.
     pub fn account_email(&self) -> Result<String> {
         let url = format!("{API_BASE}/about?{}", query(&[("fields", "user(displayName,emailAddress)")]));
         let json = self.send_ok(Retry::Transient, &|| HttpRequest::new("GET", url.clone()))?.json()?;
@@ -893,7 +890,6 @@ impl BackupProvider for DriveProvider {
         Ok(())
     }
 
-    /// The game folders under the backup folder in Drive.
     fn list_game_keys(&self) -> Result<Vec<String>> {
         self.again_if_gone(|| {
             let root = {

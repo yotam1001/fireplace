@@ -108,7 +108,6 @@ pub fn unsupported_path_reason(p: &str) -> Option<&'static str> {
     None
 }
 
-/// True when any segment is `.` or `..`.
 pub fn has_dot_segments(p: &str) -> bool {
     normalize(p).split('\\').any(|s| s == "." || s == "..")
 }

@@ -27,9 +27,7 @@ use crate::snapshot::{self, lock_game, ManifestCache, SnapshotFile, SnapshotMani
 pub enum Stage {
     /// Reading the save files and packing the ones that changed.
     Zipping,
-    /// Sending a backup to the destination.
     Uploading,
-    /// Fetching a backup from the destination.
     Downloading,
     /// Unpacking and checking a backup before it replaces anything.
     Verifying,
@@ -50,7 +48,6 @@ pub struct BackupContext<'a> {
     pub known: &'a KnownDirs,
     /// Scratch folder for backups being built or downloaded.
     pub work_dir: &'a Path,
-    /// How many backups to keep per game.
     pub retention: usize,
     /// Told how far long steps have got. May be called very often; the receiver throttles.
     pub progress: Option<&'a dyn Fn(Progress)>,
@@ -707,7 +704,6 @@ impl RemoteView {
         }
     }
 
-    /// The backups this process stored into this view.
     fn uploaded_backups(&self) -> Vec<StoredBackup> {
         self.backups.iter().filter(|b| self.uploaded.contains(&b.id)).cloned().collect()
     }
@@ -2052,7 +2048,7 @@ pub struct Repair {
 /// Nothing at all is done while the game has no save folders, while an interrupted
 /// restore of it is unsettled, or when a queued backup was made against another
 /// destination than `ctx.destination` (or against one not known). Sending is left to
-/// the caller ([`flush_queue`]). Call while the game is not running and nothing else is
+/// the caller ([`flush_queue_cached`]). Call while the game is not running and nothing else is
 /// backing it up, restoring it or uploading it.
 pub fn repair_queued(ctx: &BackupContext, game: &Game, now: DateTime<Utc>) -> Result<Repair> {
     let key = game.backup_key.as_str();
