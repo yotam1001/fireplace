@@ -15,9 +15,9 @@ use crate::error::{Error, Result};
 use crate::fsutil::{random_hex, write_atomic, TempFile};
 use crate::hashcache::{FileStamp, GameHashes, HashCache};
 use crate::library::iso;
-use crate::model::{BackupFormat, BackupKind, BackupState, BackupSummary, Game};
+use crate::model::{BackupFormat, BackupKind, BackupState, BackupSummary, Game, MachineTag};
 use crate::paths::{self, same_path, KnownDirs};
-use crate::provider::{BackupProvider, PendingQueue, StoredBackup, StoredBlob, PENDING_PREFIX};
+use crate::provider::{BackupNote, BackupProvider, PendingQueue, StoredBackup, StoredBlob, PENDING_PREFIX};
 use crate::snapshot::{self, lock_game, ManifestCache, SnapshotFile, SnapshotManifest, TempDir, BLOBS_DIR, SNAPSHOT_SUFFIX};
 
 /// What a long step is doing, for progress display.
@@ -59,6 +59,8 @@ pub struct BackupContext<'a> {
     /// What the destination listed lately, per game, so the backups can be shown again
     /// without asking it. `None`: always asked.
     pub views: Option<&'a ViewCache>,
+    /// This PC, written into every new backup so another PC can tell where it came from.
+    pub machine: Option<&'a MachineTag>,
 }
 
 impl BackupContext<'_> {
@@ -142,6 +144,10 @@ impl ViewCache {
 /// never push a real backup out of retention, and only this many are kept.
 pub const SAFETY_BACKUPS_KEPT: usize = 3;
 
+/// Backups taken during long sessions are kept apart too, so a long evening of play
+/// cannot push the manual and after-play backups out: only this many are kept.
+pub const SESSION_BACKUPS_KEPT: usize = 3;
+
 pub use crate::model::QueueReason;
 
 fn queue_reason(error: &Error) -> QueueReason {
@@ -219,15 +225,34 @@ fn pending_for(ctx: &BackupContext, key: &str) -> Vec<StoredBackup> {
     ctx.queue.and_then(|q| q.list(key).ok()).unwrap_or_default()
 }
 
-/// The backups to delete so that `keep` ordinary ones and [`SAFETY_BACKUPS_KEPT`]
-/// safety ones remain. Anything in `protect` always survives and counts towards its
-/// group, whatever its timestamp says: a clock that jumped backwards must not get the
-/// newest backup deleted as "oldest", and a backup being restored is never deleted.
+/// Which retention group a backup counts in: ordinary ones, the app's own safety copies,
+/// and backups taken during long sessions each have their own room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Ordinary,
+    Safety,
+    Session,
+}
+
+fn group_of(kind: BackupKind) -> Group {
+    match kind {
+        k if k.is_safety_like() => Group::Safety,
+        BackupKind::Session => Group::Session,
+        _ => Group::Ordinary,
+    }
+}
+
+/// The backups to delete so that `keep` ordinary ones, [`SAFETY_BACKUPS_KEPT`] safety
+/// ones and [`SESSION_BACKUPS_KEPT`] session ones remain. Pinned backups are never
+/// deleted and take no room. Anything in `protect` always survives and counts towards
+/// its group, whatever its timestamp says: a clock that jumped backwards must not get
+/// the newest backup deleted as "oldest", and a backup being restored is never deleted.
 fn beyond_retention(mut list: Vec<StoredBackup>, keep: usize, protect: &[&str], id_of: impl Fn(&StoredBackup) -> &str) -> Vec<StoredBackup> {
     newest_first(&mut list);
+    list.retain(|b| !b.meta.pinned);
     let mut doomed = Vec::new();
-    for (safety, room) in [(false, keep.max(1)), (true, SAFETY_BACKUPS_KEPT)] {
-        let group: Vec<StoredBackup> = list.iter().filter(|b| b.meta.kind.is_safety_like() == safety).cloned().collect();
+    for (which, room) in [(Group::Ordinary, keep.max(1)), (Group::Safety, SAFETY_BACKUPS_KEPT), (Group::Session, SESSION_BACKUPS_KEPT)] {
+        let group: Vec<StoredBackup> = list.iter().filter(|b| group_of(b.meta.kind) == which).cloned().collect();
         let protected = group.iter().filter(|b| protect.contains(&id_of(b))).count();
         doomed.extend(group.into_iter().filter(|b| !protect.contains(&id_of(b))).skip(room.saturating_sub(protected)));
     }
@@ -479,6 +504,8 @@ struct CurrentFile {
     /// Index of the game's save folder it is in.
     source_index: u32,
     abs: PathBuf,
+    /// Path inside its save folder, forward slashes.
+    rel: String,
     size: u64,
     sha256: String,
     /// What identified the file when it was read; `None` unless it was the same before
@@ -599,6 +626,7 @@ fn build(
         current.extend(hashed.iter().map(|h| CurrentFile {
             source_index: h.e.source_index,
             abs: h.e.abs.clone(),
+            rel: h.e.rel.clone(),
             size: h.size,
             sha256: h.hash.clone(),
             stamp: h.stamp,
@@ -722,6 +750,7 @@ fn finish_build(
         },
         stored_bytes: sizes.values().sum(),
         added_bytes: sizes.iter().filter(|(h, _)| !known.contains_key(*h)).map(|(_, s)| s).sum(),
+        machine: ctx.machine.cloned(),
         files,
     };
     for f in &manifest.files {
@@ -805,6 +834,7 @@ fn upload_snapshot(
     progress: &dyn Fn(u64, u64),
     mut view: Option<&mut RemoteView>,
     manifests: Option<&ManifestCache>,
+    note: Option<BackupNote>,
 ) -> Result<StoredBackup> {
     let mut manifest = snapshot::read_snapshot(manifest_path)?;
     let needed = manifest.blob_hashes();
@@ -846,7 +876,12 @@ fn upload_snapshot(
     sizes.extend(sent.into_iter().map(|b| (b.hash, b.size)));
     manifest.stored_bytes = sizes.values().sum();
     write_atomic(manifest_path, manifest.to_json()?.as_bytes())?;
-    let stored = provider.upload(key, file_name, manifest_path, &manifest.meta())?;
+    let mut meta = manifest.meta();
+    if let Some(note) = note {
+        meta.pinned = note.pinned;
+        meta.label = note.label;
+    }
+    let stored = provider.upload(key, file_name, manifest_path, &meta)?;
     if let Some(cache) = manifests {
         cache.put(key, &stored.id, file_name, manifest_path);
     }
@@ -868,7 +903,8 @@ fn upload_queued(
 ) -> Result<StoredBackup> {
     let path = queue.path(key, &item.file_name)?;
     if item.is_snapshot() {
-        upload_snapshot(provider, key, &item.file_name, &path, &queue.blobs_dir(key)?, progress, view, manifests)
+        let note = (item.meta.pinned || !item.meta.label.is_empty()).then(|| BackupNote { pinned: item.meta.pinned, label: item.meta.label.clone() });
+        upload_snapshot(provider, key, &item.file_name, &path, &queue.blobs_dir(key)?, progress, view, manifests, note)
     } else {
         let stored = provider.upload_reporting(key, &item.file_name, &path, &item.meta, progress)?;
         if let Some(v) = view {
@@ -934,7 +970,7 @@ fn create_backup_with(
     };
     let manifest_path = scratch.0.join(&built.file_name);
     write_atomic(&manifest_path, built.manifest.to_json()?.as_bytes())?;
-    let stored = upload_snapshot(ctx.provider, key, &built.file_name, &manifest_path, &blobs, &ctx.report(Stage::Uploading), Some(&mut view), ctx.manifests())?;
+    let stored = upload_snapshot(ctx.provider, key, &built.file_name, &manifest_path, &blobs, &ctx.report(Stage::Uploading), Some(&mut view), ctx.manifests(), None)?;
     drop(lock);
     if prune_after {
         prune(ctx.provider, None, ctx.manifests(), key, ctx.retention, &[&stored.id], Some(&mut view));
@@ -997,7 +1033,27 @@ fn prepare_inner(
     // garbage collection sees it), nothing may be collected.
     let lock = lock_game(key);
     let known = view.as_ref().map(|v| trusted_blobs(v, key)).unwrap_or_default();
+    // A backup taken while the game runs is only kept if not one save file changed
+    // while it was being read: otherwise it could hold half of a save.
+    let mut read = Vec::new();
+    let recheck = kind == BackupKind::Session && current.is_none();
+    let current = if recheck { Some(&mut read) } else { current };
+    let started = SystemTime::now();
     let built = build(ctx, game, kind, now, &mut existing, &queue.blobs_dir(key)?, &known, current);
+    // Not one file written since the reading began (a game writes a save as several
+    // files; one changed half-way would make the set inconsistent), and each file still
+    // exactly as it was read.
+    let quiet = |read: &[CurrentFile]| read.iter().all(|c| c.modified.is_some_and(|m| m < started)) && still_as_read(read, &game_folders(game));
+    let built = match built {
+        Ok(Build::Built(_)) if recheck && !quiet(&read) => Ok(Build::Skipped(BackupOutcome {
+            state: BackupState::Skipped,
+            message: "Not backed up just now: the game was writing its saves while they were read. Fireplace tries again later.".into(),
+            backup: None,
+            queue_reason: None,
+            skipped_links: Vec::new(),
+        })),
+        other => other,
+    };
     let prepared = match built {
         Ok(Build::Skipped(outcome)) => Ok((Prepared::Skipped(outcome), view)),
         Ok(Build::Built(built)) => enqueue(ctx, queue, key, &built)
@@ -1158,6 +1214,16 @@ fn saves_unchanged(current: &[CurrentFile], folders: &[(u32, PathBuf)]) -> bool 
         })
 }
 
+fn game_folders(game: &Game) -> Vec<(u32, PathBuf)> {
+    game.save_folders.iter().enumerate().map(|(i, f)| (i as u32, PathBuf::from(f))).collect()
+}
+
+/// Stricter than [`saves_unchanged`]: every file was the same file before and after it
+/// was read (so the bytes read are one consistent version), and still is.
+fn still_as_read(current: &[CurrentFile], folders: &[(u32, PathBuf)]) -> bool {
+    current.iter().all(|c| c.stamp.is_some()) && saves_unchanged(current, folders)
+}
+
 /// Restore a backup into the game's configured save folders, as a true rollback:
 /// afterwards each restored save folder holds exactly what the backup holds.
 ///
@@ -1182,6 +1248,47 @@ fn saves_unchanged(current: &[CurrentFile], folders: &[(u32, PathBuf)]) -> bool 
 /// An old zip backup is extracted and checked first, then the safety backup is taken,
 /// then the swap.
 pub fn restore_backup(ctx: &BackupContext, game: &Game, backup_id: &str, now: DateTime<Utc>) -> Result<RestoreOutcome> {
+    restore_backup_with(ctx, game, backup_id, None, now)
+}
+
+/// One file or folder of a backup chosen for a partial restore: `path` is a file's path
+/// in the backup, or a folder in it (everything under it), or empty for the whole
+/// folder `source`. Forward slashes; compared without regard to case, as Windows does.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePick {
+    pub source: u32,
+    #[serde(default)]
+    pub path: String,
+}
+
+impl RestorePick {
+    fn covers(&self, source: u32, rel: &str) -> bool {
+        if source != self.source {
+            return false;
+        }
+        let want = self.path.trim_matches('/').to_lowercase();
+        let rel = rel.to_lowercase();
+        want.is_empty() || rel == want || rel.strip_prefix(&want).is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// Restore only some files of an incremental backup. Exactly as safe as a whole
+/// restore, and done the same way (safety backup first, everything staged and checked,
+/// one swap that is undone on failure): the save folders are staged as they are now,
+/// with the chosen files taken from the backup instead. Every other file stays as it
+/// is, including files that are not in the backup at all.
+pub fn restore_files(ctx: &BackupContext, game: &Game, backup_id: &str, picks: &[RestorePick], now: DateTime<Utc>) -> Result<RestoreOutcome> {
+    if picks.is_empty() {
+        return Err(Error::validation("Choose at least one file to restore."));
+    }
+    if picks.len() > 10_000 || picks.iter().any(|p| p.path.len() > 1024 || p.path.contains('\\') || p.path.split('/').any(|s| s == ".." || s == ".")) {
+        return Err(Error::validation("The files chosen to restore are not valid."));
+    }
+    restore_backup_with(ctx, game, backup_id, Some(picks), now)
+}
+
+fn restore_backup_with(ctx: &BackupContext, game: &Game, backup_id: &str, picks: Option<&[RestorePick]>, now: DateTime<Utc>) -> Result<RestoreOutcome> {
     if game.save_folders.is_empty() {
         return Err(Error::validation("No save folders are set for this game, so there is nowhere to restore to."));
     }
@@ -1212,6 +1319,9 @@ pub fn restore_backup(ctx: &BackupContext, game: &Game, backup_id: &str, now: Da
     };
     fs::create_dir_all(ctx.work_dir)?;
     if !snapshot::is_snapshot_name(&file_name) {
+        if picks.is_some() {
+            return Err(Error::validation(OLD_FORMAT_WHOLE_ONLY));
+        }
         return restore_zip(ctx, game, backup_id, pending, remote, now);
     }
 
@@ -1269,9 +1379,22 @@ pub fn restore_backup(ctx: &BackupContext, game: &Game, backup_id: &str, now: Da
     }
     let mut files = manifest.blob_files(&blob_dir);
     let mut linked: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut expected = manifest.base.hash.clone();
+    let mut chosen = 0u64;
+    if let Some(picks) = picks {
+        files = merge_picks(files, picks, &targets, &replaced, &current, &mut linked)?;
+        chosen = files.iter().filter(|f| f.reuse.is_none()).count() as u64;
+        let listed: Vec<SnapshotFile> =
+            files.iter().map(|f| SnapshotFile { source: f.source_index, path: f.rel.clone(), size: f.size, sha256: f.hash.clone(), modified_ms: None }).collect();
+        expected = snapshot::content_hash(&listed);
+    }
     let mut fetch: BTreeMap<String, StoredBlob> = BTreeMap::new();
     let mut missing: BTreeSet<String> = BTreeSet::new();
     for f in &mut files {
+        if f.reuse.is_some() {
+            // A current file kept as it is (a partial restore).
+            continue;
+        }
         if targets.contains_key(&f.source_index) {
             // Only files still exactly as they were read are offered; each is checked once more when it is used.
             let still: Vec<&&CurrentFile> =
@@ -1311,11 +1434,12 @@ pub fn restore_backup(ctx: &BackupContext, game: &Game, backup_id: &str, now: Da
 
     // 3. A real backup decompresses to exactly the size its manifest states.
     let defaults = Limits::default();
-    let limits = Limits { max_total_bytes: manifest.base.total_bytes.min(defaults.max_total_bytes), ..defaults };
+    let declared = if picks.is_some() { files.iter().map(|f| f.size).sum() } else { manifest.base.total_bytes };
+    let limits = Limits { max_total_bytes: declared.min(defaults.max_total_bytes), ..defaults };
     let staged = archive::stage_blobs_reporting(&files, &targets, &limits, &ctx.report(Stage::Verifying))?;
     // Everything is staged and checked; the fetched blobs are no longer needed.
     drop(scratch);
-    if staged.hash != manifest.base.hash {
+    if staged.hash != expected {
         return Err(Error::Archive(
             "This backup's contents do not match its own record of them, so it may be damaged. Nothing was restored.".into(),
         ));
@@ -1329,7 +1453,55 @@ pub fn restore_backup(ctx: &BackupContext, game: &Game, backup_id: &str, now: Da
 
     // 5.
     let files_written = staged.commit().map_err(|failure| restore_failure(failure, &safety))?;
+    let files_written = if picks.is_some() { chosen } else { files_written };
     Ok(finish_restore(ctx, key, backup_id, safety, view.as_mut(), files_written, restored_folders, skipped_sources))
+}
+
+/// Why only whole old backups can be restored, browsed or picked from.
+pub const OLD_FORMAT_WHOLE_ONLY: &str =
+    "This backup was made by an earlier version of Fireplace, in a format that can only be restored or exported whole.";
+
+/// The files a partial restore stages: every current file of the folders being
+/// replaced, as it is (another name for the same file, checked once more when used),
+/// except where a chosen file of the backup takes its place.
+fn merge_picks(
+    backup: Vec<archive::BlobFile>,
+    picks: &[RestorePick],
+    targets: &BTreeMap<u32, PathBuf>,
+    replaced: &[(u32, PathBuf)],
+    current: &[CurrentFile],
+    linked: &mut BTreeSet<PathBuf>,
+) -> Result<Vec<archive::BlobFile>> {
+    let chosen: Vec<archive::BlobFile> =
+        backup.into_iter().filter(|f| targets.contains_key(&f.source_index) && picks.iter().any(|p| p.covers(f.source_index, &f.rel))).collect();
+    if chosen.is_empty() {
+        return Err(Error::validation("None of the chosen files are in this backup, or in a folder this game backs up. Nothing was changed."));
+    }
+    let taken: BTreeSet<(u32, String)> = chosen.iter().map(|f| (f.source_index, f.rel.to_lowercase())).collect();
+    let mut out = Vec::with_capacity(current.len() + chosen.len());
+    for (source, folder) in targets {
+        let Some((index, _)) = replaced.iter().find(|(_, f)| f == folder) else { continue };
+        for c in current.iter().filter(|c| c.source_index == *index) {
+            if taken.contains(&(*source, c.rel.to_lowercase())) {
+                continue;
+            }
+            let stamp = c.stamp.ok_or_else(|| {
+                Error::Other("A save file changed while the restore was being prepared, so nothing was restored. Close anything that may be using the save files and try again.".into())
+            })?;
+            linked.insert(c.abs.clone());
+            out.push(archive::BlobFile {
+                source_index: *source,
+                rel: c.rel.clone(),
+                blob: PathBuf::new(),
+                hash: c.sha256.clone(),
+                size: c.size,
+                modified: c.modified,
+                reuse: Some(Reuse { path: c.abs.clone(), stamp, link: true }),
+            });
+        }
+    }
+    out.extend(chosen);
+    Ok(out)
 }
 
 /// [`restore_backup`] of an old zip backup.
@@ -1584,3 +1756,7 @@ pub fn flush_queue_cached<G>(
 #[cfg(test)]
 #[path = "backup_tests.rs"]
 pub(crate) mod tests;
+
+#[path = "backup_tools.rs"]
+mod tools;
+pub use tools::*;

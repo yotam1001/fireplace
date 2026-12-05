@@ -194,6 +194,15 @@ pub fn apply_settings_patch(current: &Settings, patch: &SettingsPatch) -> Result
     if let Some(v) = patch.auto_update_check {
         next.auto_update_check = v;
     }
+    if let Some(v) = patch.session_backups {
+        next.session_backups = v;
+    }
+    if let Some(v) = patch.session_backup_minutes {
+        if !(10..=240).contains(&v) {
+            return Err(Error::validation("Minutes between backups during a session must be between 10 and 240."));
+        }
+        next.session_backup_minutes = v;
+    }
     if let Some(v) = &patch.gdrive_client_id {
         let s = clean_string(v, "Client ID", 300, true)?;
         if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
@@ -336,6 +345,9 @@ impl LibraryStore {
     }
 
     pub fn has_exe(&self, exe_path: &str) -> bool {
+        if exe_path.is_empty() {
+            return false;
+        }
         self.games.iter().any(|g| same_path(&g.exe_path, exe_path))
     }
 
@@ -392,6 +404,59 @@ impl LibraryStore {
         };
         check_save_folders_against_game(&game.exe_path, &game.save_folders)?;
         self.check_save_folders_against_other_games(&game.id, &game.save_folders)?;
+        self.games.push(game.clone());
+        self.persist()?;
+        Ok(game)
+    }
+
+    /// Add a game whose backups are already at the destination under `backup_key` (a
+    /// new PC being set up): it takes over that folder, so its backups are its own.
+    /// `exe_path` may be empty ("saves only"): the game can be backed up and restored,
+    /// and is played once an executable is chosen.
+    pub fn adopt(&mut self, name: &str, backup_key: &str, exe_path: &str, now: DateTime<Utc>) -> Result<Game> {
+        if !is_valid_backup_key(backup_key) {
+            return Err(Error::validation("That backup folder name is not valid."));
+        }
+        if self.unique_key(backup_key, None) != backup_key {
+            return Err(Error::validation("A game in the library already uses those backups."));
+        }
+        let exe_path = if exe_path.trim().is_empty() {
+            String::new()
+        } else {
+            let exe = clean_exe_path(exe_path)?;
+            check_exe_allowed(&exe, &self.known)?;
+            if self.has_exe(&exe) {
+                return Err(Error::validation("That executable is already in your library."));
+            }
+            exe
+        };
+        let mut name = clean_string(name, "Name", 200, true)?;
+        if name.is_empty() {
+            name = if exe_path.is_empty() { backup_key.to_string() } else { default_game_name(&exe_path) };
+        }
+        let game = Game {
+            id: uuid::Uuid::new_v4().to_string(),
+            backup_key: backup_key.to_string(),
+            name,
+            exe_path,
+            args: String::new(),
+            cwd: String::new(),
+            cover_file: String::new(),
+            save_folders: Vec::new(),
+            added_at: iso(now),
+            last_played_at: None,
+            playtime_seconds: 0,
+            last_backup: None,
+            artwork: None,
+            favorite: false,
+            achievements: None,
+            artwork_checked: false,
+            pending_uploads: 0,
+            cover_tint: None,
+            steam_app: None,
+            launch_profiles: Vec::new(),
+            pre_launch: None,
+        };
         self.games.push(game.clone());
         self.persist()?;
         Ok(game)
@@ -593,7 +658,10 @@ fn normalize_game(mut g: Game) -> Option<Game> {
     if g.id.is_empty() || g.id.len() > 64 || !g.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
-    g.exe_path = clean_exe_path(&g.exe_path).ok()?;
+    // A game set up from its backups alone has no executable until one is chosen.
+    if !g.exe_path.is_empty() {
+        g.exe_path = clean_exe_path(&g.exe_path).ok()?;
+    }
     if g.name.trim().is_empty() {
         g.name = default_game_name(&g.exe_path);
     }
@@ -644,6 +712,25 @@ mod tests {
         assert!(is_valid_backup_key("Baldur s Gate"), "keys made by earlier versions stay valid");
         assert!(is_valid_backup_key("Hollow Knight"));
         assert!(!is_valid_backup_key("a/b") && !is_valid_backup_key("..") && !is_valid_backup_key("x."));
+    }
+
+    #[test]
+    fn a_game_can_be_set_up_from_its_backups_with_or_without_an_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let mut lib = store(dir.path());
+        let g = lib.adopt("Hollow Knight", "Hollow Knight", "", now).unwrap();
+        assert_eq!((g.exe_path.as_str(), g.backup_key.as_str()), ("", "Hollow Knight"));
+        assert!(lib.adopt("Again", "hollow knight", "", now).is_err(), "one game per backup folder");
+        assert!(lib.adopt("Bad", "../x", "", now).is_err());
+        // Survives a reload with no executable, and gets one later.
+        let mut lib = store(dir.path());
+        assert_eq!(lib.get(&g.id).unwrap().exe_path, "");
+        let g = lib.update(&g.id, &GamePatch { exe_path: Some("C:/Games/HK/hk.exe".into()), ..Default::default() }).unwrap();
+        assert_eq!(g.exe_path, r"C:\Games\HK\hk.exe");
+        let other = lib.adopt("", "Celeste", "C:/Games/Celeste/Celeste.exe", now).unwrap();
+        assert_eq!(other.name, "Celeste");
+        assert!(lib.adopt("", "Dup", "C:/Games/Celeste/Celeste.exe", now).is_err(), "the same executable twice");
     }
 
     #[test]

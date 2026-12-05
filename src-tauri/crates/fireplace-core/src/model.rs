@@ -2,9 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackupKind {
+    #[default]
     Manual,
     Auto,
     /// Taken automatically right before a restore overwrites the current saves.
@@ -13,6 +14,9 @@ pub enum BackupKind {
     /// executable changed (an update). Treated like `Safety` wherever kinds are grouped.
     #[serde(rename = "preUpdate")]
     PreUpdate,
+    /// Taken while a game is running, during a long session, once its save files have
+    /// been quiet for a while. Kept apart from ordinary backups, with a small cap of its own.
+    Session,
 }
 
 impl BackupKind {
@@ -22,6 +26,7 @@ impl BackupKind {
             BackupKind::Auto => "auto",
             BackupKind::Safety => "safety",
             BackupKind::PreUpdate => "preUpdate",
+            BackupKind::Session => "session",
         }
     }
 
@@ -38,6 +43,7 @@ impl BackupKind {
             "auto" => Some(BackupKind::Auto),
             "safety" => Some(BackupKind::Safety),
             "preUpdate" => Some(BackupKind::PreUpdate),
+            "session" => Some(BackupKind::Session),
             _ => None,
         }
     }
@@ -268,6 +274,16 @@ pub struct Settings {
     /// update check is made unless the user asks for one.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
+    /// Back up a running game's saves during long sessions (off by default).
+    #[serde(default)]
+    pub session_backups: bool,
+    /// Minutes between backups during a session, when `session_backups` is on.
+    #[serde(default = "default_session_minutes")]
+    pub session_backup_minutes: u32,
+}
+
+fn default_session_minutes() -> u32 {
+    30
 }
 
 fn default_true() -> bool {
@@ -287,6 +303,8 @@ impl Default for Settings {
             auto_artwork: true,
             achievements: true,
             auto_update_check: true,
+            session_backups: false,
+            session_backup_minutes: 30,
         }
     }
 }
@@ -303,6 +321,8 @@ pub struct SettingsPatch {
     pub auto_artwork: Option<bool>,
     pub achievements: Option<bool>,
     pub auto_update_check: Option<bool>,
+    pub session_backups: Option<bool>,
+    pub session_backup_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -351,6 +371,40 @@ pub struct BackupSummary {
     /// Space this backup took beyond what earlier backups already held. For a zip, its
     /// whole size; for an incremental backup, the files that had changed.
     pub added_bytes: u64,
+    /// Kept whatever retention says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// The user's own name for it; empty when none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// The PC it was made on, for backups made since this was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineTag>,
+}
+
+/// Which PC made a backup: a random id made once per PC, and the PC's name for display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineTag {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl MachineTag {
+    /// A tag as read from a backup made elsewhere: the id is plain, the name is short
+    /// and printable, or the tag is dropped.
+    pub fn sanitized(id: &str, name_in: &str) -> Option<MachineTag> {
+        let id_ok = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let mut name = String::new();
+        for c in name_in.chars().filter(|c| !c.is_control()).take(60) {
+            if name.len() + c.len_utf8() > 100 {
+                break;
+            }
+            name.push(c);
+        }
+        id_ok.then(|| MachineTag { id: id.to_string(), name: name.trim().to_string() })
+    }
 }
 
 /// How a backup is stored.

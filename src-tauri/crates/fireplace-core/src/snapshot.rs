@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::archive::{hash_line, BackupManifest, BlobFile, APP_TAG};
 use crate::error::{Error, Result};
 use crate::fsutil::{hex, random_hex};
+use crate::model::MachineTag;
 use crate::provider::BackupMeta;
 
 /// File-name ending of a snapshot manifest.
@@ -79,6 +80,9 @@ pub struct SnapshotManifest {
     /// took beyond what earlier backups already held.
     #[serde(default)]
     pub added_bytes: u64,
+    /// The PC that made it. Absent in backups made before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineTag>,
     pub files: Vec<SnapshotFile>,
 }
 
@@ -92,6 +96,8 @@ impl SnapshotManifest {
             total_bytes: self.base.total_bytes,
             stored_bytes: self.stored_bytes,
             added_bytes: self.added_bytes,
+            machine: self.machine.clone(),
+            ..Default::default()
         }
     }
 
@@ -142,7 +148,8 @@ fn damaged() -> Error {
 /// Parse and check a snapshot manifest: its own fields, every file entry, and that the
 /// recorded content hash really is the hash of the files it lists.
 pub fn parse_snapshot(text: &str) -> Result<SnapshotManifest> {
-    let m: SnapshotManifest = serde_json::from_str(text).map_err(|_| damaged())?;
+    let mut m: SnapshotManifest = serde_json::from_str(text).map_err(|_| damaged())?;
+    m.machine = m.machine.and_then(|t| MachineTag::sanitized(&t.id, &t.name));
     let b = &m.base;
     if b.app != APP_TAG || b.format_version != FORMAT_VERSION || b.hash.is_empty() || DateTime::parse_from_rfc3339(&b.created_at).is_err() {
         return Err(damaged());
@@ -439,6 +446,7 @@ mod tests {
             },
             stored_bytes: 0,
             added_bytes: 0,
+            machine: None,
             files,
         }
     }

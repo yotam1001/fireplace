@@ -16,9 +16,9 @@ use url::form_urlencoded;
 use crate::error::{Error, Result};
 use crate::fsutil::random_hex;
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
-use crate::model::BackupKind;
+use crate::model::{BackupKind, MachineTag};
 use crate::oauth::DriveAuth;
-use crate::provider::{check_backup_file_name, check_blob_name, check_game_key, is_backup_file_name, BackupMeta, BackupProvider, StoredBackup, StoredBlob};
+use crate::provider::{check_backup_file_name, check_blob_name, check_game_key, is_backup_file_name, BackupMeta, BackupNote, BackupProvider, StoredBackup, StoredBlob};
 use crate::snapshot::{is_blob_name, is_snapshot_name, BLOBS_DIR};
 
 pub const API_BASE: &str = "https://www.googleapis.com/drive/v3";
@@ -221,7 +221,18 @@ fn parse_meta(file: &Value) -> BackupMeta {
         total_bytes: number("totalBytes"),
         stored_bytes: number("storedBytes"),
         added_bytes: number("addedBytes"),
+        pinned: text("pinned") == "1",
+        label: crate::provider::clean_label(text("label")).unwrap_or_default(),
+        machine: MachineTag::sanitized(text("machine"), text("machineName")),
     }
+}
+
+/// The properties that carry a backup's pin and label (a `null` removes one).
+fn note_properties(pinned: bool, label: &str) -> Value {
+    json!({
+        "pinned": if pinned { json!("1") } else { Value::Null },
+        "label": if label.is_empty() { Value::Null } else { json!(label) },
+    })
 }
 
 fn mime_for(name: &str) -> &'static str {
@@ -805,6 +816,18 @@ impl BackupProvider for DriveProvider {
             properties["storedBytes"] = json!(meta.stored_bytes.to_string());
             properties["addedBytes"] = json!(meta.added_bytes.to_string());
         }
+        if let Some(machine) = &meta.machine {
+            properties["machine"] = json!(machine.id);
+            if !machine.name.is_empty() {
+                properties["machineName"] = json!(machine.name);
+            }
+        }
+        if meta.pinned {
+            properties["pinned"] = json!("1");
+        }
+        if !meta.label.is_empty() {
+            properties["label"] = json!(meta.label);
+        }
         let (mut json, total, status) = self.upload_file(&folder, file_name, zip_path, properties, progress)?;
         // The id is what proves the file exists. The name is the one we asked for; if
         // Drive leaves it out of the answer, that is not a failed upload.
@@ -819,6 +842,59 @@ impl BackupProvider for DriveProvider {
             stored.size_bytes = total;
         }
         Ok(stored)
+    }
+
+    /// Changes only the backup file's properties; the file itself stays as it is.
+    fn set_note(&self, game_key: &str, id: &str, note: &BackupNote) -> Result<()> {
+        check_game_key(game_key)?;
+        if !is_drive_id(id) {
+            return Err(Error::validation("Backup not found."));
+        }
+        let label = crate::provider::clean_label(&note.label)?;
+        let url = format!("{API_BASE}/files/{id}?{}", query(&[("fields", "id")]));
+        let body = json!({ "appProperties": note_properties(note.pinned, &label) }).to_string().into_bytes();
+        // Setting the same properties twice ends in the same state.
+        self.send_ok(Retry::Transient, &|| HttpRequest::new("PATCH", url.clone()).header("Content-Type", "application/json; charset=UTF-8").body(body.clone()))?;
+        Ok(())
+    }
+
+    /// The game folders under the backup folder in Drive.
+    fn list_game_keys(&self) -> Result<Vec<String>> {
+        self.again_if_gone(|| {
+            let root = {
+                let _one_at_a_time = self.resolving.lock().unwrap();
+                match self.remembered("", READ_TRUST, &[])? {
+                    Some(id) => id,
+                    None => match self.find_or_create("", &self.root_folder, "root", false)? {
+                        Some(id) => id,
+                        None => return Ok(Vec::new()),
+                    },
+                }
+            };
+            let q = format!("'{}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false", escape_query_value(&root));
+            let mut keys = Vec::new();
+            let mut page_token: Option<String> = None;
+            loop {
+                let mut pairs = vec![("q", q.as_str()), ("fields", "nextPageToken,files(id,name)"), ("spaces", "drive"), ("pageSize", "1000")];
+                if let Some(token) = &page_token {
+                    pairs.push(("pageToken", token.as_str()));
+                }
+                let url = format!("{API_BASE}/files?{}", query(&pairs));
+                let json = self.send_ok(Retry::Transient, &|| HttpRequest::new("GET", url.clone()))?.json()?;
+                for file in json["files"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                    if let Some(name) = file["name"].as_str().filter(|n| crate::library::is_valid_backup_key(n)) {
+                        keys.push(name.to_string());
+                    }
+                }
+                match json["nextPageToken"].as_str() {
+                    Some(token) if !token.is_empty() => page_token = Some(token.to_string()),
+                    _ => break,
+                }
+            }
+            keys.sort();
+            keys.dedup();
+            Ok(keys)
+        })
     }
 
     fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()> {

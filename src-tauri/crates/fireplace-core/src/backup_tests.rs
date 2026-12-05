@@ -185,7 +185,7 @@ fn work_is_clean(work: &Path) -> bool {
 }
 
 fn ctx<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, queue: Option<&'a PendingQueue>, retention: usize) -> BackupContext<'a> {
-    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention, progress: None, caches: None, views: None }
+    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention, progress: None, caches: None, views: None, machine: None }
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn restore_on_another_pc_maps_tokens_to_the_new_user() {
     let home_b = f.home.parent().unwrap().join("bob");
     let saves_b = home_b.join("AppData\\Roaming\\Studio\\Test Game");
     let known_b = dirs_for(&home_b);
-    let ctx_b = BackupContext { provider: &provider, queue: None, known: &known_b, work_dir: &f.work, retention: 10, progress: None, caches: None, views: None };
+    let ctx_b = BackupContext { provider: &provider, queue: None, known: &known_b, work_dir: &f.work, retention: 10, progress: None, caches: None, views: None, machine: None };
     let out = restore_backup(&ctx_b, &game(&[&saves_b]), &backup.id, t(1)).unwrap();
     assert_eq!(out.files_written, 2);
     assert_eq!(fs::read(saves_b.join("slot1.sav")).unwrap(), b"level 1");
@@ -541,6 +541,9 @@ fn a_swap_that_cannot_be_undone_names_the_safety_backup() {
             pending: true,
             format: BackupFormat::Zip,
             added_bytes: 1,
+            pinned: false,
+            label: String::new(),
+            machine: None,
         }),
         queue_reason: Some(QueueReason::Unreachable),
         skipped_links: Vec::new(),
@@ -836,7 +839,7 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     let queue = PendingQueue::new(f.home.join("queue"));
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
-    let ctx = BackupContext { provider: &provider, queue: Some(&queue), known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None };
+    let ctx = BackupContext { provider: &provider, queue: Some(&queue), known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None, machine: None };
     let g = game(&[&f.saves]);
 
     // Phase one touches no network: the zip lands in the local queue.
@@ -891,7 +894,7 @@ fn restore_reports_progress_for_download_and_verification() {
     write(&f.saves.join("slot1.sav"), b"changed");
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
-    let ctx = BackupContext { provider: &provider, queue: None, known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None, machine: None };
     restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
     let seen = seen.into_inner().unwrap();
     let order: Vec<Stage> = seen.iter().map(|p| p.stage).fold(Vec::new(), |mut acc, s| {
@@ -982,7 +985,7 @@ pub(crate) fn legacy_zip_for(known: &KnownDirs, work: &Path, provider: &dyn Back
     let zip = work.join(format!("legacy-{}.zip", random_hex(4)));
     let m = archive::write_backup_zip(&zip, &draft, &entries).unwrap();
     let name = format!("{}_manual_{}.zip", at.format("%Y%m%dT%H%M%SZ"), &m.hash[..8]);
-    let meta = BackupMeta { created_at: m.created_at.clone(), kind: m.kind, hash: m.hash.clone(), file_count: m.file_count, total_bytes: m.total_bytes, stored_bytes: 0, added_bytes: 0 };
+    let meta = BackupMeta { created_at: m.created_at.clone(), kind: m.kind, hash: m.hash.clone(), file_count: m.file_count, total_bytes: m.total_bytes, ..Default::default() };
     let stored = provider.upload(&g.backup_key, &name, &zip, &meta).unwrap();
     fs::remove_file(&zip).unwrap();
     stored
@@ -1391,7 +1394,7 @@ fn deleting_a_queued_backup_drops_the_blobs_only_it_needed() {
 // ---- moving fewer bytes ------------------------------------------------------------
 
 fn cached_ctx<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, queue: Option<&'a PendingQueue>, caches: &'a Caches, views: &'a ViewCache) -> BackupContext<'a> {
-    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention: 10, progress: None, caches: Some(caches), views: Some(views) }
+    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention: 10, progress: None, caches: Some(caches), views: Some(views), machine: None }
 }
 
 /// Files touched in the last few seconds are never remembered: wait until they are not.
@@ -1672,4 +1675,362 @@ fn a_restore_of_reused_files_cut_short_at_any_point_is_undone() {
         assert_eq!(state(), before, "after {completed} moves");
         assert!(no_staging_left(&f.saves));
     }
+}
+
+// ---- v0.2 batch E: pins, sessions, browsing, partial restore, export, new PC --------
+
+fn machine(id: &str, name: &str) -> MachineTag {
+    MachineTag { id: id.into(), name: name.into() }
+}
+
+#[test]
+fn pinned_backups_survive_retention_and_keep_their_pin_on_the_way_up() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 2);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let pinned = set_backup_note(&ctx, &g, &first.id, true, "  Before the boss  ").unwrap();
+    assert!(pinned.pinned);
+    assert_eq!(pinned.label, "Before the boss");
+    for i in 1..=4 {
+        write(&f.saves.join("slot1.sav"), format!("level {}", i + 1).as_bytes());
+        create_backup(&ctx, &g, BackupKind::Manual, t(i)).unwrap();
+    }
+    let (list, _) = list_backups(&ctx, &g);
+    assert_eq!(list.len(), 3, "two kept by retention, plus the pinned one: {list:?}");
+    let kept = list.iter().find(|b| b.id == first.id).expect("the pinned backup is never removed");
+    assert!(kept.pinned && kept.label == "Before the boss");
+    // Unpinned, it is an ordinary backup again (and goes at the next pruning).
+    set_backup_note(&ctx, &g, &first.id, false, "").unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 9");
+    create_backup(&ctx, &g, BackupKind::Manual, t(9)).unwrap();
+    let (list, _) = list_backups(&ctx, &g);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|b| b.id != first.id));
+    assert!(set_backup_note(&ctx, &g, &list[0].id, true, &"x".repeat(41)).is_err(), "labels are short");
+    assert!(set_backup_note(&ctx, &g, &list[0].id, true, "two\nlines").is_err());
+
+    // A queued backup keeps its pin when it is uploaded.
+    let nowhere = Flaky::new(&f.dest);
+    nowhere.offline.store(true, Ordering::SeqCst);
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let qctx = BackupContext { queue: Some(&queue), ..ctx_with(&f, &nowhere, 2) };
+    write(&f.saves.join("slot1.sav"), b"level 10");
+    let queued = create_backup(&qctx, &g, BackupKind::Manual, t(10)).unwrap().backup.unwrap();
+    assert!(queued.pending);
+    set_backup_note(&qctx, &g, &queued.id, true, "Queued").unwrap();
+    nowhere.offline.store(false, Ordering::SeqCst);
+    flush_queue(&nowhere, &queue, 2);
+    let (list, _) = list_backups(&ctx, &g);
+    let up = list.iter().find(|b| b.hash == queued.hash).unwrap();
+    assert!(!up.pending && up.pinned && up.label == "Queued");
+}
+
+fn ctx_with<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, retention: usize) -> BackupContext<'a> {
+    ctx(f, provider, None, retention)
+}
+
+#[test]
+fn session_backups_have_their_own_small_cap() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let ctx = ctx(&f, &provider, Some(&queue), 2);
+    let g = game(&[&f.saves]);
+    let manual = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    for i in 1..=5 {
+        write(&f.saves.join("slot1.sav"), format!("session {i}").as_bytes());
+        let remote = remote_view(&provider, &g.backup_key);
+        match prepare_backup(&ctx, &g, BackupKind::Session, t(i), remote).unwrap() {
+            Prepared::Queued(q) => {
+                send_queued(&ctx, &g.backup_key, q).unwrap();
+            }
+            Prepared::Skipped(o) => panic!("skipped: {}", o.message),
+        }
+    }
+    let (list, _) = list_backups(&ctx, &g);
+    let sessions = list.iter().filter(|b| b.kind == BackupKind::Session).count();
+    assert_eq!(sessions, SESSION_BACKUPS_KEPT);
+    assert!(list.iter().any(|b| b.id == manual.id), "session backups never push a manual backup out");
+}
+
+#[test]
+fn a_session_backup_is_dropped_if_a_save_changes_while_it_is_read() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let queue = PendingQueue::new(f.home.join("queue"));
+    let changed = std::sync::Arc::new(AtomicBool::new(false));
+    let saves = f.saves.clone();
+    let flag = changed.clone();
+    // The progress callback runs while files are being read: change a save right then.
+    let poke = move |p: Progress| {
+        if p.stage == Stage::Zipping && p.done > 0 && !flag.swap(true, Ordering::SeqCst) {
+            write(&saves.join("slot1.sav"), b"written mid-read, and longer than before");
+        }
+    };
+    let poked = BackupContext { progress: Some(&poke), ..ctx(&f, &provider, Some(&queue), 5) };
+    let g = game(&[&f.saves]);
+    let out = prepare_backup(&poked, &g, BackupKind::Session, t(1), remote_view(&provider, &g.backup_key)).unwrap();
+    assert!(changed.load(Ordering::SeqCst));
+    match out {
+        Prepared::Skipped(o) => assert!(o.message.contains("writing its saves"), "{}", o.message),
+        Prepared::Queued(_) => panic!("a backup read while the saves changed must not be kept"),
+    }
+    assert!(queue.list(&g.backup_key).unwrap().is_empty());
+    // Quiet again: it goes through.
+    let quiet = ctx(&f, &provider, Some(&queue), 5);
+    assert!(matches!(prepare_backup(&quiet, &g, BackupKind::Session, t(2), remote_view(&provider, &g.backup_key)).unwrap(), Prepared::Queued(_)));
+}
+
+#[test]
+fn a_backup_can_be_browsed_and_single_files_restored_safely() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    write(&f.saves.join("profile\\keybinds.ini"), b"jump=space");
+    let g = game(&[&f.saves]);
+    let old = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    // Play on: everything changes, and a new file appears.
+    write(&f.saves.join("slot1.sav"), b"level 7");
+    write(&f.saves.join("profile\\settings.ini"), b"volume=9");
+    write(&f.saves.join("profile\\keybinds.ini"), b"jump=w");
+    write(&f.saves.join("slot2.sav"), b"new slot");
+
+    let contents = backup_contents(&ctx, &g, &old.id).unwrap();
+    let paths: Vec<&str> = contents.files.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, ["profile/keybinds.ini", "profile/settings.ini", "slot1.sav"]);
+    assert_eq!(contents.sources[0].local.as_deref(), Some(f.saves.to_string_lossy().as_ref()));
+
+    // One file, then (case aside) one folder.
+    let out = restore_files(&ctx, &g, &old.id, &[RestorePick { source: 0, path: "SLOT1.sav".into() }], t(1)).unwrap();
+    assert_eq!(out.files_written, 1);
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 1");
+    assert_eq!(fs::read(f.saves.join("profile\\settings.ini")).unwrap(), b"volume=9", "files not chosen stay as they are");
+    assert_eq!(fs::read(f.saves.join("slot2.sav")).unwrap(), b"new slot", "files not in the backup stay");
+    assert!(out.safety_backup.is_some(), "a safety backup is taken first");
+    restore_files(&ctx, &g, &old.id, &[RestorePick { source: 0, path: "profile".into() }], t(2)).unwrap();
+    assert_eq!(fs::read(f.saves.join("profile\\settings.ini")).unwrap(), b"volume=5");
+    assert_eq!(fs::read(f.saves.join("profile\\keybinds.ini")).unwrap(), b"jump=space");
+    assert_eq!(fs::read(f.saves.join("slot2.sav")).unwrap(), b"new slot");
+    assert!(no_staging_left(&f.saves));
+
+    // Nothing that matches, or a path trying to leave the folder: refused, nothing touched.
+    assert!(restore_files(&ctx, &g, &old.id, &[RestorePick { source: 0, path: "nope.sav".into() }], t(3)).is_err());
+    assert!(restore_files(&ctx, &g, &old.id, &[RestorePick { source: 0, path: "../x".into() }], t(3)).is_err());
+    assert!(restore_files(&ctx, &g, &old.id, &[], t(3)).is_err());
+    assert_eq!(fs::read(f.saves.join("slot2.sav")).unwrap(), b"new slot");
+}
+
+#[test]
+fn a_partial_restore_is_all_or_nothing_when_a_blob_is_damaged() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let old = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 7");
+    write(&f.saves.join("profile\\settings.ini"), b"volume=9");
+    // Damage the stored copy of slot1.sav.
+    let m = manifest_of(&f, &old);
+    let hash = &m.files.iter().find(|x| x.path == "slot1.sav").unwrap().sha256;
+    fs::write(f.dest.join("Test Game").join(BLOBS_DIR).join(hash), b"not zlib at all").unwrap();
+    let picks = [RestorePick { source: 0, path: "slot1.sav".into() }, RestorePick { source: 0, path: "profile/settings.ini".into() }];
+    assert!(restore_files(&ctx, &g, &old.id, &picks, t(1)).is_err());
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 7");
+    assert_eq!(fs::read(f.saves.join("profile\\settings.ini")).unwrap(), b"volume=9", "nothing of the selection was applied");
+    assert!(no_staging_left(&f.saves));
+}
+
+#[test]
+fn old_zip_backups_restore_only_whole_and_cannot_be_browsed() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let zip = legacy_zip_backup(&f, &provider, &g, t(0));
+    assert!(backup_contents(&ctx, &g, &zip.id).unwrap_err().to_string().contains("older backups"));
+    assert!(restore_files(&ctx, &g, &zip.id, &[RestorePick { source: 0, path: "slot1.sav".into() }], t(1)).is_err());
+}
+
+fn export_dir(f: &Fixture) -> PathBuf {
+    let d = f.home.join("Exports");
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn a_backup_exports_as_a_folder_or_a_zip_of_plain_files() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let snap = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let zip = legacy_zip_backup(&f, &provider, &g, t(1));
+    let into = export_dir(&f);
+
+    let out = export_backup(&ctx, &g, &snap.id, &into, ExportFormat::Folder).unwrap();
+    let made = PathBuf::from(&out.path);
+    assert_eq!(made.parent().unwrap(), into);
+    assert_eq!(out.files, 2);
+    assert_eq!(fs::read(made.join("slot1.sav")).unwrap(), b"level 1");
+    assert_eq!(fs::read(made.join("profile\\settings.ini")).unwrap(), b"volume=5");
+    // Again: a new name, never over the first.
+    let again = export_backup(&ctx, &g, &snap.id, &into, ExportFormat::Folder).unwrap();
+    assert_ne!(again.path, out.path);
+
+    let z = export_backup(&ctx, &g, &zip.id, &into, ExportFormat::Zip).unwrap();
+    assert!(z.path.ends_with(".zip"));
+    let mut archive = zip::ZipArchive::new(fs::File::open(&z.path).unwrap()).unwrap();
+    let mut names: Vec<String> = (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().unwrap().to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["profile/settings.ini", "slot1.sav"]);
+    // Nothing but the exports is left in the chosen folder.
+    let left: Vec<String> = fs::read_dir(&into).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(left.iter().all(|n| !n.starts_with('.')));
+    // Never into the save folders themselves.
+    assert!(export_backup(&ctx, &g, &snap.id, &f.saves, ExportFormat::Folder).is_err());
+}
+
+#[test]
+fn an_export_with_a_damaged_blob_leaves_nothing_behind() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let ctx = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let snap = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let m = manifest_of(&f, &snap);
+    let blob = f.dest.join("Test Game").join(BLOBS_DIR).join(&m.files[0].sha256);
+    let mut bytes = fs::read(&blob).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    fs::write(&blob, bytes).unwrap();
+    let into = export_dir(&f);
+    assert!(export_backup(&ctx, &g, &snap.id, &into, ExportFormat::Folder).is_err());
+    assert_eq!(fs::read_dir(&into).unwrap().count(), 0, "no partial export is left");
+}
+
+#[test]
+fn consecutive_backups_say_what_changed() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let caches = Caches::new(&f.home.join("cache"));
+    let views = ViewCache::new();
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let g = game(&[&f.saves]);
+    create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    write(&f.saves.join("slot2.sav"), b"another");
+    write(&f.saves.join("slot3.sav"), b"and another");
+    let second = create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap().backup.unwrap();
+    fs::remove_file(f.saves.join("slot3.sav")).unwrap();
+    let third = create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap().backup.unwrap();
+    let changes = backup_changes(&ctx, &g, 0);
+    assert_eq!(changes, [
+        BackupChange { id: third.id.clone(), added: 0, changed: 0, removed: 1 },
+        BackupChange { id: second.id.clone(), added: 2, changed: 1, removed: 0 },
+    ]);
+    // Without the lists on this PC, only as many are fetched as allowed.
+    let fresh = Caches::new(&f.home.join("cache2"));
+    let cold = cached_ctx(&f, &provider, None, &fresh, &views);
+    assert_eq!(backup_changes(&cold, &g, 2).len(), 1, "two lists fetched: one pair");
+    assert_eq!(backup_changes(&cold, &g, 1).len(), 2, "the rest is fetched now; those two are kept");
+}
+
+#[test]
+fn a_new_pc_finds_the_games_it_can_set_up_again() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let pc_a = machine("aaaa-1111", "Desk PC");
+    let ctx_a = BackupContext { machine: Some(&pc_a), ..ctx(&f, &provider, None, 10) };
+    let g = game(&[&f.saves]);
+    create_backup(&ctx_a, &g, BackupKind::Manual, t(0)).unwrap();
+    let mut other = game(&[&f.home.join("Documents\\My Games\\Other")]);
+    other.backup_key = "Other Game".into();
+    other.name = "Other Game".into();
+    write(&f.home.join("Documents\\My Games\\Other\\o.sav"), b"o");
+    create_backup(&ctx_a, &other, BackupKind::Manual, t(1)).unwrap();
+
+    // Another PC, another user name: the folders map onto its own profile.
+    let tmp = tempfile::tempdir().unwrap();
+    let home_b = tmp.path().join("Bob");
+    let known_b = dirs_for(&home_b);
+    let ctx_b = BackupContext { known: &known_b, ..ctx(&f, &provider, None, 10) };
+    let found = restorable_games(&ctx_b, &["other game".into()], 50).unwrap();
+    assert_eq!(found.len(), 1, "games already in the library are left out");
+    let r = &found[0];
+    assert_eq!((r.backup_key.as_str(), r.name.as_str(), r.backup_count), ("Test Game", "Test Game", 1));
+    assert_eq!(r.latest.machine.as_ref().map(|m| m.name.as_str()), Some("Desk PC"));
+    assert_eq!(r.folders[0].stored, "%APPDATA%\\Studio\\Test Game");
+    let here = home_b.join("AppData\\Roaming\\Studio\\Test Game");
+    assert_eq!(r.folders[0].path.as_deref(), Some(here.to_string_lossy().as_ref()));
+
+    // Set up with that folder (which does not exist yet): the normal restore fills it.
+    let g_b = game(&[&here]);
+    let out = restore_backup(&ctx_b, &g_b, &r.latest.id, t(5)).unwrap();
+    assert_eq!(out.files_written, 2);
+    assert_eq!(fs::read(here.join("slot1.sav")).unwrap(), b"level 1");
+}
+
+#[test]
+fn a_newer_backup_from_another_pc_is_noticed_and_nothing_else_is() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let caches = Caches::new(&f.home.join("cache"));
+    let views = ViewCache::new();
+    let pc_a = machine("aaaa-1111", "Desk PC");
+    let ctx_here = BackupContext { machine: Some(&pc_a), ..cached_ctx(&f, &provider, None, &caches, &views) };
+    let g = game(&[&f.saves]);
+    let listed = || provider.list(&g.backup_key).unwrap();
+    // Made here: nothing to say.
+    create_backup(&ctx_here, &g, BackupKind::Manual, Utc::now() + Duration::minutes(5)).unwrap();
+    assert!(newer_from_elsewhere(&ctx_here, &g, "aaaa-1111", &listed()).unwrap().is_none());
+
+    // The other PC made one (dated after the files here last changed) with other saves.
+    let tmp = tempfile::tempdir().unwrap();
+    let known_b = dirs_for(&tmp.path().join("Bob"));
+    let saves_b = tmp.path().join("Bob").join("AppData").join("Roaming").join("Studio").join("Test Game");
+    write(&saves_b.join("slot1.sav"), b"level 30 on the laptop");
+    let pc_b = machine("bbbb-2222", "Laptop");
+    let ctx_b = BackupContext { machine: Some(&pc_b), known: &known_b, ..ctx(&f, &provider, None, 10) };
+    let g_b = Game { save_folders: vec![saves_b.to_string_lossy().into_owned()], ..g.clone() };
+    let theirs = create_backup(&ctx_b, &g_b, BackupKind::Auto, Utc::now() + Duration::minutes(10)).unwrap().backup.unwrap();
+    let found = newer_from_elsewhere(&ctx_here, &g, "aaaa-1111", &listed()).unwrap().expect("noticed");
+    assert_eq!(found.id, theirs.id);
+    assert_eq!(found.machine.unwrap().name, "Laptop");
+
+    // Restored here: the same saves, nothing more to say.
+    restore_backup(&ctx_here, &g, &theirs.id, Utc::now() + Duration::minutes(11)).unwrap();
+    let after = listed();
+    assert!(newer_from_elsewhere(&ctx_here, &g, "aaaa-1111", &after).unwrap().is_none());
+
+    // Saves here written after it was made: not newer.
+    let tmp2 = tempfile::tempdir().unwrap();
+    let f2 = tmp2.path().join("s");
+    write(&f2.join("a.sav"), b"x");
+    let g2 = Game { save_folders: vec![f2.to_string_lossy().into_owned()], backup_key: "G2".into(), ..g.clone() };
+    let old = create_backup(&ctx_b, &g2, BackupKind::Manual, t(0)).unwrap();
+    assert!(old.backup.is_some());
+    assert!(newer_from_elsewhere(&ctx_here, &g2, "aaaa-1111", &provider.list("G2").unwrap()).unwrap().is_none(), "dated 2026-03-01, files here are newer");
+}
+
+#[test]
+fn manifests_say_which_pc_made_them_and_older_ones_still_read() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let pc = machine("aaaa-1111", "Desk\u{0007} PC");
+    let ctx = BackupContext { machine: Some(&pc), ..ctx(&f, &provider, None, 10) };
+    let g = game(&[&f.saves]);
+    let b = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let m = manifest_of(&f, &b);
+    assert_eq!(m.machine, Some(machine("aaaa-1111", "Desk PC")), "control characters are dropped when read");
+    let mut old = m.clone();
+    old.machine = None;
+    let text = old.to_json().unwrap();
+    assert!(!text.contains("machine"));
+    assert!(snapshot::parse_snapshot(&text).is_ok());
+    let mut bad = m.clone();
+    bad.machine = Some(machine("../../x", "y"));
+    assert_eq!(snapshot::parse_snapshot(&bad.to_json().unwrap()).unwrap().machine, None);
 }

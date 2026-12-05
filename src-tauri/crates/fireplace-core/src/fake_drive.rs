@@ -664,6 +664,20 @@ impl FakeDrive {
                         if let Some(t) = patch["trashed"].as_bool() {
                             file.trashed = t;
                         }
+                        // As Drive does: the given properties are merged in, and a null removes one.
+                        if let Some(props) = patch["appProperties"].as_object() {
+                            if !file.app_properties.is_object() {
+                                file.app_properties = json!({});
+                            }
+                            let own = file.app_properties.as_object_mut().expect("just made an object");
+                            for (k, v) in props {
+                                if v.is_null() {
+                                    own.remove(k);
+                                } else {
+                                    own.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
                         Ok(respond(200, json!({ "id": id })))
                     }
                     _ => Ok(respond(405, error_body(405, "methodNotAllowed", "Unsupported in fake"))),

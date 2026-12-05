@@ -8,11 +8,11 @@ use crate::archive::read_manifest;
 use crate::error::{Error, Result};
 use crate::fsutil::{move_file, random_hex};
 use crate::library::is_valid_backup_key;
-use crate::model::{BackupFormat, BackupKind, BackupSummary};
+use crate::model::{BackupFormat, BackupKind, BackupSummary, MachineTag};
 use crate::snapshot::{is_blob_name, is_snapshot_name, list_blob_dir, read_snapshot, BLOBS_DIR, SNAPSHOT_SUFFIX};
 
 /// The few facts about a backup that every destination must be able to list cheaply.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackupMeta {
     pub created_at: String,
     pub kind: BackupKind,
@@ -23,6 +23,32 @@ pub struct BackupMeta {
     pub stored_bytes: u64,
     /// Incremental backups only: compressed size of the blobs it added when stored.
     pub added_bytes: u64,
+    /// Pinned by the user: retention never removes it.
+    pub pinned: bool,
+    /// The user's label for it; empty when none.
+    pub label: String,
+    /// The PC that made it, when it says.
+    pub machine: Option<MachineTag>,
+}
+
+/// What the user can say about one backup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupNote {
+    pub pinned: bool,
+    pub label: String,
+}
+
+/// The longest label a backup can have (it is stored beside the backup, and Google Drive
+/// keeps at most 124 bytes per property).
+pub const MAX_LABEL_CHARS: usize = 40;
+
+/// A label as the user typed it, trimmed, or why it cannot be used.
+pub fn clean_label(label: &str) -> Result<String> {
+    let label = label.trim();
+    if label.chars().count() > MAX_LABEL_CHARS || label.len() > 110 || label.chars().any(char::is_control) {
+        return Err(Error::validation(format!("A label can be at most {MAX_LABEL_CHARS} characters, on one line.")));
+    }
+    Ok(label.to_string())
 }
 
 /// One content blob at a destination (see [`crate::snapshot`]).
@@ -65,6 +91,9 @@ impl StoredBackup {
             pending,
             format: if snapshot { BackupFormat::Snapshot } else { BackupFormat::Zip },
             added_bytes: if snapshot { self.meta.added_bytes } else { self.size_bytes },
+            pinned: self.meta.pinned,
+            label: self.meta.label.clone(),
+            machine: self.meta.machine.clone(),
         }
     }
 }
@@ -85,6 +114,16 @@ pub trait BackupProvider: Send + Sync {
     fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob>;
     fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()>;
     fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()>;
+
+    /// Pin or unpin one backup, and set its label.
+    fn set_note(&self, _game_key: &str, _id: &str, _note: &BackupNote) -> Result<()> {
+        Err(Error::validation("This destination cannot pin backups."))
+    }
+
+    /// The names of the game folders at the destination (each a [`is_valid_backup_key`]).
+    fn list_game_keys(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 
     /// Store several blobs, calling `progress(bytes sent, bytes in all)` on the way.
     /// Stops at the first failure.
@@ -168,7 +207,46 @@ fn read_backup_file(path: &Path, name: &str) -> Option<(BackupMeta, u64)> {
     }
     let size = fs::metadata(path).ok()?.len();
     let m = read_manifest(path).ok()?;
-    Some((BackupMeta { created_at: m.created_at, kind: m.kind, hash: m.hash, file_count: m.file_count, total_bytes: m.total_bytes, stored_bytes: 0, added_bytes: 0 }, size))
+    Some((BackupMeta { created_at: m.created_at, kind: m.kind, hash: m.hash, file_count: m.file_count, total_bytes: m.total_bytes, ..Default::default() }, size))
+}
+
+/// Where a backup's pin and label are kept in a folder: a small file beside it (the
+/// backup itself never changes once stored).
+fn note_path(backup: &Path) -> PathBuf {
+    let mut name = backup.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(NOTE_SUFFIX);
+    backup.with_file_name(name)
+}
+
+/// Ending of the file beside a backup that holds its pin and label.
+pub const NOTE_SUFFIX: &str = ".note.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteFile {
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    label: String,
+}
+
+fn read_note(path: &Path) -> Option<BackupNote> {
+    let bytes = fs::read(path).ok().filter(|b| b.len() <= 4096)?;
+    let note: NoteFile = serde_json::from_slice(&bytes).ok()?;
+    Some(BackupNote { pinned: note.pinned, label: clean_label(&note.label).unwrap_or_default() })
+}
+
+/// Write (or, for an empty note, remove) the note beside a backup file.
+fn write_note(backup: &Path, note: &BackupNote) -> Result<()> {
+    let path = note_path(backup);
+    if !note.pinned && note.label.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    let json = serde_json::to_vec(&NoteFile { pinned: note.pinned, label: note.label.clone() })?;
+    crate::fsutil::write_atomic(&path, &json)
 }
 
 fn list_backup_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
@@ -184,7 +262,11 @@ fn list_backup_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
             continue;
         }
         // Not one of ours, or still being synced: leave it alone.
-        let Some((meta, size_bytes)) = read_backup_file(&entry.path(), &name) else { continue };
+        let Some((mut meta, size_bytes)) = read_backup_file(&entry.path(), &name) else { continue };
+        if let Some(note) = read_note(&note_path(&entry.path())) {
+            meta.pinned = note.pinned;
+            meta.label = note.label;
+        }
         out.push(StoredBackup { id: format!("{id_prefix}{name}"), file_name: name, size_bytes, meta });
     }
     Ok(out)
@@ -269,6 +351,10 @@ impl BackupProvider for LocalFolderProvider {
         let file_size = fs::metadata(zip_path)?.len();
         self.check_root()?;
         self.copy_in(zip_path, &dest)?;
+        if meta.pinned || !meta.label.is_empty() {
+            // Best effort: the backup is stored either way.
+            let _ = write_note(&dest, &BackupNote { pinned: meta.pinned, label: meta.label.clone() });
+        }
         let size_bytes = if is_snapshot_name(file_name) { meta.stored_bytes } else { file_size };
         Ok(StoredBackup { id: file_name.into(), file_name: file_name.into(), size_bytes, meta: meta.clone() })
     }
@@ -316,10 +402,38 @@ impl BackupProvider for LocalFolderProvider {
     fn remove(&self, game_key: &str, id: &str) -> Result<()> {
         let path = self.file_path(game_key, id)?;
         self.check_root()?;
-        match fs::remove_file(path) {
+        match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+            _ => {
+                let _ = fs::remove_file(note_path(&path));
+                Ok(())
+            }
         }
+    }
+
+    fn set_note(&self, game_key: &str, id: &str, note: &BackupNote) -> Result<()> {
+        let path = self.file_path(game_key, id)?;
+        self.check_root()?;
+        if !path.is_file() {
+            return Err(Error::validation("Backup not found."));
+        }
+        let note = BackupNote { pinned: note.pinned, label: clean_label(&note.label)? };
+        write_note(&path, &note).map_err(|e| match e {
+            Error::Io(io) => self.write_failed(io),
+            other => other,
+        })
+    }
+
+    fn list_game_keys(&self) -> Result<Vec<String>> {
+        self.check_root()?;
+        let mut keys: Vec<String> = fs::read_dir(&self.root)?
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|k| is_valid_backup_key(k))
+            .collect();
+        keys.sort();
+        Ok(keys)
     }
 }
 
@@ -366,6 +480,12 @@ impl BackupProvider for Unconfigured {
         Err(self.error())
     }
     fn remove_blob(&self, _: &str, _: &StoredBlob) -> Result<()> {
+        Err(self.error())
+    }
+    fn set_note(&self, _: &str, _: &str, _: &BackupNote) -> Result<()> {
+        Err(self.error())
+    }
+    fn list_game_keys(&self) -> Result<Vec<String>> {
         Err(self.error())
     }
 }
@@ -493,11 +613,23 @@ impl PendingQueue {
         out
     }
 
+    /// Pin, unpin or label a queued backup; it keeps that when it is uploaded.
+    pub fn set_note(&self, game_key: &str, file_name: &str, note: &BackupNote) -> Result<()> {
+        let path = self.path(game_key, file_name)?;
+        if !path.is_file() {
+            return Err(Error::validation("Backup not found."));
+        }
+        let note = BackupNote { pinned: note.pinned, label: clean_label(&note.label)? };
+        write_note(&path, &note)
+    }
+
     pub fn remove(&self, game_key: &str, file_name: &str) -> Result<()> {
         let path = self.path(game_key, file_name)?;
         match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+            _ => {
+                let _ = fs::remove_file(note_path(&path));
+            }
         }
         // Drop the game's folder once it is empty; ignore "not empty". Blobs left for
         // queued snapshots are tidied by `collect_garbage`, under the game's lock.
@@ -534,7 +666,7 @@ mod tests {
     }
 
     fn meta() -> BackupMeta {
-        BackupMeta { created_at: "2026-01-02T03:04:05Z".into(), kind: BackupKind::Manual, hash: "h".into(), file_count: 1, total_bytes: 1, stored_bytes: 0, added_bytes: 0 }
+        BackupMeta { created_at: "2026-01-02T03:04:05Z".into(), kind: BackupKind::Manual, hash: "h".into(), file_count: 1, total_bytes: 1, ..Default::default() }
     }
 
     #[test]
