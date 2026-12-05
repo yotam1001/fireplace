@@ -29,6 +29,11 @@ pub enum Error {
     Remote { status: u16, message: String },
     #[error("{0}")]
     Archive(String),
+    /// A backup cannot be sent: content it counts on is neither on this PC nor at the
+    /// destination any more (another PC's clean-up removed it). The backup has to be
+    /// worked out again from the save files ([`crate::backup::repair_queued`]).
+    #[error("{0}")]
+    MissingBlobs(String),
     #[error("{0}")]
     Other(String),
 }

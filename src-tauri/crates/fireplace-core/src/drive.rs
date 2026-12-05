@@ -223,9 +223,9 @@ fn parse_meta(file: &Value) -> BackupMeta {
         added_bytes: number("addedBytes"),
         pinned: text("pinned") == "1",
         label: crate::provider::clean_label(text("label")).unwrap_or_default(),
-        // Which PC made it is in the backup's own list of files, not repeated here:
-        // every listing would carry it.
-        machine: None,
+        // Only the PC's id is kept here (for retention); its name is in the backup's own
+        // list of files.
+        machine: crate::model::MachineTag::sanitized(text("machine"), ""),
     }
 }
 
@@ -589,7 +589,7 @@ impl DriveProvider {
             0 => total,
             n => n,
         };
-        Ok(StoredBlob { hash: hash.to_string(), id: id.to_string(), size })
+        Ok(StoredBlob { hash: hash.to_string(), id: id.to_string(), size, stored_at: Some(std::time::SystemTime::now()) })
     }
 
     fn start_upload_session(&self, folder: &str, file_name: &str, total: u64, mime: &str, properties: Value) -> Result<String> {
@@ -732,10 +732,11 @@ impl BackupProvider for DriveProvider {
             self.listed_blobs_in.lock().unwrap().remove(game_key);
             let Some(folder) = self.blob_folder(game_key, false, READ_TRUST)? else { return Ok(Vec::new()) };
             let mut out = Vec::new();
-            self.list_children(&folder, "id,name,size", |file| {
+            self.list_children(&folder, "id,name,size,createdTime", |file| {
                 let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) else { return };
                 if is_drive_id(id) && is_blob_name(name) {
-                    out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file) });
+                    let stored_at = file["createdTime"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(std::time::SystemTime::from);
+                    out.push(StoredBlob { hash: name.to_string(), id: id.to_string(), size: file_size(file), stored_at });
                 }
             })?;
             // Only a listing that showed blobs can be counted on (an empty one may be a
@@ -759,22 +760,32 @@ impl BackupProvider for DriveProvider {
         let sizes: Vec<u64> = blobs.iter().map(|(_, p)| std::fs::metadata(p).map(|m| m.len())).collect::<std::io::Result<_>>()?;
         let total: u64 = sizes.iter().sum();
         progress(0, total);
-        if blobs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let folder = self.again_if_gone(|| self.blob_folder(game_key, true, WRITE_TRUST))?.expect("create = true always yields a folder");
         // The blobs the caller left out are the ones a listing showed. If that listing was
         // of another folder (the one it read has since been trashed or deleted, and this
         // is its replacement), they are not here: the backup must be worked out again.
+        // That holds just as much when every blob was left out, so it is checked first.
         let listed = self.listed_blobs_in.lock().unwrap().get(game_key).cloned().flatten();
-        if let Some(listed) = listed {
-            if listed != folder {
-                self.listed_blobs_in.lock().unwrap().remove(game_key);
-                return Err(Error::Remote {
-                    status: 409,
-                    message: "The backup folder in Google Drive changed while this backup was being made. It is kept on this PC and will be sent again.".into(),
-                });
+        let changed = || {
+            self.listed_blobs_in.lock().unwrap().remove(game_key);
+            Error::Remote {
+                status: 409,
+                message: "The backup folder in Google Drive changed while this backup was being made. It is kept on this PC and will be sent again.".into(),
             }
+        };
+        if blobs.is_empty() {
+            return match listed {
+                // Nothing to send, and nothing counted on: no folder needed.
+                None => Ok(Vec::new()),
+                // Checked with Drive (not trusted from memory): the listed folder must still be the live one.
+                Some(listed) => match self.again_if_gone(|| self.blob_folder(game_key, false, WRITE_TRUST))? {
+                    Some(folder) if folder == listed => Ok(Vec::new()),
+                    _ => Err(changed()),
+                },
+            };
+        }
+        let folder = self.again_if_gone(|| self.blob_folder(game_key, true, WRITE_TRUST))?.expect("create = true always yields a folder");
+        if listed.is_some_and(|listed| listed != folder) {
+            return Err(changed());
         }
         let mut done = 0u64;
         let mut out = Vec::with_capacity(blobs.len());
@@ -823,6 +834,11 @@ impl BackupProvider for DriveProvider {
         }
         if !meta.label.is_empty() {
             properties["label"] = json!(meta.label);
+        }
+        // Which PC made it (the id only), so retention can keep each PC's newest backup
+        // without fetching every list of files.
+        if let Some(machine) = &meta.machine {
+            properties["machine"] = json!(machine.id);
         }
         let (mut json, total, status) = self.upload_file(&folder, file_name, zip_path, properties, progress)?;
         // The id is what proves the file exists. The name is the one we asked for; if

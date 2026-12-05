@@ -931,7 +931,10 @@ pub struct BlobFile {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reuse {
     pub path: PathBuf,
-    pub stamp: crate::hashcache::FileStamp,
+    /// What identified the file when it was read; `None` where the volume cannot say
+    /// (FAT, exFAT). Without one the file is never linked, only copied, every byte hashed
+    /// against the record.
+    pub stamp: Option<crate::hashcache::FileStamp>,
     /// Give the staged file the same data as this one (a hard link: no bytes move). At
     /// most one staged file may do so per source file, or two restored files would
     /// share their data. `false`: copy, hashing the bytes on the way.
@@ -982,8 +985,10 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
             // Every byte copied is hashed against the record, so only the file itself is
             // checked here (its change time moves if another restored file is linked to it).
             let mut source = File::open(&reuse.path).map_err(|_| changed_meanwhile(&f.rel))?;
-            if !crate::hashcache::FileStamp::of(&source).is_ok_and(|now| now.same_content_as(&reuse.stamp)) {
-                return Err(changed_meanwhile(&f.rel));
+            if let Some(stamp) = &reuse.stamp {
+                if !crate::hashcache::FileStamp::of(&source).is_ok_and(|now| now.same_content_as(stamp)) {
+                    return Err(changed_meanwhile(&f.rel));
+                }
             }
             let (size, file_hash) = stage_entry(&mut staged, &real, entry, name, &mut source, f.modified, limits, &mut buf, &|done| progress(done, declared))?;
             if file_hash != f.hash || size != f.size {
@@ -1011,10 +1016,8 @@ pub fn stage_blobs_reporting(files: &[BlobFile], targets: &BTreeMap<u32, PathBuf
 /// volume cannot), so the caller copies instead. Nothing is read: the content is the
 /// one hashed moments ago, and a write since would have moved the file's change time.
 fn reuse_file(staged: &mut Staged, reuse: &Reuse, dest: &Path, f: &BlobFile, name: &str, limits: &Limits) -> Result<bool> {
-    if !reuse.link {
-        return Ok(false);
-    }
-    if crate::hashcache::FileStamp::of_path(&reuse.path).ok() != Some(reuse.stamp) || reuse.stamp.size != f.size {
+    let Some(stamp) = reuse.stamp.filter(|_| reuse.link) else { return Ok(false) };
+    if crate::hashcache::FileStamp::of_path(&reuse.path).ok() != Some(stamp) || stamp.size != f.size {
         return Err(changed_meanwhile(&f.rel));
     }
     if staged.total_bytes.saturating_add(f.size) > limits.max_total_bytes {
@@ -1031,7 +1034,7 @@ fn reuse_file(staged: &mut Staged, reuse: &Reuse, dest: &Path, f: &BlobFile, nam
     // The link is the same file: same id, size and last-write time (adding a name moves
     // only its change time). Anything else and the link is not trusted.
     match crate::hashcache::FileStamp::of_path(dest) {
-        Ok(now) if now.same_content_as(&reuse.stamp) => {}
+        Ok(now) if now.same_content_as(&stamp) => {}
         _ => {
             let _ = fs::remove_file(dest);
             return Err(changed_meanwhile(&f.rel));
@@ -1224,8 +1227,10 @@ impl Staged {
                         }
                     }
                 } else {
-                    // Could not mark it; removing the journals says the same thing.
-                    for file in &journal_files {
+                    // Could not mark it; removing the journals says the same thing. The
+                    // first one goes last: while it is there it decides, so the restore
+                    // is never left with only some of its copies saying "undo".
+                    for file in journal_files.iter().rev() {
                         let _ = fs::remove_file(file);
                     }
                 }

@@ -60,6 +60,10 @@ pub struct StoredBlob {
     pub id: String,
     /// Size as stored (compressed).
     pub size: u64,
+    /// When it arrived at the destination, as far as the destination can say (Drive's
+    /// `createdTime`; the later of a file's creation and last-write time in a folder).
+    /// `None`: not known, so it is treated as new and never collected.
+    pub stored_at: Option<std::time::SystemTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +122,15 @@ pub trait BackupProvider: Send + Sync {
     /// Pin or unpin one backup, and set its label.
     fn set_note(&self, _game_key: &str, _id: &str, _note: &BackupNote) -> Result<()> {
         Err(Error::validation("This destination cannot pin backups."))
+    }
+
+    /// Everything the game's stored backups need, for deciding which blobs may be
+    /// deleted: unlike [`list`](Self::list), this fails if anything that looks like a
+    /// backup cannot be read, rather than leaving it out. Returns the backups (as `list`
+    /// does) and the blobs needed by files that look like backups but are not listed as
+    /// one (a copy being written, a sync client's conflict copy).
+    fn list_for_cleanup(&self, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
+        Ok((self.list(game_key)?, Default::default()))
     }
 
     /// The names of the game folders at the destination (each a [`is_valid_backup_key`]).
@@ -272,6 +285,71 @@ fn list_backup_dir(dir: &Path, id_prefix: &str) -> Result<Vec<StoredBackup>> {
     Ok(out)
 }
 
+/// A file name that may hold a snapshot manifest, however a sync client or an
+/// interrupted copy has dressed it up (`... (1).snapshot.json`,
+/// `.name.snapshot.json.ab12.partial`), but not the note kept beside one.
+fn looks_like_snapshot(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains(".snapshot") && (lower.ends_with(".json") || lower.ends_with(".partial")) && !lower.ends_with(NOTE_SUFFIX)
+}
+
+/// How long a copy left half-written by an interrupted [`LocalFolderProvider`] upload
+/// may stay unreadable before it is taken for the dead leftover it is.
+const DEAD_PARTIAL_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// [`BackupProvider::list_for_cleanup`] for a folder: every entry is looked at, and every
+/// one that may hold a manifest must be read. Only a `.partial` copy that is unreadable
+/// and over a day old is passed over: an upload renames its copy the moment it is
+/// written, so such a file can never become a backup.
+fn list_backup_dir_strictly(dir: &Path) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
+    let read = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let unreadable = |name: &str| Error::Other(format!("The backup file \"{name}\" could not be read (it may still be syncing, or be in use), so no stored files were cleaned up."));
+    let mut listed = Vec::new();
+    let mut extra = std::collections::BTreeSet::new();
+    for entry in read {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if is_backup_file_name(&name) {
+            if !is_snapshot_name(&name) {
+                // A zip holds its own files and needs no blob: an unreadable one changes nothing here.
+                continue;
+            }
+            let Some((mut meta, size_bytes)) = read_backup_file(&path, &name) else { return Err(unreadable(&name)) };
+            if let Some(note) = read_note(&note_path(&path)) {
+                meta.pinned = note.pinned;
+                meta.label = note.label;
+            }
+            listed.push(StoredBackup { id: name.clone(), file_name: name, size_bytes, meta });
+        } else if looks_like_snapshot(&name) {
+            match read_snapshot(&path) {
+                Ok(m) => extra.extend(m.blob_hashes()),
+                Err(_) if name.ends_with(".partial") && age_of(&path).is_some_and(|age| age >= DEAD_PARTIAL_AGE) => {}
+                Err(_) => return Err(unreadable(&name)),
+            }
+        }
+    }
+    Ok((listed, extra))
+}
+
+/// How long ago a file was last created or written, whichever is later.
+fn age_of(path: &Path) -> Option<std::time::Duration> {
+    stored_at(&fs::metadata(path).ok()?).and_then(|t| t.elapsed().ok())
+}
+
+/// When a file arrived: the later of its creation and last-write times (a copy keeps
+/// the last-write time of its source, but is created anew).
+fn stored_at(meta: &fs::Metadata) -> Option<std::time::SystemTime> {
+    match (meta.created().ok(), meta.modified().ok()) {
+        (Some(c), Some(m)) => Some(c.max(m)),
+        (c, m) => c.or(m),
+    }
+}
+
 /// Stores backups as plain zip files under `<root>\<game>\`. Point it at a folder synced
 /// by a cloud client to get cloud backup without any API setup.
 pub struct LocalFolderProvider {
@@ -359,11 +437,24 @@ impl BackupProvider for LocalFolderProvider {
         Ok(StoredBackup { id: file_name.into(), file_name: file_name.into(), size_bytes, meta: meta.clone() })
     }
 
+    fn list_for_cleanup(&self, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
+        check_game_key(game_key)?;
+        self.check_root()?;
+        list_backup_dir_strictly(&self.root.join(game_key))
+    }
+
     fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
         check_game_key(game_key)?;
         self.check_root()?;
-        let found = list_blob_dir(&self.root.join(game_key).join(BLOBS_DIR))?;
-        Ok(found.into_iter().map(|(hash, size)| StoredBlob { id: hash.clone(), hash, size }).collect())
+        let dir = self.root.join(game_key).join(BLOBS_DIR);
+        let found = list_blob_dir(&dir)?;
+        Ok(found
+            .into_iter()
+            .map(|(hash, size)| {
+                let stored_at = fs::metadata(dir.join(&hash)).ok().and_then(|m| stored_at(&m));
+                StoredBlob { id: hash.clone(), hash, size, stored_at }
+            })
+            .collect())
     }
 
     fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
@@ -373,7 +464,7 @@ impl BackupProvider for LocalFolderProvider {
         if !dest.is_file() {
             self.copy_in(path, &dest)?;
         }
-        Ok(StoredBlob { hash: hash.into(), id: hash.into(), size })
+        Ok(StoredBlob { hash: hash.into(), id: hash.into(), size, stored_at: Some(std::time::SystemTime::now()) })
     }
 
     fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()> {

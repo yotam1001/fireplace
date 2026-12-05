@@ -211,6 +211,10 @@ pub struct FlushReport {
     pub uploaded_keys: Vec<String>,
     /// Games left for the next round because a backup or restore was running for them.
     pub skipped_busy: usize,
+    /// Backup folder names of games with a queued backup that cannot go up because
+    /// content it counts on is gone from the destination: see [`repair_queued`].
+    #[serde(skip)]
+    pub stale_keys: Vec<String>,
 }
 
 fn game_dir(game: &Game) -> Option<String> {
@@ -247,14 +251,27 @@ fn group_of(kind: BackupKind) -> Group {
 /// deleted and take no room. Anything in `protect` always survives and counts towards
 /// its group, whatever its timestamp says: a clock that jumped backwards must not get
 /// the newest backup deleted as "oldest", and a backup being restored is never deleted.
+/// Nor is the newest ordinary backup of each PC (backups that do not say which PC made
+/// them count as one more PC): one PC backing up often must never push out the only
+/// backup of another PC's saves.
 fn beyond_retention(mut list: Vec<StoredBackup>, keep: usize, protect: &[&str], id_of: impl Fn(&StoredBackup) -> &str) -> Vec<StoredBackup> {
     newest_first(&mut list);
     list.retain(|b| !b.meta.pinned);
+    let mut newest_per_pc: Vec<&str> = Vec::new();
+    let mut pcs_seen: Vec<Option<&str>> = Vec::new();
+    for b in list.iter().filter(|b| group_of(b.meta.kind) == Group::Ordinary) {
+        let pc = b.meta.machine.as_ref().map(|m| m.id.as_str());
+        if !pcs_seen.contains(&pc) {
+            pcs_seen.push(pc);
+            newest_per_pc.push(id_of(b));
+        }
+    }
+    let kept = |b: &StoredBackup| protect.contains(&id_of(b)) || (group_of(b.meta.kind) == Group::Ordinary && newest_per_pc.contains(&id_of(b)));
     let mut doomed = Vec::new();
     for (which, room) in [(Group::Ordinary, keep.max(1)), (Group::Safety, SAFETY_BACKUPS_KEPT), (Group::Session, SESSION_BACKUPS_KEPT)] {
-        let group: Vec<StoredBackup> = list.iter().filter(|b| group_of(b.meta.kind) == which).cloned().collect();
-        let protected = group.iter().filter(|b| protect.contains(&id_of(b))).count();
-        doomed.extend(group.into_iter().filter(|b| !protect.contains(&id_of(b))).skip(room.saturating_sub(protected)));
+        let group: Vec<&StoredBackup> = list.iter().filter(|b| group_of(b.meta.kind) == which).collect();
+        let protected = group.iter().filter(|b| kept(b)).count();
+        doomed.extend(group.into_iter().filter(|b| !kept(b)).skip(room.saturating_sub(protected)).cloned());
     }
     doomed
 }
@@ -271,24 +288,34 @@ fn prune(
     protect: &[&str],
     mut view: Option<&mut RemoteView>,
 ) {
-    let list = match view.as_deref() {
+    let mut list = match view.as_deref() {
         Some(v) => v.backups.clone(),
         None => match provider.list(key) {
             Ok(list) => list,
             Err(_) => return,
         },
     };
+    // Which PC made each backup, for those whose listing does not say (Drive backups
+    // stored before it did): from their lists of files, where this PC has kept them.
+    if let Some(cache) = manifests {
+        for b in list.iter_mut().filter(|b| b.meta.machine.is_none() && b.is_snapshot()) {
+            b.meta.machine = cache.get(key, &b.id, &b.file_name, &b.meta.hash).and_then(|m| m.machine);
+        }
+    }
     let mut removed_snapshot = false;
-    for old in beyond_retention(list, keep, protect, |b| &b.id) {
+    for old in beyond_retention(list.clone(), keep, protect, |b| &b.id) {
         if provider.remove(key, &old.id).is_ok() {
             if let Some(v) = view.as_deref_mut() {
                 v.backups.retain(|b| b.id != old.id);
             }
+            list.retain(|b| b.id != old.id);
             removed_snapshot |= old.is_snapshot();
         }
     }
     if removed_snapshot {
-        match collect_garbage_with(provider, queue, key, manifests) {
+        // Everything this operation knows to be stored counts, even if the destination
+        // does not list it yet.
+        match collect_garbage_with(provider, queue, key, manifests, &list) {
             Ok((_, fresh)) => {
                 if let Some(v) = view {
                     *v = fresh;
@@ -303,25 +330,73 @@ fn prune(
     }
 }
 
+/// Blobs that arrived at the destination less than this long ago are never collected,
+/// whatever the listings say: another PC may be storing a backup that needs them, its
+/// list of files not there yet, or a listing may not show a backup just stored.
+pub const BLOB_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static GRACE_FOR_TESTS: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Tests: [`BLOB_GRACE`] for garbage collected on this thread. In test builds it is
+/// zero unless set, so that tests can watch blobs being collected.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_blob_grace_for_this_thread(grace: Duration) {
+    GRACE_FOR_TESTS.with(|g| g.set(grace));
+}
+
+fn blob_grace() -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        GRACE_FOR_TESTS.with(|g| g.get())
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        BLOB_GRACE
+    }
+}
+
+/// Old enough to be collected if nothing needs it. A blob whose arrival is unknown, or
+/// dated in the future (a clock out of step), is not.
+fn old_enough(blob: &StoredBlob, now: SystemTime) -> bool {
+    blob.stored_at.is_some_and(|at| now.duration_since(at).is_ok_and(|age| age >= blob_grace()))
+}
+
 /// Delete the destination's blobs of this game that no backup needs any more: not one
 /// stored there, and not one waiting in the local queue. Runs under the game's lock, so
 /// no backup can meanwhile count on a blob it is about to delete. If any backup's list
-/// of files cannot be read, nothing is deleted. Returns how many blobs were deleted.
+/// of files cannot be read (or anything there that looks like one), nothing is deleted.
+/// Blobs stored in the last [`BLOB_GRACE`] are kept. Returns how many were deleted.
 pub fn collect_garbage(provider: &dyn BackupProvider, queue: Option<&PendingQueue>, key: &str) -> Result<usize> {
-    collect_garbage_with(provider, queue, key, None).map(|(removed, _)| removed)
+    collect_garbage_with(provider, queue, key, None, &[]).map(|(removed, _)| removed)
 }
 
-/// [`collect_garbage`], taking manifests from `manifests` where it has them. Also
-/// returns what the destination holds afterwards. Always lists the destination afresh:
-/// deciding on an older listing could delete a blob that a backup stored since needs.
-fn collect_garbage_with(provider: &dyn BackupProvider, queue: Option<&PendingQueue>, key: &str, manifests: Option<&ManifestCache>) -> Result<(usize, RemoteView)> {
+/// [`collect_garbage`], taking manifests from `manifests` where it has them, and
+/// counting `also` (backups the caller knows are stored, listed or not) as needed too.
+/// Also returns what the destination holds afterwards. Always lists the destination
+/// afresh: deciding on an older listing could delete a blob a backup stored since needs.
+fn collect_garbage_with(
+    provider: &dyn BackupProvider,
+    queue: Option<&PendingQueue>,
+    key: &str,
+    manifests: Option<&ManifestCache>,
+    also: &[StoredBackup],
+) -> Result<(usize, RemoteView)> {
     let _lock = lock_game(key);
     let mut needed = match queue {
         Some(queue) => queue.needed_blobs(key)?,
         None => Default::default(),
     };
     let listed_at = Instant::now();
-    let backups = provider.list(key)?;
+    let (mut backups, unlisted) = provider.list_for_cleanup(key)?;
+    needed.extend(unlisted);
+    for b in also {
+        if !b.id.starts_with(PENDING_PREFIX) && !backups.iter().any(|x| x.id == b.id) {
+            backups.push(b.clone());
+        }
+    }
     let snapshots: Vec<&StoredBackup> = backups.iter().filter(|b| b.is_snapshot()).collect();
     let mut scratch: Option<TempDir> = None;
     for b in &snapshots {
@@ -353,8 +428,9 @@ fn collect_garbage_with(provider: &dyn BackupProvider, queue: Option<&PendingQue
     }
     let mut blobs: BTreeMap<String, StoredBlob> = BTreeMap::new();
     let mut unneeded = Vec::new();
+    let now = SystemTime::now();
     for blob in provider.list_blobs(key)? {
-        if needed.contains(&blob.hash) {
+        if needed.contains(&blob.hash) || !old_enough(&blob, now) {
             blobs.insert(blob.hash.clone(), blob);
         } else {
             unneeded.push(blob);
@@ -512,6 +588,9 @@ struct CurrentFile {
     /// and after the read (and Windows could say).
     stamp: Option<FileStamp>,
     modified: Option<SystemTime>,
+    /// The file looked the same before and after it was read: the same stamp, or where
+    /// the volume gives none (FAT, exFAT), the same size and last-write time.
+    steady: bool,
 }
 
 /// One file of a backup being built.
@@ -522,6 +601,7 @@ struct Hashed<'e> {
     modified_ms: Option<i64>,
     modified: Option<SystemTime>,
     stamp: Option<FileStamp>,
+    steady: bool,
 }
 
 /// Snapshot the game's save folders, unless nothing changed compared with `existing`
@@ -587,13 +667,15 @@ fn build(
             Err(err) => return Err(err.into()),
         };
         let before = FileStamp::of(&file).ok();
-        let modified = file.metadata().ok().and_then(|m| m.modified().ok());
+        let looks = |file: &fs::File| file.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+        let looked = looks(&file);
+        let modified = looked.and_then(|(_, m)| m);
         let modified_ms = modified.and_then(snapshot::modified_ms);
         if let (Some(cache), Some(stamp)) = (hashes.as_mut(), before) {
             if let Some(hash) = cache.get(&stamp) {
                 read += stamp.size;
                 report(read, listed.max(read));
-                hashed.push(Hashed { e, size: stamp.size, hash, modified_ms, modified, stamp: Some(stamp) });
+                hashed.push(Hashed { e, size: stamp.size, hash, modified_ms, modified, stamp: Some(stamp), steady: true });
                 continue;
             }
         }
@@ -616,7 +698,11 @@ fn build(
             cache.put(&b, &a, &hash);
         }
         let stamp = before.filter(|b| after == Some(*b));
-        hashed.push(Hashed { e, size, hash, modified_ms, modified, stamp });
+        let steady = match before {
+            Some(_) => stamp.is_some(),
+            None => looked.is_some_and(|(len, _)| len == size) && looks(&file) == looked,
+        };
+        hashed.push(Hashed { e, size, hash, modified_ms, modified, stamp, steady });
     }
     let outcome = finish_build(ctx, game, kind, now, existing, store, known, &collected.skipped_links, skipped_links, &mut hashed, &mut hashes, read);
     if let (Some(caches), Some(hashes)) = (ctx.caches, hashes) {
@@ -631,6 +717,7 @@ fn build(
             sha256: h.hash.clone(),
             stamp: h.stamp,
             modified: h.modified,
+            steady: h.steady,
         }));
     }
     outcome
@@ -717,6 +804,7 @@ fn finish_build(
                 cache.forget(&stamp);
             }
             h.stamp = None;
+            h.steady = false;
             h.hash = w.hash.clone();
             h.size = w.size;
         }
@@ -805,11 +893,13 @@ fn queued_outcome(label: &str, cause: &Error, pending: &StoredBackup, skipped_li
 }
 
 /// Record a built snapshot in the local queue (its new blobs are already in the queue's
-/// blob folder), and hold the queue to retention. Call with the game locked.
-fn enqueue(ctx: &BackupContext, queue: &PendingQueue, key: &str, built: &Built) -> Result<StoredBackup> {
+/// blob folder), and (with `prune`) hold the queue to retention. Call with the game locked.
+fn enqueue(ctx: &BackupContext, queue: &PendingQueue, key: &str, built: &Built, prune: bool) -> Result<StoredBackup> {
     let path = queue.path(key, &built.file_name)?;
     write_atomic(&path, built.manifest.to_json()?.as_bytes())?;
-    prune_queue(queue, key, ctx.retention, &[&built.file_name]);
+    if prune {
+        prune_queue(queue, key, ctx.retention, &[&built.file_name]);
+    }
     Ok(StoredBackup {
         id: format!("{PENDING_PREFIX}{}", built.file_name),
         file_name: built.file_name.clone(),
@@ -823,7 +913,9 @@ fn enqueue(ctx: &BackupContext, queue: &PendingQueue, key: &str, built: &Built) 
 /// much it really took. A manifest is never stored before all of its blobs are.
 ///
 /// What the destination has is taken from `view` (listed by this same operation) unless
-/// garbage was collected since, and then listed again; `view` is kept up to date.
+/// garbage was collected since, and then listed again; `view` is kept up to date. Right
+/// before the manifest goes up, the blobs it counts on without having sent them are
+/// listed once more: another PC's clean-up may have removed one since the listing.
 #[allow(clippy::too_many_arguments)]
 fn upload_snapshot(
     provider: &dyn BackupProvider,
@@ -838,9 +930,11 @@ fn upload_snapshot(
 ) -> Result<StoredBackup> {
     let mut manifest = snapshot::read_snapshot(manifest_path)?;
     let needed = manifest.blob_hashes();
+    let mut listed_here = false;
     let remote: BTreeMap<String, u64> = match view.as_deref_mut() {
         Some(v) if v.current(key) => v.sizes(),
         _ => {
+            listed_here = true;
             let generation = snapshot::gc_generation(key);
             let listed: BTreeMap<String, StoredBlob> = provider.list_blobs(key)?.into_iter().map(|b| (b.hash.clone(), b)).collect();
             let sizes = listed.iter().map(|(h, b)| (h.clone(), b.size)).collect();
@@ -851,23 +945,42 @@ fn upload_snapshot(
             sizes
         }
     };
-    let mut send = Vec::new();
-    let mut missing = 0usize;
-    for hash in needed.iter().filter(|h| !remote.contains_key(*h)) {
-        let local = blob_dir.join(hash);
-        if local.is_file() {
-            send.push((hash.clone(), local));
-        } else {
-            missing += 1;
+    let local_or_missing = |hashes: &mut dyn Iterator<Item = &String>| -> Result<Vec<(String, PathBuf)>> {
+        let mut send = Vec::new();
+        let mut missing = 0usize;
+        for hash in hashes {
+            let local = blob_dir.join(hash);
+            if local.is_file() {
+                send.push((hash.clone(), local));
+            } else {
+                missing += 1;
+            }
+        }
+        if missing > 0 {
+            return Err(Error::MissingBlobs(format!(
+                "This backup cannot be sent yet: {missing} of the files it needs are neither on this PC nor in {} any more (another PC's clean-up may have removed them). Fireplace backs the saves up again to replace it.",
+                provider.label()
+            )));
+        }
+        Ok(send)
+    };
+    let send = local_or_missing(&mut needed.iter().filter(|h| !remote.contains_key(*h)))?;
+    let mut sent = provider.upload_blobs(key, &send, progress)?;
+    let mut remote = remote;
+    let counted_on: Vec<&String> = needed.iter().filter(|h| !sent.iter().any(|b| &b.hash == *h)).collect();
+    if !counted_on.is_empty() && (!listed_here || !send.is_empty()) {
+        let generation = snapshot::gc_generation(key);
+        let listed: BTreeMap<String, StoredBlob> = provider.list_blobs(key)?.into_iter().map(|b| (b.hash.clone(), b)).collect();
+        let resend = local_or_missing(&mut counted_on.into_iter().filter(|h| !listed.contains_key(*h)))?;
+        remote = listed.iter().map(|(h, b)| (h.clone(), b.size)).collect();
+        if let Some(v) = view.as_deref_mut() {
+            v.blobs = listed;
+            v.generation = generation;
+        }
+        if !resend.is_empty() {
+            sent.extend(provider.upload_blobs(key, &resend, progress)?);
         }
     }
-    if missing > 0 {
-        return Err(Error::Other(format!(
-            "This backup cannot be sent: {missing} of the files it needs are neither on this PC nor in {} any more (they may have been deleted there). Delete this backup and back up again.",
-            provider.label()
-        )));
-    }
-    let sent = provider.upload_blobs(key, &send, progress)?;
     if let Some(v) = view.as_deref_mut() {
         v.blobs.extend(sent.iter().map(|b| (b.hash.clone(), b.clone())));
     }
@@ -950,7 +1063,7 @@ fn create_backup_with(
 ) -> Result<(BackupOutcome, Option<RemoteView>)> {
     let key = game.backup_key.as_str();
     if ctx.queue.is_some() {
-        return match prepare_inner(ctx, game, kind, now, remote, current)? {
+        return match prepare_inner(ctx, game, kind, now, remote, current, prune_after)? {
             (Prepared::Skipped(outcome), view) => Ok((outcome, view)),
             (Prepared::Queued(queued), _) => send_queued_inner(ctx, key, queued, prune_after),
         };
@@ -1004,14 +1117,16 @@ pub struct QueuedBackup {
 pub fn prepare_backup(ctx: &BackupContext, game: &Game, kind: BackupKind, now: DateTime<Utc>, remote: Result<RemoteView>) -> Result<Prepared> {
     let key = game.backup_key.as_str();
     ctx.forget(key);
-    let (prepared, view) = prepare_inner(ctx, game, kind, now, remote, None)?;
+    let (prepared, view) = prepare_inner(ctx, game, kind, now, remote, None, true)?;
     if let Some(view) = view {
         ctx.remember(key, &view);
     }
     Ok(prepared)
 }
 
-/// [`prepare_backup`]; a skipped backup also hands back the listing.
+/// [`prepare_backup`]; a skipped backup also hands back the listing. Without
+/// `prune_after`, nothing already queued is pruned (a restore of a queued backup is
+/// under way: until it is over, every queued backup must stay).
 fn prepare_inner(
     ctx: &BackupContext,
     game: &Game,
@@ -1019,6 +1134,7 @@ fn prepare_inner(
     now: DateTime<Utc>,
     remote: Result<RemoteView>,
     current: Option<&mut Vec<CurrentFile>>,
+    prune_after: bool,
 ) -> Result<(Prepared, Option<RemoteView>)> {
     let key = game.backup_key.as_str();
     let queue = ctx.queue.ok_or_else(|| Error::Other("There is no local queue to keep the backup in.".into()))?;
@@ -1056,7 +1172,7 @@ fn prepare_inner(
     };
     let prepared = match built {
         Ok(Build::Skipped(outcome)) => Ok((Prepared::Skipped(outcome), view)),
-        Ok(Build::Built(built)) => enqueue(ctx, queue, key, &built)
+        Ok(Build::Built(built)) => enqueue(ctx, queue, key, &built, prune_after)
             .map(|pending| (Prepared::Queued(QueuedBackup { pending, skipped_links: built.skipped_links, cause, view }), None)),
         Err(e) => Err(e),
     };
@@ -1221,7 +1337,7 @@ fn game_folders(game: &Game) -> Vec<(u32, PathBuf)> {
 /// Stricter than [`saves_unchanged`]: every file was the same file before and after it
 /// was read (so the bytes read are one consistent version), and still is.
 fn still_as_read(current: &[CurrentFile], folders: &[(u32, PathBuf)]) -> bool {
-    current.iter().all(|c| c.stamp.is_some()) && saves_unchanged(current, folders)
+    current.iter().all(|c| c.steady) && saves_unchanged(current, folders)
 }
 
 /// Restore a backup into the game's configured save folders, as a true rollback:
@@ -1344,7 +1460,16 @@ fn restore_backup_with(ctx: &BackupContext, game: &Game, backup_id: &str, picks:
         // Read now: retention pruning after the safety backup cannot take it away.
         (None, name) => snapshot::read_snapshot(&ctx.queue.ok_or_else(not_found)?.path(key, name.unwrap_or_default())?)?,
     };
-    let (targets, restored_folders, skipped_sources) = restore_targets(ctx, game, &manifest.base)?;
+    let (mut targets, mut restored_folders, skipped_sources) = restore_targets(ctx, game, &manifest.base)?;
+    if let Some(picks) = picks {
+        // A partial restore touches only the folders it restores files into: every other
+        // save folder is neither staged nor swapped.
+        targets.retain(|source, _| manifest.files.iter().any(|f| f.source == *source && picks.iter().any(|p| p.covers(f.source, &f.path))));
+        if targets.is_empty() {
+            return Err(Error::validation("None of the chosen files are in this backup, or in a folder this game backs up. Nothing was changed."));
+        }
+        restored_folders.retain(|f| targets.values().any(|t| t == Path::new(f)));
+    }
     archive::check_targets(&targets)?;
     // What the destination holds now. Nothing is collected before this restore is over
     // (it prunes nothing until the end), so the listing stays good.
@@ -1378,7 +1503,8 @@ fn restore_backup_with(ctx: &BackupContext, game: &Game, backup_id: &str, picks:
         }
     }
     let mut files = manifest.blob_files(&blob_dir);
-    let mut linked: BTreeSet<PathBuf> = BTreeSet::new();
+    // Files already given another name, by identity: two paths can be one file.
+    let mut linked: BTreeSet<(u64, u64, u64)> = BTreeSet::new();
     let mut expected = manifest.base.hash.clone();
     let mut chosen = 0u64;
     if let Some(picks) = picks {
@@ -1399,9 +1525,10 @@ fn restore_backup_with(ctx: &BackupContext, game: &Game, backup_id: &str, picks:
             // Only files still exactly as they were read are offered; each is checked once more when it is used.
             let still: Vec<&&CurrentFile> =
                 reusable.get(f.hash.as_str()).map(|c| c.iter().filter(|c| FileStamp::of_path(&c.abs).ok() == c.stamp).collect()).unwrap_or_default();
-            if let Some(c) = still.iter().find(|c| !linked.contains(&c.abs)).or(still.first()) {
-                let link = linked.insert(c.abs.clone());
-                f.reuse = Some(Reuse { path: c.abs.clone(), stamp: c.stamp.expect("only stamped files are offered"), link });
+            let id = |c: &CurrentFile| c.stamp.expect("only stamped files are offered").file_id();
+            if let Some(c) = still.iter().find(|c| !linked.contains(&id(c))).or(still.first()) {
+                let link = linked.insert(id(c));
+                f.reuse = Some(Reuse { path: c.abs.clone(), stamp: c.stamp, link });
                 continue;
             }
         }
@@ -1470,7 +1597,7 @@ fn merge_picks(
     targets: &BTreeMap<u32, PathBuf>,
     replaced: &[(u32, PathBuf)],
     current: &[CurrentFile],
-    linked: &mut BTreeSet<PathBuf>,
+    linked: &mut BTreeSet<(u64, u64, u64)>,
 ) -> Result<Vec<archive::BlobFile>> {
     let chosen: Vec<archive::BlobFile> =
         backup.into_iter().filter(|f| targets.contains_key(&f.source_index) && picks.iter().any(|p| p.covers(f.source_index, &f.rel))).collect();
@@ -1485,10 +1612,9 @@ fn merge_picks(
             if taken.contains(&(*source, c.rel.to_lowercase())) {
                 continue;
             }
-            let stamp = c.stamp.ok_or_else(|| {
-                Error::Other("A save file changed while the restore was being prepared, so nothing was restored. Close anything that may be using the save files and try again.".into())
-            })?;
-            linked.insert(c.abs.clone());
+            // Linked when the volume can vouch for the file (at most once per file);
+            // otherwise copied, every byte checked against what the safety backup read.
+            let link = c.stamp.is_some_and(|stamp| linked.insert(stamp.file_id()));
             out.push(archive::BlobFile {
                 source_index: *source,
                 rel: c.rel.clone(),
@@ -1496,7 +1622,7 @@ fn merge_picks(
                 hash: c.sha256.clone(),
                 size: c.size,
                 modified: c.modified,
-                reuse: Some(Reuse { path: c.abs.clone(), stamp, link: true }),
+                reuse: Some(Reuse { path: c.abs.clone(), stamp: c.stamp, link }),
             });
         }
     }
@@ -1626,11 +1752,94 @@ pub fn delete_backup(ctx: &BackupContext, game: &Game, backup_id: &str) -> Resul
     ctx.provider.remove(key, backup_id)?;
     if listed.is_snapshot() {
         // The backup is gone either way; blobs left behind are collected next time.
-        if let Ok((_, view)) = collect_garbage_with(ctx.provider, ctx.queue, key, ctx.manifests()) {
+        if let Ok((_, view)) = collect_garbage_with(ctx.provider, ctx.queue, key, ctx.manifests(), &[]) {
             ctx.remember(key, &view);
         }
     }
     Ok(())
+}
+
+/// What [`repair_queued`] did.
+#[derive(Debug, Default)]
+pub struct Repair {
+    /// Blobs found again in the save files as they are now, so the queued backups that
+    /// needed them can go up as they are.
+    pub recovered: usize,
+    /// Queued backups beyond repair (content they need is nowhere any more), removed.
+    pub replaced: usize,
+    /// The backup of the current saves queued in their place; `None` when nothing was
+    /// replaced, or the current saves are already stored.
+    pub rebuilt: Option<StoredBackup>,
+}
+
+/// Put right the game's queued backups that cannot go up because content they count on
+/// was removed from the destination after they were made (another PC's clean-up). Each
+/// missing blob is first looked for in the save files as they are now; a queued backup
+/// still missing any is beyond repair (it could never be sent or restored), so it is
+/// removed and the current saves are backed up (queued) in its place, keeping its pin
+/// and label. Sending is left to the caller ([`flush_queue`]). Call while the game is not
+/// running and nothing else is backing it up or restoring it.
+pub fn repair_queued(ctx: &BackupContext, game: &Game, now: DateTime<Utc>) -> Result<Repair> {
+    let key = game.backup_key.as_str();
+    let queue = ctx.queue.ok_or_else(|| Error::Other("There is no local queue.".into()))?;
+    ctx.forget(key);
+    let view = remote_view(ctx.provider, key)?;
+    let mut repair = Repair::default();
+    let mut beyond: Vec<StoredBackup> = {
+        let _lock = lock_game(key);
+        let blob_dir = queue.blobs_dir(key)?;
+        let mut queued_blobs = snapshot::list_blob_dir(&blob_dir)?;
+        let mut needs: Vec<(StoredBackup, BTreeSet<String>)> = Vec::new();
+        for b in queue.list(key)?.into_iter().filter(StoredBackup::is_snapshot) {
+            let hashes = snapshot::read_snapshot(&queue.path(key, &b.file_name)?)?.blob_hashes();
+            needs.push((b, hashes));
+        }
+        let lacking: BTreeSet<String> =
+            needs.iter().flat_map(|(_, h)| h.iter()).filter(|h| !view.blobs.contains_key(*h) && !queued_blobs.contains_key(*h)).cloned().collect();
+        if !lacking.is_empty() && !game.save_folders.is_empty() && refuse_unfinished_restore(game).is_ok() {
+            for e in archive::collect(&game_folders(game))?.entries {
+                let Ok(mut file) = fs::File::open(&e.abs) else { continue };
+                let (_, hash) = snapshot::hash_reader(&mut file, &mut |_| {})?;
+                if !lacking.contains(&hash) || queued_blobs.contains_key(&hash) {
+                    continue;
+                }
+                // Stored under the hash of the bytes actually read: a file changed since is simply not a match.
+                if let Some(w) = snapshot::write_blob(&e.abs, &blob_dir, &mut |_| {})? {
+                    if w.hash == hash {
+                        repair.recovered += 1;
+                    }
+                    queued_blobs.insert(w.hash, w.stored);
+                }
+            }
+        }
+        needs.into_iter().filter(|(_, h)| h.iter().any(|h| !view.blobs.contains_key(h) && !queued_blobs.contains_key(h))).map(|(b, _)| b).collect()
+    };
+    if beyond.is_empty() {
+        let _lock = lock_game(key);
+        let _ = queue.collect_garbage(key);
+        ctx.remember(key, &view);
+        return Ok(repair);
+    }
+    newest_first(&mut beyond);
+    {
+        let _lock = lock_game(key);
+        for b in &beyond {
+            queue.remove(key, &b.file_name)?;
+        }
+        let _ = queue.collect_garbage(key);
+    }
+    repair.replaced = beyond.len();
+    let newest = &beyond[0];
+    let kind = if newest.meta.kind.is_safety_like() || newest.meta.kind == BackupKind::Session { BackupKind::Auto } else { newest.meta.kind };
+    if let (Prepared::Queued(queued), _) = prepare_inner(ctx, game, kind, now, Ok(view), None, true)? {
+        let note = beyond.iter().find(|b| b.meta.pinned || !b.meta.label.is_empty()).map(|b| BackupNote { pinned: b.meta.pinned, label: b.meta.label.clone() });
+        if let Some(note) = note {
+            let _lock = lock_game(key);
+            let _ = queue.set_note(key, &queued.pending.file_name, &note);
+        }
+        repair.rebuilt = Some(queued.pending);
+    }
+    Ok(repair)
 }
 
 /// Upload everything waiting in the queue, oldest first.
@@ -1683,6 +1892,9 @@ pub fn flush_queue_cached<G>(
     let mut destination_down: Option<String> = None;
     let record = |report: &mut FlushReport, down: &mut Option<String>, key: &str, e: &Error| {
         let message = e.to_string();
+        if matches!(e, Error::MissingBlobs(_)) && !report.stale_keys.iter().any(|k| k == key) {
+            report.stale_keys.push(key.to_string());
+        }
         report.needs_reconnect |= matches!(e, Error::Auth(_));
         report.error.get_or_insert_with(|| message.clone());
         if e.is_destination_wide() {

@@ -107,6 +107,18 @@ pub(crate) fn clean_abs_path(value: &str, field: &str, allow_empty: bool) -> Res
     Ok(paths::normalize(&s))
 }
 
+/// A folder to export a backup into: any absolute folder on a lettered drive (the
+/// Desktop, Downloads, Documents and the user's own folder included), except the Windows
+/// folder. The caller also keeps it out of every save folder
+/// ([`crate::backup::check_export_outside`]).
+pub fn clean_export_folder(value: &str, known: &KnownDirs) -> Result<String> {
+    let s = clean_abs_path(value, "Export folder", false)?;
+    if known.system_root.as_deref().is_some_and(|root| paths::is_inside(root, &s)) {
+        return Err(Error::validation("Choose a folder outside the Windows folder to export into."));
+    }
+    Ok(s)
+}
+
 pub fn clean_exe_path(value: &str) -> Result<String> {
     let s = clean_abs_path(value, "Executable path", false)?;
     if !s.to_lowercase().ends_with(".exe") {

@@ -37,24 +37,82 @@ impl Default for SessionTiming {
 /// This PC's tag: a random id made the first time (kept in `<data>\machine.json`) and
 /// the computer's name, read afresh at every start (a PC can be renamed).
 pub fn load_machine(data_dir: &Path) -> MachineTag {
+    load_machine_with(data_dir, machine_guid().as_deref())
+}
+
+/// [`load_machine`], given this Windows installation's `MachineGuid`. A hash of it is kept
+/// beside the id: a data folder copied to another PC (or restored onto a reinstalled
+/// one) then no longer matches, and that PC gets an id of its own, so that the backups
+/// of the two are told apart. Without a `MachineGuid` the stored id is trusted as it is.
+pub(crate) fn load_machine_with(data_dir: &Path, guid: Option<&str>) -> MachineTag {
     #[derive(Serialize, Deserialize)]
     struct Stored {
         id: String,
+        /// Hash of the `MachineGuid` of the PC the id was made on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows: Option<String>,
     }
     let file = data_dir.join("machine.json");
-    let stored = fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Stored>(&b).ok()).and_then(|s| MachineTag::sanitized(&s.id, ""));
-    let id = match stored {
-        Some(tag) => tag.id,
-        None => {
-            let id = new_machine_id();
-            if let Ok(json) = serde_json::to_vec(&Stored { id: id.clone() }) {
-                let _ = fireplace_core::fsutil::write_atomic(&file, &json);
-            }
-            id
+    let here = guid.map(guid_hash);
+    let stored = fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Stored>(&b).ok())
+        .filter(|s| MachineTag::sanitized(&s.id, "").is_some())
+        .filter(|s| match (&s.windows, &here) {
+            (Some(then), Some(now)) => then == now,
+            _ => true,
+        });
+    let (id, write) = match stored {
+        // An id made before the hash was kept: this is taken to be its PC, and noted.
+        Some(s) => {
+            let note = s.windows.is_none() && here.is_some();
+            (s.id, note)
         }
+        None => (new_machine_id(), true),
     };
+    if write {
+        if let Ok(json) = serde_json::to_vec(&Stored { id: id.clone(), windows: here }) {
+            let _ = fireplace_core::fsutil::write_atomic(&file, &json);
+        }
+    }
     let name = std::env::var("COMPUTERNAME").unwrap_or_default();
     MachineTag::sanitized(&id, &name).unwrap_or(MachineTag { id, name: String::new() })
+}
+
+/// What is kept of a `MachineGuid`: enough to tell PCs apart, never the id itself.
+fn guid_hash(guid: &str) -> String {
+    let text = format!("fireplace-machine:{}", guid.trim().to_ascii_lowercase());
+    let (_, hash) = fireplace_core::snapshot::hash_reader(&mut text.as_bytes(), &mut |_| {}).expect("hashing bytes in memory cannot fail");
+    hash[..16].to_string()
+}
+
+/// This Windows installation's id (`HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`).
+fn machine_guid() -> Option<String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY};
+    let mut buf = [0u16; 128];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: the buffer and its size in bytes are passed together, and Windows writes
+    // at most that many bytes into it.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Cryptography"),
+            w!("MachineGuid"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let chars = (len as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..chars]);
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// 64 random bits: plenty to tell one user's PCs apart, and short, since it is stored
@@ -143,10 +201,10 @@ impl AppCtx {
     /// so the game may even be running.
     pub fn export_backup(&self, id: &str, backup_id: &str, dest: &str, format: ExportFormat) -> Result<ExportOutcome> {
         let game = self.game(id)?;
-        let dest = fireplace_core::library::clean_save_folders(&[dest.to_string()], &self.known)
-            .ok()
-            .and_then(|v| v.into_iter().next())
-            .ok_or_else(|| Error::validation("Choose a folder on this PC to export into."))?;
+        let dest = fireplace_core::library::clean_export_folder(dest, &self.known)?;
+        // Never into any game's save folder, however the path is written.
+        let save_folders: Vec<String> = self.library.lock().unwrap().list().into_iter().flat_map(|g| g.save_folders).collect();
+        backup::check_export_outside(Path::new(&dest), &save_folders)?;
         let _uploading = backup_id.starts_with(fireplace_core::provider::PENDING_PREFIX).then(|| self.begin_upload(id));
         let _working = Working::new(self);
         self.with_ctx(Some((id, "export")), |ctx| backup::export_backup(ctx, &game, backup_id, Path::new(&dest), format))

@@ -1454,13 +1454,7 @@ fn deleting_a_queued_backup_waits_for_an_upload_of_it_to_finish() {
     drop(uploading);
     deleting.join().unwrap().unwrap();
     assert_eq!(r.ctx.snapshot().pending_uploads, 0);
-
-    // A stored backup needs no such wait.
-    let r = rig("/c exit");
-    r.use_local_folder();
-    let stored = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
-    let _uploading = r.ctx.begin_upload(&r.id);
-    r.ctx.delete_backup(&r.id, &stored.id).unwrap();
+    // A stored backup waits too: see `deleting_a_stored_backup_waits_for_an_upload_of_the_same_game`.
 }
 
 #[test]
@@ -1518,4 +1512,94 @@ fn seed_an_interrupted_restore_for_a_manual_check() {
     let stage = fs::read_dir(seed.join("saves")).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(archive::STAGING_PREFIX)).unwrap();
     let displaced = fs::read_dir(stage.join("old")).unwrap().next().unwrap().unwrap().path();
     fs::write(seed.join("lock-this.txt"), text(&displaced)).unwrap();
+}
+
+#[test]
+fn save_folders_cannot_change_under_a_backup_an_upload_or_a_running_game() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let moved = r.tmp.path().join("home").join("Saved Games").join("Test Game");
+    fs::create_dir_all(&moved).unwrap();
+    let patch = GamePatch { save_folders: Some(vec![moved.to_string_lossy().into_owned()]), ..Default::default() };
+    let renamed = GamePatch { name: Some("Renamed".into()), ..Default::default() };
+    {
+        let _busy = r.ctx.begin(&r.id).unwrap();
+        assert!(message(r.ctx.update_game(&r.id, &patch)).contains("Wait for it to finish"));
+        r.ctx.update_game(&r.id, &renamed).unwrap();
+    }
+    {
+        let _uploading = r.ctx.begin_upload(&r.id);
+        assert!(r.ctx.update_game(&r.id, &patch).is_err());
+    }
+    r.ctx.activity.lock().unwrap().running.insert(r.id.clone(), RunningGame { started_at: Utc::now(), stopper: None });
+    assert!(message(r.ctx.update_game(&r.id, &patch)).contains("Close the game"));
+    r.ctx.activity.lock().unwrap().running.remove(&r.id);
+    assert_eq!(r.ctx.update_game(&r.id, &patch).unwrap().save_folders, patch.save_folders.unwrap());
+}
+
+#[test]
+fn deleting_a_stored_backup_waits_for_an_upload_of_the_same_game() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let b = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    assert!(!b.pending);
+    let uploading = r.ctx.begin_upload(&r.id);
+    let (ctx, id, backup_id) = (r.ctx.clone(), r.id.clone(), b.id.clone());
+    let delete = std::thread::spawn(move || ctx.delete_backup(&id, &backup_id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!delete.is_finished(), "it waits for the upload (and its clean-up) instead of racing it");
+    drop(uploading);
+    delete.join().unwrap().unwrap();
+    assert!(r.ctx.list_backups(&r.id).unwrap().backups.is_empty());
+}
+
+/// Notes what the game's status said at each moment the app decided it could exit.
+struct ExitProbe {
+    ctx: OnceLock<Weak<AppCtx>>,
+    id: String,
+    seen: Mutex<Vec<Option<String>>>,
+}
+
+impl AppHooks for ExitProbe {
+    fn state_changed(&self) {}
+    fn exiting_when_idle(&self) -> bool {
+        if let Some(ctx) = self.ctx.get().and_then(Weak::upgrade) {
+            let status = ctx.game(&self.id).ok().and_then(|g| g.last_backup).map(|s| s.message);
+            self.seen.lock().unwrap().push(status);
+        }
+        true
+    }
+}
+
+#[test]
+fn a_window_closed_during_a_restore_or_delete_waits_for_the_status_to_be_written() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let first = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    r.save("level 2");
+    let second = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    let probe = Arc::new(ExitProbe { ctx: OnceLock::new(), id: r.id.clone(), seen: Mutex::new(Vec::new()) });
+    let _ = probe.ctx.set(Arc::downgrade(&r.ctx));
+    r.ctx.set_hooks(probe.clone());
+
+    // The window is closed while the restore runs.
+    r.ctx.close_requested.store(true, Ordering::SeqCst);
+    r.ctx.restore_backup(&r.id, &first.id, true).unwrap();
+    let seen = std::mem::take(&mut *probe.seen.lock().unwrap());
+    assert!(!seen.is_empty() && seen.iter().all(|s| s.as_deref().is_some_and(|m| m.starts_with("Restored a backup."))), "{seen:?}");
+
+    r.ctx.delete_backup(&r.id, &second.id).unwrap();
+    let seen = std::mem::take(&mut *probe.seen.lock().unwrap());
+    let now = r.status().map(|s| s.message);
+    assert!(!seen.is_empty() && seen.iter().all(|s| *s == now), "{seen:?} vs {now:?}");
+    r.ctx.close_requested.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn a_saves_only_game_says_its_executable_is_not_set_even_with_an_empty_profile() {
+    let r = rig("/c exit");
+    let input = saves::AdoptInput { backup_key: "Saves Only".into(), name: "Saves Only".into(), exe_path: String::new(), folders: Vec::new() };
+    let game = r.ctx.adopt_game(&input).unwrap();
+    assert_eq!(message(r.ctx.launch_game_with(&game.id, Some(""))), EXE_NOT_SET);
+    assert_eq!(message(r.ctx.launch_game_with(&game.id, None)), EXE_NOT_SET);
 }
