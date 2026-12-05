@@ -26,8 +26,14 @@ same time is counted) and prints a table per step plus the full counters as JSON
 - **Disk**: the bytes the process read and wrote, from Windows' own per-process I/O
   counters (`GetProcessIoCounters`). This needs no adapter at each file access, so any
   new code is measured too. A hard link moves no bytes and counts as none.
-- **IPC**: the JSON size of each command's result (what Tauri sends back) and of every
-  event the app emits (`AppCtx::record_event`, called at every `emit` site in tests).
+- **IPC**: everything that crosses from the backend to the web view: the JSON size of
+  each command's result (what Tauri sends back), of every event the app emits
+  (`AppCtx::record_event`, called at every `emit` site in tests, including each
+  `games-changed` / `status-changed` delta), and every image the web view loads over
+  the `fireplace-art` protocol: status line, headers and body, counted in
+  `AppCtx::media_response`, which the real protocol handler calls. Images left IPC's
+  JSON channel in Batch B, but they still cross from backend to web view, so they are
+  counted here rather than dropped from the measurement.
 
 The session's own write of the changed save is the game's, not Fireplace's, and is not
 counted.
@@ -45,10 +51,15 @@ Steps, with the commands the interface sends for each:
 
 | Step | What the interface asks for |
 |---|---|
-| start | a new `AppCtx` on the library, `startup()`, `get_state`, the sidebar's 10 icons (`get_art icon`) |
-| view grid | 10 covers (`get_art cover`) |
-| open 3 game pages | per page: `get_art hero` and `logo`, `list_backups`, `list_sessions`, `suggest_save_folders` |
-| open the Achievements tab | `get_achievements`, 40 × `get_achievement_icon` |
+| start | a new `AppCtx` on the library, `startup()` (and the artwork upgrade it starts in the background), `get_state`, the sidebar's 10 icons |
+| view grid | 10 covers |
+| open 3 game pages | per page: the banner and logo, `list_backups`, `list_sessions`, `suggest_save_folders` |
+| open the Achievements tab | `get_achievements`, 40 achievement icons |
+
+Before Batch B each image was a command (`get_art`, `get_achievement_icon`) answering a
+base64 data URL; since, it is a `fireplace-art` URL. On the reference display (the default
+1240 px window at 1x or 1.25x) the web view picks the 400x600 cover and the 1280 px banner
+from each `srcset`, so that is what the harness loads.
 | back up | one 500 KiB save changed, then `backup_now` |
 | reload the backup list | `list_backups` (the game page reloads when the backup status changes) |
 | restore the previous backup | `restore_backup` of the second-newest backup |
@@ -56,6 +67,71 @@ Steps, with the commands the interface sends for each:
 
 The **backup-only session** is the start plus the backup step alone, so the result is not
 overstated by the restore, which dominates the reference session.
+
+## Result: merged master (Batches A, B, C, D)
+
+Baseline is the commit the plan landed on (`9500bea`, before any v0.2 work) with only the
+harness added; the numbers are in the next section. "Merged" is master after merging
+Batch A into B + C + D, measured with this harness. MB = 10^6 bytes.
+
+### Reference session
+
+| Channel | Baseline | Merged master | Change | Meets −50%? |
+|---|---:|---:|---:|---|
+| Network | 6.83 MB (89 requests) | 0.67 MB (24 requests) | **−90%** | yes |
+| Disk | 48.20 MB | 14.91 MB | **−69%** | yes |
+| IPC | 2.48 MB | 0.80 MB | **−68%** | yes |
+| **Total** | **57.51 MB** | **16.38 MB** | **−72%** | yes |
+
+| Step | Network | Requests | Disk read | Disk written | IPC |
+|---|---:|---:|---:|---:|---:|
+| start | 0 | 0 | 0.01 MB | 0 | 0.03 MB |
+| view grid | 0 | 0 | 0.40 MB | 0 | 0.40 MB |
+| open 3 game pages | 0.02 MB | 14 | 0.27 MB | 0 | 0.28 MB |
+| open the Achievements tab | 0 | 0 | 0.46 MB | 0 | 0.07 MB |
+| back up | 0.33 MB | 7 | 1.27 MB | 0.34 MB | 0.01 MB |
+| reload the backup list | 0 | 0 | 0 | 0 | 0.00 MB |
+| restore the previous backup | 0.32 MB | 3 | 11.31 MB | 0.84 MB | 0.00 MB |
+| reload the backup list | 0 | 0 | 0 | 0 | 0.00 MB |
+| **Total** | **0.67 MB** | **24** | **13.73 MB** | **1.18 MB** | **0.80 MB** |
+
+Where the 0.80 MB of IPC goes: 0.75 MB is the 66 images over the protocol (10 icons, 10
+covers at 400x600, 3 banners at 1280 px, 3 logos, 40 achievement icons; headers
+included), 0.03 MB command results (`get_state` 9.8 KB, `get_achievements` 10 KB,
+`suggest_save_folders`, `list_backups`), and 0.02 MB events: 4 `games-changed` and 10
+`status-changed` deltas (18 KB in all, against ~9 KB per emit when every emit sent the
+whole state) plus 11 `progress` events.
+
+### Backup-only session
+
+| Channel | Baseline | Merged master | Change | Meets −50%? |
+|---|---:|---:|---:|---|
+| Network | 0.35 MB (19 requests) | 0.33 MB (11 requests) | −5% | **no** (see below) |
+| Disk | 11.77 MB | 1.62 MB | **−86%** | yes |
+| IPC | 0.08 MB | 0.04 MB | **−56%** | yes |
+| **Total** | **12.20 MB** | **1.99 MB** | **−84%** | yes |
+
+Network in the backup-only session cannot halve: it is almost all the one new blob (the
+changed 500 KiB save, compressed to about 320 KB), which has to be uploaded. What could go,
+went: 19 requests became 11, and the JSON around them is compact.
+
+### Images: what the harness's synthetic art does not show
+
+The harness's pictures are synthetic. Batch B measured the same views with ten real Steam
+games' public artwork (`docs/bytes-media.md`, `media_bytes_tests.rs`): images and state
+over IPC 2.75 MB → 1.24 MB (**−55%**), image reads from disk −39%. On a dense display (1.5x
+and up, or a maximised window) the web view loads the full-size banner and cover, and IPC
+for images is −36% there: base64 is gone, but the image itself is the same. Achievement
+icons (small JPEGs) save only the base64 overhead (−20%). With real art, then, IPC meets
+−50% on the reference display and not on a dense one. Images never cost more than before.
+
+### Still dominant, and why it stays
+
+Disk is 14.91 MB, of which 11.31 MB is the restore reading the current saves in full for
+the safety backup (10.5 MB) and checking them before the swap. Safety backups, and since
+the merge pre-update backups too, never trust the remembered hashes: they are the copy a
+user falls back on when something went wrong, so they read every byte. That is a choice
+for safety over bytes, kept on purpose.
 
 ## Baseline
 
@@ -98,10 +174,11 @@ IPC, 2.27 MB is the 26 artwork images sent as base64 data URLs and 0.10 MB is ev
   requests for one backup that sends one blob.
 - Drive's JSON comes back indented.
 
-## After Batch A (backup and Drive: R1, R2, R5, R6, R7, R9)
+## History: Batch A alone (backup and Drive: R1, R2, R5, R6, R7, R9)
 
-Measured on branch `t3/backup-drive-efficiency` with the same harness. Images and IPC
-(R3, R4, R8, R10) are Batch B's and are not in these numbers, so IPC has not moved yet.
+Measured on branch `t3/backup-drive-efficiency` before the merge, with the harness as it
+was then. Images and IPC (R3, R4, R8, R10) are Batch B's and are not in these numbers, so
+IPC had not moved yet.
 
 ### Reference session
 

@@ -1,8 +1,9 @@
 # Bytes moved: images and state (Batch B)
 
 Batch B's share of the v0.2 bytes goal (plan §1): R3 image protocol, R4 smaller artwork,
-R8 state deltas, R10 achievement refresh. Batch A owns `docs/bytes.md` and the full
-reference-session harness; the lead combines the two.
+R8 state deltas, R10 achievement refresh. The combined result for the whole reference
+session, all channels, is in `docs/bytes.md`; this file keeps Batch B's own measurement,
+including the run on real Steam artwork.
 
 Measured by `reference_session_media_and_state_bytes` in `src-tauri/src/media_bytes_tests.rs`:
 
