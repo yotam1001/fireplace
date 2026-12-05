@@ -766,7 +766,7 @@ export function installMockBackend(): void {
       changed()
       return structuredClone(drive)
     },
-    refresh_backups: async (a) => handlers.list_backups(a)
+    refresh_backups: async (a) => handlers.list_backups!(a)
   }
 
   const windowCommands: Record<string, () => unknown> = {
