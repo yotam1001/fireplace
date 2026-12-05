@@ -8,7 +8,9 @@ use regex::Regex;
 
 use crate::error::{Error, Result};
 use crate::fsutil::path_string;
+use crate::gamefiles::detect_app_id;
 use crate::library::prettify_name;
+use crate::model::DetectedApp;
 use crate::paths;
 
 fn excluded_name() -> &'static Regex {
@@ -180,6 +182,10 @@ pub struct FolderCandidate {
     pub folder: String,
     pub exe_path: String,
     pub alternatives: Vec<String>,
+    /// The Steam app id named by the game's files, if any.
+    pub steam_app: Option<DetectedApp>,
+    /// The folder's own name, before cleaning.
+    pub folder_name: String,
 }
 
 /// True when the executable's name ties it to the folder it sits in (same name, one
@@ -218,6 +224,8 @@ fn candidate(dir: &Path, name: &str, exes: &[ExeInfo]) -> Option<FolderCandidate
         folder: paths::normalize(&path_string(dir)),
         exe_path: paths::normalize(&path_string(&dir.join(&best.rel_path))),
         alternatives: alternatives.iter().map(|a| paths::normalize(&path_string(&dir.join(&a.rel_path)))).collect(),
+        steam_app: detect_app_id(&dir.join(&best.rel_path), Some(dir)),
+        folder_name: name.to_string(),
     })
 }
 
@@ -366,6 +374,24 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "Hollow Knight");
         assert!(found[0].exe_path.ends_with("Hollow Knight\\hk.exe"));
+    }
+
+    #[test]
+    fn release_folders_get_clean_names_and_their_steam_app_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("Hollow.Knight.v1.5.78-GOG/hollow_knight.exe"), 600_000);
+        fs::create_dir_all(root.join("Hollow.Knight.v1.5.78-GOG/hollow_knight_Data")).unwrap();
+        fs::write(root.join("Hollow.Knight.v1.5.78-GOG/steam_appid.txt"), "367520").unwrap();
+        touch(&root.join("Baldurs_Gate_3-[FitGirl Repack]/bin/bg3.exe"), 3_000_000);
+        fs::write(root.join("Baldurs_Gate_3-[FitGirl Repack]/bin/steam_emu.ini"), "[Settings]\nAppId=1086940\n").unwrap();
+        touch(&root.join("Antikytheria_Supercalifragilistic_v2.1.4-final/Antikytheria.exe"), 900_000);
+
+        let found = scan_folder(root).unwrap();
+        let summary: Vec<(&str, Option<u32>)> = found.iter().map(|c| (c.name.as_str(), c.steam_app.as_ref().map(|a| a.app_id))).collect();
+        assert_eq!(summary, vec![("Antikytheria Supercalifragilistic", None), ("Baldurs Gate 3", Some(1086940)), ("Hollow Knight", Some(367520))]);
+        assert_eq!(found[1].steam_app.as_ref().unwrap().source, "steam_emu.ini");
+        assert_eq!(found[2].folder_name, "Hollow.Knight.v1.5.78-GOG");
     }
 
     #[test]

@@ -152,7 +152,7 @@ fn beyond_retention(mut list: Vec<StoredBackup>, keep: usize, protect: &[&str], 
     newest_first(&mut list);
     let mut doomed = Vec::new();
     for (safety, room) in [(false, keep.max(1)), (true, SAFETY_BACKUPS_KEPT)] {
-        let group: Vec<StoredBackup> = list.iter().filter(|b| (b.meta.kind == BackupKind::Safety) == safety).cloned().collect();
+        let group: Vec<StoredBackup> = list.iter().filter(|b| b.meta.kind.is_safety_like() == safety).cloned().collect();
         let protected = group.iter().filter(|b| protect.contains(&id_of(b))).count();
         doomed.extend(group.into_iter().filter(|b| !protect.contains(&id_of(b))).skip(room.saturating_sub(protected)));
     }
@@ -381,7 +381,7 @@ fn build(
     newest_first(existing);
     let unchanged = match kind {
         // A safety copy is only needed if this exact state is not stored anywhere yet.
-        BackupKind::Safety => existing.iter().find(|b| b.meta.hash == quick_hash),
+        BackupKind::Safety | BackupKind::PreUpdate => existing.iter().find(|b| b.meta.hash == quick_hash),
         _ => existing.first().filter(|b| b.meta.hash == quick_hash),
     };
     if let Some(same) = unchanged {

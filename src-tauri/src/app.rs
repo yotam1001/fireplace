@@ -802,6 +802,8 @@ impl AppCtx {
             Self::check_backup_folder_outside(folders, &self.settings().local_folder, "")?;
         }
         let game = self.library.lock().unwrap().add(input, Utc::now())?;
+        // Before the artwork lookup: a Steam app id in the game's files makes it exact.
+        let game = self.note_steam_app(game);
         self.emit();
         // Artwork is looked up afterwards, on its own; the add is already done.
         self.auto_match(vec![game.id.clone()]);
@@ -814,9 +816,12 @@ impl AppCtx {
             Self::check_backup_folder_outside(folders, &self.settings().local_folder, "")?;
         }
         let game = self.library.lock().unwrap().update(id, patch)?;
-        if !paths::same_path(&before.exe_path, &game.exe_path) {
+        let game = if !paths::same_path(&before.exe_path, &game.exe_path) {
             let _ = fs::remove_file(self.icon_path(id));
-        }
+            self.note_steam_app(game)
+        } else {
+            game
+        };
         self.emit();
         Ok(game)
     }
@@ -863,6 +868,8 @@ impl AppCtx {
                 exe_path: c.exe_path,
                 folder: c.folder,
                 alternatives: c.alternatives,
+                steam_app: c.steam_app,
+                folder_name: c.folder_name,
             })
             .collect())
     }
@@ -877,6 +884,7 @@ impl AppCtx {
             existing: &game.save_folders,
             known: &self.known,
             limit: 8,
+            app_id: game.steam_app.as_ref().map(|a| a.app_id).or(game.artwork.as_ref().map(|a| a.app_id)),
         }))
     }
 
@@ -934,8 +942,8 @@ impl AppCtx {
     /// The executable as it really is on disk, checked again right before it is run.
     /// The check made when the game was added only read the path as text; a junction,
     /// or a library file edited by hand, could still lead into the Windows folder.
-    fn launch_target(&self, game: &Game) -> Result<()> {
-        let Ok(real) = fs::canonicalize(&game.exe_path) else {
+    fn launch_target(&self, exe_path: &str) -> Result<()> {
+        let Ok(real) = fs::canonicalize(exe_path) else {
             return Ok(()); // missing: `launch` reports that in its own words
         };
         let real = real.to_string_lossy().into_owned();
@@ -947,9 +955,17 @@ impl AppCtx {
             .map_err(|_| Error::validation("This game's executable leads into the Windows folder, so it was not started. Edit the game and choose its real executable."))
     }
 
+    /// Start a game with its own settings (the tests' shorthand).
+    #[cfg(test)]
     pub fn launch_game(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.launch_game_with(id, None)
+    }
+
+    /// Start a game with its own settings, or with one of its launch profiles (by id).
+    pub fn launch_game_with(self: &Arc<Self>, id: &str, profile: Option<&str>) -> Result<()> {
         let game = self.game(id)?;
-        self.launch_target(&game)?;
+        let spec = fireplace_core::launching::launch_spec(&game, profile)?;
+        self.launch_target(&spec.exe_path)?;
         if game.save_folders.iter().any(|f| archive::restore_unfinished(Path::new(f))) {
             // A restore of this game was cut short. Put the save folder right first
             // (holding the game while that is done); if that is not possible now, the
@@ -957,6 +973,8 @@ impl AppCtx {
             let _busy = self.begin_while_closed(id, "This game is already running.")?;
             self.settle_restores(&game, false)?;
         }
+        // An updated executable: the saves are backed up before the new version touches them.
+        self.back_up_before_update(&game, &spec.exe_path)?;
         let started_at = Utc::now();
         {
             // Checked and claimed in one step: no second launch, and no launch while a
@@ -971,13 +989,13 @@ impl AppCtx {
             }
             activity.running.insert(id.to_string(), RunningGame { started_at, stopper: None });
         }
-        let cwd = if game.cwd.is_empty() { Self::game_dir(&game) } else { game.cwd.clone() };
-        let process = match launch::launch(&game.exe_path, &game.args, &cwd) {
+        let started = self.run_pre_launch(&game).and_then(|()| launch::launch(&spec.exe_path, &spec.args, &spec.cwd).map_err(Error::Other));
+        let process = match started {
             Ok(process) => process,
             Err(e) => {
                 self.activity.lock().unwrap().running.remove(id);
                 self.activity_changed.notify_all();
-                return Err(Error::Other(e));
+                return Err(e);
             }
         };
         // On disk before anything else, so the session survives whatever happens to this app.
@@ -2033,6 +2051,10 @@ impl AppCtx {
             return if art.icon || art.icon_checked { AutoMatch::Skipped } else { self.backfill_icon(&game, art.app_id) };
         }
         let epoch = self.artwork_epoch(id);
+        if let Some(app) = &game.steam_app {
+            // The game's own files name its Steam app: no search, no guessing.
+            return self.auto_match_detected(&game, app.app_id, epoch);
+        }
         let found = match self.steam.search(&artwork::search_term(&game.name)) {
             Ok(found) => found,
             Err(e) if steam_unavailable(&e) => return AutoMatch::Unavailable,
@@ -2205,6 +2227,12 @@ fn open_folder(folder: &str) -> Result<()> {
 
 #[path = "app_achievements.rs"]
 pub mod achievements;
+
+#[path = "app_import.rs"]
+pub mod import;
+
+#[path = "app_launch.rs"]
+pub mod launching;
 
 #[cfg(test)]
 #[path = "app_tests.rs"]

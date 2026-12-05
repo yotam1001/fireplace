@@ -208,9 +208,12 @@ pub async fn get_achievement_icon(app: AppHandle, game_id: String, achievement_i
 }
 
 #[tauri::command]
-pub async fn launch_game(app: AppHandle, id: String) -> CmdResult<()> {
+pub async fn launch_game(app: AppHandle, id: String, profile: Option<String>) -> CmdResult<()> {
     check_id(&id)?;
-    run(&app, move |c| c.launch_game(&id)).await
+    if let Some(p) = &profile {
+        check_text(p, 64, "launch profile")?;
+    }
+    run(&app, move |c| c.launch_game_with(&id, profile.as_deref())).await
 }
 
 #[tauri::command]
@@ -337,4 +340,31 @@ pub fn cancel_update_when_idle(app: AppHandle) -> UpdateStatus {
 #[tauri::command]
 pub async fn disconnect_drive(app: AppHandle) -> CmdResult<DriveStatus> {
     run(&app, |c| c.disconnect_drive()).await
+}
+
+// ---- Batch C: import, save detection, launch profiles ----------------------------
+
+/// Save folders for a game that is not in the library yet (the add and scan dialogs).
+#[tauri::command]
+pub async fn suggest_save_folders_for_exe(app: AppHandle, name: String, exe_path: String) -> CmdResult<Vec<SaveSuggestion>> {
+    check_text(&name, 800, "name")?;
+    check_text(&exe_path, 1024, "executable path")?;
+    run(&app, move |c| c.suggest_save_folders_for_exe(&name, &exe_path)).await
+}
+
+/// Steam's name and capsule image for an app id found in a game's files.
+#[tauri::command]
+pub async fn steam_app_preview(app: AppHandle, app_id: u32) -> CmdResult<Option<ArtworkMatch>> {
+    run(&app, move |c| c.steam_app_preview(app_id)).await
+}
+
+#[tauri::command]
+pub async fn set_launch_options(
+    app: AppHandle,
+    id: String,
+    profiles: Vec<fireplace_core::model::LaunchProfileInput>,
+    pre_launch: Option<fireplace_core::model::LaunchCommandInput>,
+) -> CmdResult<Game> {
+    check_id(&id)?;
+    run(&app, move |c| c.set_launch_options(&id, &profiles, pre_launch.as_ref())).await
 }

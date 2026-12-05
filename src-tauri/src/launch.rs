@@ -394,6 +394,31 @@ impl Running {
         self.wait_ticking(Duration::from_secs(30), |_| {});
     }
 
+    /// True while any process being followed runs, or anything is left in the job.
+    pub fn is_running(&self) -> bool {
+        self.handles().into_iter().any(still_running) || self.job().is_some_and(|j| active_processes(j).is_some_and(|n| n > 0))
+    }
+
+    /// Block until everything has exited or `limit` has passed. True when it exited.
+    /// Used for the program run before a game, which must never hold the game up forever.
+    pub fn wait_at_most(&self, limit: Duration) -> bool {
+        const STEP: Duration = Duration::from_millis(100);
+        let started = std::time::Instant::now();
+        while self.is_running() {
+            if started.elapsed() >= limit {
+                return false;
+            }
+            match self.handles().into_iter().find(|p| still_running(p)) {
+                // SAFETY: the handle is valid for the lifetime of `self`.
+                Some(process) => unsafe {
+                    WaitForSingleObject(HANDLE(process.as_raw_handle()), STEP.as_millis() as u32);
+                },
+                None => std::thread::sleep(STEP),
+            }
+        }
+        true
+    }
+
     /// Block until the game (every process of it) has exited. `tick` is called shortly
     /// after the start and then every `every` while it runs, with the game's current
     /// processes.
@@ -454,6 +479,21 @@ mod tests {
         running.wait();
         let text = std::fs::read_to_string(dir.path().join("out file.txt")).unwrap();
         assert_eq!(text.trim(), "hello world");
+    }
+
+    #[test]
+    fn a_bounded_wait_gives_up_at_its_limit_and_sees_an_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let slow = launch(&cmd_exe(), "/c ping -n 6 127.0.0.1 >nul", &cwd).unwrap();
+        let started = Instant::now();
+        assert!(!slow.wait_at_most(Duration::from_millis(500)), "still running at the limit");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(slow.is_running());
+        slow.stopper().unwrap().stop().unwrap();
+        let quick = launch(&cmd_exe(), "/c exit 0", &cwd).unwrap();
+        assert!(quick.wait_at_most(Duration::from_secs(10)));
+        assert!(!quick.is_running());
     }
 
     #[test]
