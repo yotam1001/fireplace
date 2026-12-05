@@ -84,24 +84,13 @@ impl AppCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::*;
     use fireplace_core::artwork::testing::MockSteam;
-    use fireplace_core::oauth::MemorySecretStore;
-    use std::io::Cursor;
 
     const HK: u32 = 367520;
 
-    fn jpeg(width: u32, height: u32) -> Vec<u8> {
-        let img = image::RgbImage::from_fn(width, height, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
-        let mut out = Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
-        out.into_inner()
-    }
-
     fn rig() -> (tempfile::TempDir, Arc<AppCtx>, Arc<MockSteam>) {
-        let tmp = tempfile::tempdir().unwrap();
-        let steam = Arc::new(MockSteam::new());
-        let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), KnownDirs::default(), steam.clone(), Arc::new(MemorySecretStore::default())));
-        (tmp, ctx, steam)
+        steam_app(|_| KnownDirs::default())
     }
 
     fn release_folder(tmp: &Path) -> PathBuf {
@@ -123,14 +112,8 @@ mod tests {
         let game = ctx.add_game(&GameInput { exe_path: dir.join("hollow_knight.exe").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         assert_eq!(game.name, "Hollow Knight", "the release name is cleaned");
         assert_eq!(game.steam_app.as_ref().map(|a| (a.app_id, a.source.as_str())), Some((HK, "steam_appid.txt")));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let art = loop {
-            if let Some(art) = ctx.game(&game.id).unwrap().artwork {
-                break art;
-            }
-            assert!(Instant::now() < deadline, "artwork never arrived");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        wait_until("the artwork", || ctx.game(&game.id).unwrap().artwork.is_some());
+        let art = ctx.game(&game.id).unwrap().artwork.unwrap();
         assert_eq!((art.app_id, art.name.as_str(), art.cover), (HK, "Hollow Knight", true));
         assert!(!steam.urls().iter().any(|u| u.contains("storesearch")), "no title search: {:?}", steam.urls());
     }

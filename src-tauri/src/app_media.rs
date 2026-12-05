@@ -148,7 +148,6 @@ impl AppCtx {
         }
     }
 
-    /// Answer one request to the protocol.
     pub fn media_response(&self, method: &str, path: &str, query: Option<&str>) -> MediaResponse {
         let response = self.media_response_inner(method, path, query);
         #[cfg(test)]

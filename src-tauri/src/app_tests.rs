@@ -2,6 +2,7 @@
 //! busy, what happens with no destination, and how the Google sign-in state is kept.
 //! No window is involved; Google is the in-memory `FakeDrive`.
 
+use super::test_support::*;
 use super::*;
 use fireplace_core::fake_drive::{FakeDrive, CLIENT_ID, CLIENT_SECRET};
 use fireplace_core::oauth::MemorySecretStore;
@@ -9,15 +10,15 @@ use fireplace_core::oauth::MemorySecretStore;
 const REDIRECT: &str = "http://127.0.0.1:5000";
 
 struct Rig {
-    tmp: tempfile::TempDir,
-    ctx: Arc<AppCtx>,
+    base: GameRig,
     fake: Arc<FakeDrive>,
-    http: Arc<dyn HttpClient>,
-    secrets: Arc<MemorySecretStore>,
-    known: KnownDirs,
-    saves: PathBuf,
-    dest: PathBuf,
-    id: String,
+}
+
+impl std::ops::Deref for Rig {
+    type Target = GameRig;
+    fn deref(&self) -> &GameRig {
+        &self.base
+    }
 }
 
 /// Sits between the app and the fake Google, and notes whether the game was held
@@ -72,41 +73,7 @@ fn rig(args: &str) -> Rig {
 }
 
 fn rig_with(args: &str, fake: Arc<FakeDrive>, http: Arc<dyn HttpClient>) -> Rig {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let saves = home.join("AppData").join("Roaming").join("Studio").join("Test Game");
-    fs::create_dir_all(&saves).unwrap();
-    fs::write(saves.join("slot1.sav"), b"level 1").unwrap();
-    let dest = tmp.path().join("dest");
-    fs::create_dir_all(&dest).unwrap();
-    let game_dir = tmp.path().join("games").join("Test Game");
-    fs::create_dir_all(&game_dir).unwrap();
-    let exe = game_dir.join("game.exe");
-    fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
-
-    let text = |p: &Path| p.to_string_lossy().into_owned();
-    let known = KnownDirs {
-        user_profile: Some(text(&home)),
-        app_data: Some(text(&home.join("AppData").join("Roaming"))),
-        local_app_data: Some(text(&home.join("AppData").join("Local"))),
-        documents: Some(text(&home.join("Documents"))),
-        system_root: std::env::var("SystemRoot").ok(),
-        ..Default::default()
-    };
-    let secrets = Arc::new(MemorySecretStore::default());
-    let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), known.clone(), http.clone(), secrets.clone()));
-    // These tests are about backups; no artwork lookups should reach the fake Google.
-    ctx.update_settings(&SettingsPatch { auto_artwork: Some(false), ..Default::default() }).unwrap();
-    let game = ctx
-        .add_game(&GameInput {
-            name: "Test Game".into(),
-            exe_path: text(&exe),
-            args: Some(args.into()),
-            cwd: None,
-            save_folders: Some(vec![text(&saves)]),
-        })
-        .unwrap();
-    Rig { tmp, ctx, fake, http, secrets, known, saves, dest, id: game.id }
+    Rig { base: game_rig("Test Game", args, http, false), fake }
 }
 
 impl Rig {
@@ -164,14 +131,6 @@ impl Rig {
             let _ = self.ctx.flush_uploads();
             self.ctx.queue.count() == 0
         });
-    }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

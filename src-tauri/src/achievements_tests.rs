@@ -1,13 +1,13 @@
 //! Achievement and session-history tests. Steam is `MockSteam`; the "emulator" files
 //! live in a temporary folder standing in for %APPDATA% and %PUBLIC%.
 
+use super::test_support::*;
 use super::*;
 use fireplace_core::achievements::{unlock_locations, UnlockLocation, UnlockWatcher};
 use fireplace_core::artwork::testing::MockSteam;
 use fireplace_core::artwork::is_allowed_url;
 use fireplace_core::model::AchievementSummary;
 use fireplace_core::oauth::MemorySecretStore;
-use std::io::Cursor;
 
 const APP: u32 = 1086940;
 
@@ -19,24 +19,15 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let tmp = tempfile::tempdir().unwrap();
-    let known = KnownDirs {
-        app_data: Some(tmp.path().join("Roaming").to_string_lossy().into_owned()),
-        public: Some(tmp.path().join("Public").to_string_lossy().into_owned()),
+    let (tmp, ctx, steam) = steam_app(|tmp| KnownDirs {
+        app_data: Some(text(&tmp.join("Roaming"))),
+        public: Some(text(&tmp.join("Public"))),
         system_root: std::env::var("SystemRoot").ok(),
         ..Default::default()
-    };
-    let steam = Arc::new(MockSteam::new());
-    let ctx = Arc::new(AppCtx::new(tmp.path().join("data"), known.clone(), steam.clone(), Arc::new(MemorySecretStore::default())));
+    });
     ctx.update_settings(&SettingsPatch { auto_artwork: Some(false), ..Default::default() }).unwrap();
+    let known = ctx.known.clone();
     Rig { tmp, ctx, steam, known }
-}
-
-fn jpeg(side: u32) -> Vec<u8> {
-    let img = image::RgbImage::from_fn(side, side, |x, y| image::Rgb([(x * 3 % 256) as u8, (y * 5 % 256) as u8, 40]));
-    let mut out = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
-    out.into_inner()
 }
 
 fn steam_answer() -> String {
@@ -83,20 +74,8 @@ impl Rig {
     }
 
     fn settle(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while self.ctx.achievement_pending.load(Ordering::SeqCst) > 0 {
-            assert!(Instant::now() < deadline, "the achievement worker never finished");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("the achievement worker to finish", || self.ctx.achievement_pending.load(Ordering::SeqCst) == 0);
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -209,7 +188,7 @@ fn a_game_without_a_steam_match_or_without_files_or_without_steam() {
 fn with_achievements_switched_off_nothing_is_asked_and_nothing_is_read() {
     let r = rig();
     r.steam.on("GetGameAchievements", 200, steam_answer());
-    r.steam.on("colour1.jpg", 200, jpeg(64));
+    r.steam.on("colour1.jpg", 200, jpeg(64, 64));
     let game = r.game("Baldur's Gate 3", Some(APP));
     r.put(3, APP, "[CH1]\nAchieved=1\nUnlockTime=1782649458\n");
     r.ctx.update_settings(&SettingsPatch { achievements: Some(false), ..Default::default() }).unwrap();
@@ -242,8 +221,8 @@ fn with_achievements_switched_off_nothing_is_asked_and_nothing_is_read() {
 fn icons_are_fetched_once_reencoded_and_served_from_disk() {
     let r = rig();
     r.steam.on("GetGameAchievements", 200, steam_answer());
-    r.steam.on("colour1.jpg", 200, jpeg(256));
-    r.steam.on("grey1.jpg", 200, jpeg(64));
+    r.steam.on("colour1.jpg", 200, jpeg(256, 256));
+    r.steam.on("grey1.jpg", 200, jpeg(64, 64));
     r.steam.on("colour2.jpg", 200, "<html>not an image</html>");
     r.steam.on("grey2.jpg", 200, vec![7u8; 1024 * 1024 + 1]);
     r.steam.redirect("colour3.jpg", "https://evil.example/icon.jpg");
@@ -267,7 +246,7 @@ fn icons_are_fetched_once_reencoded_and_served_from_disk() {
     );
     // Stored re-encoded and no larger than the app shows them.
     let stored = fs::read(r.ctx.data_dir.join("achievements").join(APP.to_string()).join("icons").join("colour1.jpg.jpg")).unwrap();
-    assert_ne!(stored, jpeg(256), "not the downloaded bytes");
+    assert_ne!(stored, jpeg(256, 256), "not the downloaded bytes");
     let decoded = image::load_from_memory(&stored).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (128, 128));
     // Asked again: from disk, no request.
@@ -558,10 +537,7 @@ fn summaries_are_refreshed_in_the_background_and_the_batch_stops_when_steam_is_a
 fn matching_artwork_brings_the_achievement_summary_with_it() {
     let r = rig();
     r.steam.on("GetGameAchievements", 200, steam_answer());
-    let img = image::RgbImage::from_fn(600, 900, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
-    let mut cover = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(img).write_to(&mut cover, image::ImageFormat::Jpeg).unwrap();
-    r.steam.on("library_600x900_2x.jpg", 200, cover.into_inner());
+    r.steam.on("library_600x900_2x.jpg", 200, jpeg(600, 900));
     let game = r.game("Baldur's Gate 3", None);
     r.put(3, APP, "[CH1]\nAchieved=1\n");
     r.ctx.startup();

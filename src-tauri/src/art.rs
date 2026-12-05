@@ -346,6 +346,7 @@ pub fn extract_exe_icon_png(exe: &Path) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_support::{encode, jpeg};
 
     #[test]
     fn imports_and_shrinks_a_cover() {
@@ -365,29 +366,25 @@ mod tests {
 
     #[test]
     fn downloaded_images_are_decoded_within_limits_that_fit_their_kind() {
-        let encode = |w: u32, h: u32| {
-            let mut out = Cursor::new(Vec::new());
-            DynamicImage::ImageRgb8(image::RgbImage::new(w, h)).write_to(&mut out, ImageFormat::Png).unwrap();
-            out.into_inner()
-        };
+        let png = |w: u32, h: u32| encode(image::RgbImage::new(w, h), ImageFormat::Png);
         // What Steam really serves passes, and comes out at the size the app uses.
         let sizes = |bytes: &[u8], kind| reencode(bytes, kind).map(|b| image::load_from_memory(&b).unwrap()).map(|i| (i.width(), i.height()));
-        assert_eq!(sizes(&encode(231, 87), ArtKind::Thumbnail), Some((231, 87)));
-        assert_eq!(sizes(&encode(1200, 1800), ArtKind::Cover), Some((600, 900)));
-        assert_eq!(sizes(&encode(3840, 1240), ArtKind::Hero), Some((1920, 620)));
-        assert_eq!(sizes(&encode(1280, 720), ArtKind::Logo), Some((640, 360)));
-        let logo = reencode(&encode(1280, 720), ArtKind::Logo).unwrap();
+        assert_eq!(sizes(&png(231, 87), ArtKind::Thumbnail), Some((231, 87)));
+        assert_eq!(sizes(&png(1200, 1800), ArtKind::Cover), Some((600, 900)));
+        assert_eq!(sizes(&png(3840, 1240), ArtKind::Hero), Some((1920, 620)));
+        assert_eq!(sizes(&png(1280, 720), ArtKind::Logo), Some((640, 360)));
+        let logo = reencode(&png(1280, 720), ArtKind::Logo).unwrap();
         assert!(matches!(image::guess_format(&logo).unwrap(), ImageFormat::WebP | ImageFormat::Png));
         // A "preview" that is really a huge image is refused without being decoded;
         // the same picture is fine where a big image is expected.
-        let big = encode(3000, 3000);
+        let big = png(3000, 3000);
         assert_eq!(reencode(&big, ArtKind::Thumbnail), None);
         assert!(reencode(&big, ArtKind::Cover).is_some());
-        let huge = encode(9000, 2000);
+        let huge = png(9000, 2000);
         assert_eq!(reencode(&huge, ArtKind::Cover), None);
         assert_eq!(reencode(&huge, ArtKind::Hero), None);
         assert_eq!(reencode(b"not an image", ArtKind::Cover), None);
-        assert_eq!(reencode(&encode(4, 4), ArtKind::Logo), None, "too small to be real artwork");
+        assert_eq!(reencode(&png(4, 4), ArtKind::Logo), None, "too small to be real artwork");
     }
 
     #[test]
@@ -395,10 +392,9 @@ mod tests {
         let flat = RgbaImage::from_fn(300, 120, |x, y| image::Rgba([250, 200, 40, if (x / 10 + y / 10) % 3 == 0 { 0 } else { 255 }]));
         let busy = RgbaImage::from_fn(300, 120, |x, y| image::Rgba([(x * 7 % 251) as u8, (y * 13 % 256) as u8, ((x * y) % 256) as u8, (x % 256) as u8]));
         for logo in [flat, busy] {
-            let mut png = Cursor::new(Vec::new());
-            DynamicImage::ImageRgba8(logo.clone()).write_to(&mut png, ImageFormat::Png).unwrap();
-            let smaller = recompress_logo(png.get_ref()).unwrap();
-            assert!(smaller.len() <= png.get_ref().len(), "{} > {}", smaller.len(), png.get_ref().len());
+            let png = encode(logo.clone(), ImageFormat::Png);
+            let smaller = recompress_logo(&png).unwrap();
+            assert!(smaller.len() <= png.len(), "{} > {}", smaller.len(), png.len());
             assert_eq!(image::load_from_memory(&smaller).unwrap().to_rgba8(), logo, "lossless: every pixel and its alpha survive");
             let expected = if image::guess_format(&smaller).unwrap() == ImageFormat::WebP { LOGO_WEBP_FILE } else { LOGO_PNG_FILE };
             assert_eq!(logo_file_for(&smaller), expected);
@@ -408,11 +404,6 @@ mod tests {
 
     #[test]
     fn small_copies_are_made_only_when_smaller() {
-        let jpeg = |w, h| {
-            let mut out = Cursor::new(Vec::new());
-            DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 80]))).write_to(&mut out, ImageFormat::Jpeg).unwrap();
-            out.into_inner()
-        };
         let grid = image::load_from_memory(&small_copy(ArtKind::Cover, &jpeg(600, 900)).unwrap()).unwrap();
         assert_eq!((grid.width(), grid.height()), (400, 600));
         assert!(small_copy(ArtKind::Cover, &jpeg(300, 450)).is_none(), "a small cover is its own grid copy");
@@ -423,11 +414,7 @@ mod tests {
 
     #[test]
     fn the_tint_is_the_images_bright_colour_lifted() {
-        let png = |img: image::RgbImage| {
-            let mut out = Cursor::new(Vec::new());
-            DynamicImage::ImageRgb8(img).write_to(&mut out, ImageFormat::Png).unwrap();
-            out.into_inner()
-        };
+        let png = |img: image::RgbImage| encode(img, ImageFormat::Png);
         // Mostly black with a red patch: the red decides, lifted to read as light.
         let red = png(image::RgbImage::from_fn(60, 60, |x, _| if x < 20 { image::Rgb([150, 20, 20]) } else { image::Rgb([5, 5, 5]) }));
         let tint = tint_of(&red).unwrap();

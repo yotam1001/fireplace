@@ -55,6 +55,19 @@ fn check_text(value: &str, max: usize, what: &str) -> CmdResult<()> {
     }
 }
 
+/// A command that only checks the game id it was sent and passes the call on. Anything
+/// else the web view sends needs its own check, in a command written out by hand.
+macro_rules! by_id {
+    ($($(#[$attr:meta])* fn $name:ident($id:ident $(, $arg:ident: $ty:ty)*) -> $ret:ty => |$c:ident| $call:expr;)*) => {$(
+        $(#[$attr])*
+        #[tauri::command]
+        pub async fn $name(app: AppHandle, $id: String $(, $arg: $ty)*) -> CmdResult<$ret> {
+            check_id(&$id)?;
+            run(&app, move |$c| $call).await
+        }
+    )*};
+}
+
 /// A native file dialog that belongs to the main window: it opens centred on it,
 /// stays in front of it, and blocks it while open, instead of floating free where it
 /// can end up hidden behind the app.
@@ -102,16 +115,9 @@ pub async fn add_game(app: AppHandle, input: GameInput) -> CmdResult<Game> {
     run(&app, move |c| c.add_game(&input)).await
 }
 
-#[tauri::command]
-pub async fn update_game(app: AppHandle, id: String, patch: GamePatch) -> CmdResult<Game> {
-    check_id(&id)?;
-    run(&app, move |c| c.update_game(&id, &patch)).await
-}
-
-#[tauri::command]
-pub async fn remove_game(app: AppHandle, id: String) -> CmdResult<()> {
-    check_id(&id)?;
-    run(&app, move |c| c.remove_game(&id)).await
+by_id! {
+    fn update_game(id, patch: GamePatch) -> Game => |c| c.update_game(&id, &patch);
+    fn remove_game(id) -> () => |c| c.remove_game(&id);
 }
 
 #[tauri::command]
@@ -120,10 +126,8 @@ pub async fn scan_folder(app: AppHandle, folder: String) -> CmdResult<Vec<ScanCa
     run(&app, move |c| c.scan_folder(&folder)).await
 }
 
-#[tauri::command]
-pub async fn suggest_save_folders(app: AppHandle, id: String) -> CmdResult<Vec<SaveSuggestion>> {
-    check_id(&id)?;
-    run(&app, move |c| c.suggest_save_folders(&id)).await
+by_id! {
+    fn suggest_save_folders(id) -> Vec<SaveSuggestion> => |c| c.suggest_save_folders(&id);
 }
 
 /// The image is chosen in a native dialog opened here, so the web view never gets to
@@ -145,10 +149,8 @@ pub async fn pick_cover(app: AppHandle, id: String) -> CmdResult<Option<Game>> {
     run(&app, move |c| c.set_cover_from(&id, &path).map(Some)).await
 }
 
-#[tauri::command]
-pub async fn clear_cover(app: AppHandle, id: String) -> CmdResult<Game> {
-    check_id(&id)?;
-    run(&app, move |c| c.clear_cover(&id)).await
+by_id! {
+    fn clear_cover(id) -> Game => |c| c.clear_cover(&id);
 }
 
 /// Search Steam for artwork. The title the user typed is the only thing sent.
@@ -158,16 +160,9 @@ pub async fn search_artwork(app: AppHandle, query: String) -> CmdResult<Vec<Artw
     run(&app, move |c| c.search_artwork(&query)).await
 }
 
-#[tauri::command]
-pub async fn apply_artwork(app: AppHandle, game_id: String, app_id: u32) -> CmdResult<Game> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.apply_artwork(&game_id, app_id)).await
-}
-
-#[tauri::command]
-pub async fn clear_artwork(app: AppHandle, game_id: String) -> CmdResult<Game> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.clear_artwork(&game_id)).await
+by_id! {
+    fn apply_artwork(game_id, app_id: u32) -> Game => |c| c.apply_artwork(&game_id, app_id);
+    fn clear_artwork(game_id) -> Game => |c| c.clear_artwork(&game_id);
 }
 
 /// Look up artwork for every game that has none. Returns how many were queued.
@@ -176,22 +171,10 @@ pub async fn match_all_artwork(app: AppHandle) -> CmdResult<usize> {
     run(&app, |c| Ok(c.match_all_artwork())).await
 }
 
-#[tauri::command]
-pub async fn list_sessions(app: AppHandle, game_id: String) -> CmdResult<Vec<crate::history::PlaySession>> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.list_sessions(&game_id)).await
-}
-
-#[tauri::command]
-pub async fn get_achievements(app: AppHandle, game_id: String) -> CmdResult<AchievementList> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.get_achievements(&game_id)).await
-}
-
-#[tauri::command]
-pub async fn refresh_achievements(app: AppHandle, game_id: String) -> CmdResult<AchievementList> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.refresh_achievements(&game_id)).await
+by_id! {
+    fn list_sessions(game_id) -> Vec<crate::history::PlaySession> => |c| c.list_sessions(&game_id);
+    fn get_achievements(game_id) -> AchievementList => |c| c.get_achievements(&game_id);
+    fn refresh_achievements(game_id) -> AchievementList => |c| c.refresh_achievements(&game_id);
 }
 
 /// The pop-up window takes the pop-ups waiting for it.
@@ -225,16 +208,9 @@ pub async fn launch_game(app: AppHandle, id: String, profile: Option<String>) ->
     run(&app, move |c| c.launch_game_with(&id, profile.as_deref())).await
 }
 
-#[tauri::command]
-pub async fn stop_game(app: AppHandle, game_id: String) -> CmdResult<()> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.stop_game(&game_id)).await
-}
-
-#[tauri::command]
-pub async fn set_favorite(app: AppHandle, game_id: String, favorite: bool) -> CmdResult<Game> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.set_favorite(&game_id, favorite)).await
+by_id! {
+    fn stop_game(game_id) -> () => |c| c.stop_game(&game_id);
+    fn set_favorite(game_id, favorite: bool) -> Game => |c| c.set_favorite(&game_id, favorite);
 }
 
 #[tauri::command]
@@ -244,36 +220,14 @@ pub fn dismiss_notice(app: AppHandle, id: String) -> CmdResult<()> {
     Ok(())
 }
 
-/// Give up on undoing an interrupted restore of this game: its saves stay as they are
-/// now, and what the restore left behind is set aside (not deleted). Returns where.
-#[tauri::command]
-pub async fn abandon_interrupted_restore(app: AppHandle, game_id: String) -> CmdResult<Vec<String>> {
-    check_id(&game_id)?;
-    run(&app, move |c| c.abandon_interrupted_restore(&game_id)).await
-}
-
-#[tauri::command]
-pub async fn open_game_folder(app: AppHandle, id: String) -> CmdResult<()> {
-    check_id(&id)?;
-    run(&app, move |c| c.open_game_folder(&id)).await
-}
-
-#[tauri::command]
-pub async fn open_save_folder(app: AppHandle, id: String, index: usize) -> CmdResult<()> {
-    check_id(&id)?;
-    run(&app, move |c| c.open_save_folder(&id, index)).await
-}
-
-#[tauri::command]
-pub async fn backup_now(app: AppHandle, id: String) -> CmdResult<BackupOutcome> {
-    check_id(&id)?;
-    run(&app, move |c| c.backup(&id, BackupKind::Manual)).await
-}
-
-#[tauri::command]
-pub async fn list_backups(app: AppHandle, id: String) -> CmdResult<BackupList> {
-    check_id(&id)?;
-    run(&app, move |c| c.list_backups(&id)).await
+by_id! {
+    /// Give up on undoing an interrupted restore of this game: its saves stay as they are
+    /// now, and what the restore left behind is set aside (not deleted). Returns where.
+    fn abandon_interrupted_restore(game_id) -> Vec<String> => |c| c.abandon_interrupted_restore(&game_id);
+    fn open_game_folder(id) -> () => |c| c.open_game_folder(&id);
+    fn open_save_folder(id, index: usize) -> () => |c| c.open_save_folder(&id, index);
+    fn backup_now(id) -> BackupOutcome => |c| c.backup(&id, BackupKind::Manual);
+    fn list_backups(id) -> BackupList => |c| c.list_backups(&id);
 }
 
 #[tauri::command]
@@ -367,15 +321,9 @@ pub async fn steam_app_preview(app: AppHandle, app_id: u32) -> CmdResult<Option<
     run(&app, move |c| c.steam_app_preview(app_id)).await
 }
 
-#[tauri::command]
-pub async fn set_launch_options(
-    app: AppHandle,
-    id: String,
-    profiles: Vec<fireplace_core::model::LaunchProfileInput>,
-    pre_launch: Option<fireplace_core::model::LaunchCommandInput>,
-) -> CmdResult<Game> {
-    check_id(&id)?;
-    run(&app, move |c| c.set_launch_options(&id, &profiles, pre_launch.as_ref())).await
+by_id! {
+    fn set_launch_options(id, profiles: Vec<fireplace_core::model::LaunchProfileInput>, pre_launch: Option<fireplace_core::model::LaunchCommandInput>) -> Game
+        => |c| c.set_launch_options(&id, &profiles, pre_launch.as_ref());
 }
 
 /// The Steam app id named by the files around an executable (the add dialog), or null.
@@ -422,12 +370,10 @@ pub fn open_help_link(url: String) -> CmdResult<()> {
     open::that_detached(&url).map_err(|e| format!("Could not open your browser: {e}"))
 }
 
-/// The game's backups, listed afresh at the destination (`list_backups` may show what
-/// was listed in the last few minutes).
-#[tauri::command]
-pub async fn refresh_backups(app: AppHandle, id: String) -> CmdResult<BackupList> {
-    check_id(&id)?;
-    run(&app, move |c| c.refresh_backups(&id)).await
+by_id! {
+    /// The game's backups, listed afresh at the destination (`list_backups` may show what
+    /// was listed in the last few minutes).
+    fn refresh_backups(id) -> BackupList => |c| c.refresh_backups(&id);
 }
 
 // ---- v0.2 batch E: save protection ----------------------------------------------------
@@ -468,16 +414,9 @@ pub async fn export_backup(app: AppHandle, id: String, backup_id: String, dest: 
     run(&app, move |c| c.export_backup(&id, &backup_id, &dest, format)).await
 }
 
-#[tauri::command]
-pub async fn backup_changes(app: AppHandle, id: String) -> CmdResult<Vec<fireplace_core::backup::BackupChange>> {
-    check_id(&id)?;
-    run(&app, move |c| c.backup_changes(&id)).await
-}
-
-#[tauri::command]
-pub async fn save_folder_stats(app: AppHandle, id: String) -> CmdResult<Vec<crate::app::saves::FolderStats>> {
-    check_id(&id)?;
-    run(&app, move |c| c.save_folder_stats(&id)).await
+by_id! {
+    fn backup_changes(id) -> Vec<fireplace_core::backup::BackupChange> => |c| c.backup_changes(&id);
+    fn save_folder_stats(id) -> Vec<crate::app::saves::FolderStats> => |c| c.save_folder_stats(&id);
 }
 
 #[tauri::command]
@@ -496,8 +435,6 @@ pub async fn adopt_game(app: AppHandle, input: crate::app::saves::AdoptInput) ->
     run(&app, move |c| c.adopt_game(&input)).await
 }
 
-#[tauri::command]
-pub async fn check_newer_save(app: AppHandle, id: String) -> CmdResult<Option<crate::app::saves::NewerSave>> {
-    check_id(&id)?;
-    run(&app, move |c| c.check_newer_save(&id)).await
+by_id! {
+    fn check_newer_save(id) -> Option<crate::app::saves::NewerSave> => |c| c.check_newer_save(&id);
 }

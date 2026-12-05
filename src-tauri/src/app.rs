@@ -58,7 +58,6 @@ pub struct DriveStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     pub games: Vec<Game>,
-    /// Ids of games that are running right now.
     pub running: Vec<String>,
     /// When each running game was started (ISO time), by game id.
     pub running_since: BTreeMap<String, String>,
@@ -137,7 +136,6 @@ pub struct Notice {
     pub detail: Option<String>,
 }
 
-/// Payload of the progress event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressEvent {
@@ -284,7 +282,6 @@ impl Drop for Working<'_> {
     }
 }
 
-/// Marks a game as having an upload in flight.
 struct Uploading<'a> {
     ctx: &'a AppCtx,
     id: String,
@@ -324,51 +321,34 @@ impl<'a> Observed<'a> {
     }
 }
 
+/// Each method passes the call through to the destination and notes what came back.
+macro_rules! observed {
+    ($(fn $name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
+        $(fn $name(&self $(, $arg: $ty)*) -> $ret {
+            self.see(self.inner.$name($($arg),*))
+        })*
+    };
+}
+
 impl BackupProvider for Observed<'_> {
     fn label(&self) -> &'static str {
         self.inner.label()
     }
-    fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
-        self.see(self.inner.list(game_key))
-    }
-    fn list_for_cleanup(&self, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
-        self.see(self.inner.list_for_cleanup(game_key))
-    }
-    fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup> {
-        self.see(self.inner.upload(game_key, file_name, zip_path, meta))
-    }
-    fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()> {
-        self.see(self.inner.download(game_key, id, dest))
-    }
-    fn remove(&self, game_key: &str, id: &str) -> Result<()> {
-        self.see(self.inner.remove(game_key, id))
-    }
-    fn upload_reporting(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta, progress: &dyn Fn(u64, u64)) -> Result<StoredBackup> {
-        self.see(self.inner.upload_reporting(game_key, file_name, zip_path, meta, progress))
-    }
-    fn download_reporting(&self, game_key: &str, id: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
-        self.see(self.inner.download_reporting(game_key, id, dest, progress))
-    }
-    fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
-        self.see(self.inner.list_blobs(game_key))
-    }
-    fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob> {
-        self.see(self.inner.upload_blob(game_key, hash, path))
-    }
-    fn upload_blobs(&self, game_key: &str, blobs: &[(String, PathBuf)], progress: &dyn Fn(u64, u64)) -> Result<Vec<StoredBlob>> {
-        self.see(self.inner.upload_blobs(game_key, blobs, progress))
-    }
-    fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()> {
-        self.see(self.inner.download_blob(game_key, blob, dest))
-    }
-    fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()> {
-        self.see(self.inner.remove_blob(game_key, blob))
-    }
-    fn set_note(&self, game_key: &str, id: &str, note: &fireplace_core::provider::BackupNote) -> Result<()> {
-        self.see(self.inner.set_note(game_key, id, note))
-    }
-    fn list_game_keys(&self) -> Result<Vec<String>> {
-        self.see(self.inner.list_game_keys())
+    observed! {
+        fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>>;
+        fn list_for_cleanup(&self, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)>;
+        fn upload(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta) -> Result<StoredBackup>;
+        fn download(&self, game_key: &str, id: &str, dest: &Path) -> Result<()>;
+        fn remove(&self, game_key: &str, id: &str) -> Result<()>;
+        fn upload_reporting(&self, game_key: &str, file_name: &str, zip_path: &Path, meta: &BackupMeta, progress: &dyn Fn(u64, u64)) -> Result<StoredBackup>;
+        fn download_reporting(&self, game_key: &str, id: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<()>;
+        fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>>;
+        fn upload_blob(&self, game_key: &str, hash: &str, path: &Path) -> Result<StoredBlob>;
+        fn upload_blobs(&self, game_key: &str, blobs: &[(String, PathBuf)], progress: &dyn Fn(u64, u64)) -> Result<Vec<StoredBlob>>;
+        fn download_blob(&self, game_key: &str, blob: &StoredBlob, dest: &Path) -> Result<()>;
+        fn remove_blob(&self, game_key: &str, blob: &StoredBlob) -> Result<()>;
+        fn set_note(&self, game_key: &str, id: &str, note: &fireplace_core::provider::BackupNote) -> Result<()>;
+        fn list_game_keys(&self) -> Result<Vec<String>>;
     }
 }
 
@@ -1092,8 +1072,7 @@ impl AppCtx {
         let Ok(real) = fs::canonicalize(exe_path) else {
             return Ok(()); // missing: `launch` reports that in its own words
         };
-        let real = real.to_string_lossy().into_owned();
-        let real = real.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).or_else(|| real.strip_prefix(r"\\?\").map(str::to_string)).unwrap_or(real);
+        let real = paths::strip_verbatim(&real.to_string_lossy());
         if !real.to_lowercase().ends_with(".exe") {
             return Err(Error::validation("This game's executable does not lead to a .exe file, so it was not started."));
         }
@@ -2663,6 +2642,10 @@ pub mod import;
 pub(crate) mod saves;
 #[path = "app_launch.rs"]
 pub mod launching;
+
+#[cfg(test)]
+#[path = "test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[path = "app_tests.rs"]

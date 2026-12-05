@@ -2,29 +2,9 @@
 //! in for the game, the destination is a local folder in a temp dir.
 
 use super::*;
+use crate::app::test_support::*;
 use fireplace_core::backup::{ExportFormat, RestorePick};
 use fireplace_core::oauth::MemorySecretStore;
-
-struct Rig {
-    tmp: tempfile::TempDir,
-    ctx: Arc<AppCtx>,
-    known: KnownDirs,
-    saves: PathBuf,
-    dest: PathBuf,
-    id: String,
-}
-
-fn known_for(home: &Path) -> KnownDirs {
-    let text = |p: &Path| p.to_string_lossy().into_owned();
-    KnownDirs {
-        user_profile: Some(text(home)),
-        app_data: Some(text(&home.join("AppData").join("Roaming"))),
-        local_app_data: Some(text(&home.join("AppData").join("Local"))),
-        documents: Some(text(&home.join("Documents"))),
-        system_root: std::env::var("SystemRoot").ok(),
-        ..Default::default()
-    }
-}
 
 /// An app on its own data folder, backing up to `dest`.
 fn app(data: &Path, known: &KnownDirs, dest: &Path) -> Arc<AppCtx> {
@@ -40,43 +20,8 @@ fn app(data: &Path, known: &KnownDirs, dest: &Path) -> Arc<AppCtx> {
     ctx
 }
 
-/// One game whose "executable" is a copy of cmd.exe started with `args`.
-fn rig(args: &str) -> Rig {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let known = known_for(&home);
-    let saves = home.join("AppData").join("Roaming").join("Studio").join("Test Game");
-    fs::create_dir_all(&saves).unwrap();
-    fs::write(saves.join("slot1.sav"), b"level 1").unwrap();
-    let dest = tmp.path().join("dest");
-    fs::create_dir_all(&dest).unwrap();
-    let game_dir = tmp.path().join("games").join("Test Game");
-    fs::create_dir_all(&game_dir).unwrap();
-    let exe = game_dir.join("game.exe");
-    fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
-    let ctx = app(&tmp.path().join("data"), &known, &dest);
-    let text = |p: &Path| p.to_string_lossy().into_owned();
-    let game = ctx
-        .add_game(&GameInput { name: "Test Game".into(), exe_path: text(&exe), args: Some(args.into()), cwd: None, save_folders: Some(vec![text(&saves)]) })
-        .unwrap();
-    Rig { tmp, ctx, known, saves, dest, id: game.id }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-impl Rig {
-    fn backups(&self) -> Vec<BackupSummary> {
-        self.ctx.refresh_backups(&self.id).unwrap().backups
-    }
-    fn running(&self) -> bool {
-        self.ctx.snapshot().running.contains(&self.id)
-    }
+fn rig(args: &str) -> GameRig {
+    game_rig("Test Game", args, Arc::new(fireplace_core::fake_drive::FakeDrive::new()), true)
 }
 
 #[test]
@@ -174,7 +119,7 @@ fn a_new_pc_sets_games_up_from_the_destination_and_restores_them() {
 
     // Another PC: its own data folder and user profile, the same backup folder.
     let home_b = r.tmp.path().join("pc-b");
-    let known_b = known_for(&home_b);
+    let known_b = known_dirs(&home_b);
     let pc_b = app(&r.tmp.path().join("data-b"), &known_b, &r.dest);
     let found = pc_b.find_restorable_games().unwrap();
     assert_eq!(found.len(), 1);
@@ -206,7 +151,7 @@ fn a_newer_save_from_another_pc_is_offered_before_play_and_never_restored_by_its
 
     // The other PC plays later and backs up.
     let home_b = r.tmp.path().join("pc-b");
-    let known_b = known_for(&home_b);
+    let known_b = known_dirs(&home_b);
     let pc_b = app(&r.tmp.path().join("data-b"), &known_b, &r.dest);
     let found = &pc_b.find_restorable_games().unwrap()[0];
     let input = saves::AdoptInput { backup_key: found.backup_key.clone(), name: found.name.clone(), exe_path: String::new(), folders: found.folders.iter().map(|f| f.stored.clone()).collect() };

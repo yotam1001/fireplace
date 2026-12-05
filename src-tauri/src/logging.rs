@@ -63,7 +63,6 @@ pub fn init(data_dir: &Path) {
     }));
 }
 
-/// Where the log is, once [`init`] has run.
 pub fn log_path() -> Option<PathBuf> {
     LOG.get().map(|l| current(&l.lock().unwrap_or_else(|e| e.into_inner()).dir))
 }

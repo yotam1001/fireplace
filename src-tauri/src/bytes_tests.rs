@@ -17,13 +17,13 @@
 //! starts this test binary again with only [`session_child`] selected, and reads the
 //! numbers it prints. Run with `cargo test bytes_tests -- --nocapture` to see them.
 
+use super::test_support::*;
 use super::*;
 use fireplace_core::artwork::testing::MockSteam;
 use fireplace_core::fake_drive::{FakeDrive, CLIENT_ID, CLIENT_SECRET};
 use fireplace_core::metered::{CountingHttp, Router};
 use fireplace_core::oauth::MemorySecretStore;
 use serde_json::{json, Value};
-use std::io::Cursor;
 
 const GAMES: usize = 10;
 const FILES_PER_GAME: usize = 25;
@@ -72,20 +72,18 @@ fn picture(width: u32, height: u32, alpha: bool) -> Vec<u8> {
         h ^= h >> 12;
         (h % 28) as u8
     };
-    let mut out = Cursor::new(Vec::new());
     if alpha {
         let img = image::RgbaImage::from_fn(width, height, |x, y| {
             let inside = x > width / 6 && x < width * 5 / 6 && y > height / 4 && y < height * 3 / 4 && (x / 40 + y / 60) % 3 != 0;
             image::Rgba([230, 200, 120, if inside { 255 } else { 0 }])
         });
-        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        encode(img, image::ImageFormat::Png)
     } else {
         let img = image::RgbImage::from_fn(width, height, |x, y| {
             image::Rgb([((x / 4 + y / 9) % 200) as u8 + texture(x, y), ((y / 5) % 180) as u8 + texture(y, x), ((x / 7) % 160) as u8 + texture(x + 1, y)])
         });
-        image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        encode(img, image::ImageFormat::Jpeg)
     }
-    out.into_inner()
 }
 
 fn achievement_list(app_id: u32) -> String {
@@ -188,17 +186,7 @@ struct Session {
 impl Session {
     fn new() -> Session {
         let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let text = |p: &Path| p.to_string_lossy().into_owned();
-        let known = KnownDirs {
-            user_profile: Some(text(&home)),
-            app_data: Some(text(&home.join("AppData").join("Roaming"))),
-            local_app_data: Some(text(&home.join("AppData").join("Local"))),
-            documents: Some(text(&home.join("Documents"))),
-            public: Some(text(&tmp.path().join("Public"))),
-            system_root: std::env::var("SystemRoot").ok(),
-            ..Default::default()
-        };
+        let known = KnownDirs { public: Some(text(&tmp.path().join("Public"))), ..known_dirs(&tmp.path().join("home")) };
         let fake = Arc::new(FakeDrive::new());
         let steam = Arc::new(MockSteam::new());
         let net = Arc::new(CountingHttp::new(Arc::new(Router { google: fake, other: steam.clone() })));
@@ -376,20 +364,15 @@ fn art_sizes(dir: &Path) -> Value {
 /// Wait until nothing is left running in the background: achievement refreshes,
 /// uploads, a flush.
 fn settle(ctx: &AppCtx) {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        let idle = ctx.achievement_pending.load(Ordering::SeqCst) == 0 && ctx.pending_work().is_none();
-        if idle {
-            // The achievement worker counts a job done only after finishing it, but give
-            // a just-dequeued job a moment to land.
+    let idle = || ctx.achievement_pending.load(Ordering::SeqCst) == 0 && ctx.pending_work().is_none();
+    wait_until_within(Duration::from_secs(120), "background work to finish", || {
+        // The achievement worker counts a job done only after finishing it, but give
+        // a just-dequeued job a moment to land.
+        idle() && {
             std::thread::sleep(Duration::from_millis(50));
-            if ctx.achievement_pending.load(Ordering::SeqCst) == 0 && ctx.pending_work().is_none() {
-                return;
-            }
+            idle()
         }
-        assert!(Instant::now() < deadline, "background work never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    });
 }
 
 /// Start the app on the library: what a launch does before the window has anything.
