@@ -30,7 +30,8 @@ function read(): Prefs {
     merged.coverSize = Math.min(COVER_MAX, Math.max(COVER_MIN, Number(merged.coverSize) || DEFAULTS.coverSize))
     if (!['grid', 'list'].includes(merged.layout)) merged.layout = DEFAULTS.layout
     if (!['recent', 'name', 'playtime', 'added', 'achievements'].includes(merged.sort)) merged.sort = DEFAULTS.sort
-    if (!['all', 'favorites', 'running', 'unplayed', 'attention'].includes(merged.filter)) merged.filter = DEFAULTS.filter
+    // 'running' was a filter before 0.2; a saved choice of it falls back to all games.
+    if (!['all', 'favorites', 'unplayed', 'attention'].includes(merged.filter)) merged.filter = DEFAULTS.filter
     merged.sortReverse = Boolean(merged.sortReverse)
     if (typeof merged.updateDismissed !== 'string') merged.updateDismissed = null
     return merged

@@ -26,7 +26,14 @@ where
     F: FnOnce(Arc<AppCtx>) -> fireplace_core::Result<T> + Send + 'static,
 {
     let ctx = ctx(app);
-    tauri::async_runtime::spawn_blocking(move || work(ctx).map_err(|e| e.to_string()))
+    tauri::async_runtime::spawn_blocking(move || {
+        work(ctx).map_err(|e| {
+            // Every failure the user is shown also goes to fireplace.log (redacted), for bug reports.
+            let text = e.to_string();
+            crate::logging::warn(&text);
+            text
+        })
+    })
         .await
         .map_err(|e| format!("Internal error: {e}"))?
 }
@@ -354,4 +361,41 @@ pub async fn set_launch_options(
 pub fn detect_steam_app(exe_path: String) -> CmdResult<Option<fireplace_core::model::DetectedApp>> {
     let exe = clean_exe_path(&exe_path).map_err(|e| e.to_string())?;
     Ok(fireplace_core::gamefiles::detect_app_id(std::path::Path::new(&exe), None))
+}
+
+/// What "Copy diagnostics" copies (Settings → About, and the error screen). Redacted.
+#[tauri::command]
+pub async fn get_diagnostics(app: AppHandle) -> CmdResult<crate::logging::Diagnostics> {
+    let ctx = ctx(&app);
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || crate::logging::diagnostics(&ctx, &version)).await.map_err(|e| format!("Internal error: {e}"))
+}
+
+/// An error the interface caught (a crashed view, an unhandled promise), for fireplace.log.
+#[tauri::command]
+pub fn log_client_error(message: String) -> CmdResult<()> {
+    // The log cuts long entries itself; this only refuses something absurd.
+    if message.len() > 64 * 1024 {
+        return Err("Message too long.".into());
+    }
+    crate::logging::error(format!("interface: {message}"));
+    Ok(())
+}
+
+/// The Google Cloud pages the Drive setup steps link to. Only these exact addresses can be opened:
+/// the web view cannot use this to open anything else.
+pub const HELP_LINKS: &[&str] = &[
+    "https://console.cloud.google.com/projectcreate",
+    "https://console.cloud.google.com/apis/library/drive.googleapis.com",
+    "https://console.cloud.google.com/auth/overview",
+    "https://console.cloud.google.com/auth/audience",
+    "https://console.cloud.google.com/auth/clients/create",
+];
+
+#[tauri::command]
+pub fn open_help_link(url: String) -> CmdResult<()> {
+    if !HELP_LINKS.contains(&url.as_str()) {
+        return Err("That address cannot be opened from Fireplace.".into());
+    }
+    open::that_detached(&url).map_err(|e| format!("Could not open your browser: {e}"))
 }

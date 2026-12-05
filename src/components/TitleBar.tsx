@@ -1,5 +1,5 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { Mark } from './Mark'
 import { Icon } from './ui'
 
@@ -77,13 +77,15 @@ interface Props {
   /** Left out on screens that have nothing to search: start-up, a start-up failure, first run. */
   search?: TitleBarSearch
   rail?: { collapsed: boolean; locked: boolean; onToggle: () => void }
+  /** Backups at work (see BackgroundActivity): shown at the right end, before the caption buttons. */
+  activity?: ReactNode
 }
 
 /**
  * The window's title bar. Every screen renders it, including the start-up and error screens, so a
  * frameless window can always be dragged, minimised and closed.
  */
-export function TitleBar({ search, rail }: Props) {
+export function TitleBar({ search, rail, activity }: Props) {
   const { chrome, maximized } = useWindowChrome()
 
   return (
@@ -164,6 +166,7 @@ export function TitleBar({ search, rail }: Props) {
       </div>
 
       <div className="titlebar-end" data-tauri-drag-region>
+        {activity}
         {chrome === 'custom' && (
           // Pressing a caption button must not move focus: it would pull focus out of an open dialog,
           // blur (and so commit) a Settings field, or disarm a two-step confirmation.

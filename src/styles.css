@@ -20,7 +20,8 @@
   /* ash: text */
   --text: #f4eee8;
   --text-2: #cbc1b7;
-  --text-3: #9d9288;
+  /* Muted text. Light enough for 4.5:1 on every surface it is set on, hover tiles (--ink-4) included. */
+  --text-3: #a89d93;
 
   /* fire: the brand, taken from the app icon */
   --ember: #f26a2e;
@@ -1097,6 +1098,8 @@ kbd {
 .titlebar-end {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: var(--s2);
   height: 100%;
 }
 .caption {
@@ -1183,6 +1186,190 @@ kbd {
   font: 600 var(--fs-sm) / 1 var(--font-ui);
   color: var(--text-3);
   letter-spacing: 0;
+}
+
+
+/* Backups at work: an indicator in the title bar, there only while something is going on. */
+.activity {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.activity-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--ink-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms, border-color 120ms, color 120ms;
+}
+.activity-btn:hover,
+.activity-btn[aria-expanded='true'] {
+  background: var(--ink-3);
+  border-color: var(--line-3);
+  color: var(--text);
+}
+.activity-glyph {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+/* Work in flight: the arrow sits in a slowly turning ring of ember. */
+.activity-active {
+  color: var(--glow);
+  border-color: rgb(242 106 46 / 0.45);
+}
+.activity-active .activity-glyph::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.5px solid rgb(242 106 46 / 0.25);
+  border-top-color: var(--ember);
+  animation: spin 1.1s linear infinite;
+}
+.activity-waiting {
+  color: var(--warn);
+}
+.activity-error {
+  color: var(--err);
+  border-color: rgb(255 139 122 / 0.4);
+}
+.activity-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - var(--bar-h) - 24px));
+  overflow-y: auto;
+  padding: var(--s4);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r3);
+  background: var(--ink-2);
+  box-shadow: var(--e3);
+  animation: fade 140ms ease-out both;
+}
+.activity-panel section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.activity-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+.activity-head {
+  font: 650 var(--fs-sm) / 1.2 var(--font-ui);
+  color: var(--text);
+}
+.activity-head-sub {
+  color: var(--text-3);
+  font-weight: 500;
+}
+.activity-note {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 calc(var(--s2) * -1);
+}
+.activity-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r2);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: background-color 100ms;
+}
+.activity-row:hover {
+  background: var(--ink-3);
+}
+.activity-row .thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.activity-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.activity-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.activity-row-live .activity-name {
+  flex: none;
+}
+.activity-meta {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.activity-text .activity-meta {
+  max-width: none;
+}
+.activity-meta-error {
+  color: var(--err);
+}
+.activity-pct {
+  flex: none;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.activity-bar {
+  position: relative;
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink-5);
+  overflow: hidden;
+}
+.activity-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--ember), var(--amber));
+  transition: width 200ms;
+}
+.activity-bar.is-indeterminate > span {
+  width: 35%;
+  animation: slide 1.4s ease-in-out infinite;
 }
 
 /* ---- sidebar ------------------------------------------------------------------------- */
@@ -1318,10 +1505,37 @@ kbd {
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
-.game-row-star {
+/* A save that needs something: a small dot at the end of the row, the colour of its chip. */
+.game-row-dot {
   flex: none;
-  color: var(--amber);
-  opacity: 0.8;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border-radius: 50%;
+}
+.game-row-dot-warn {
+  background: var(--warn);
+}
+.game-row-dot-error {
+  background: var(--err);
+  box-shadow: 0 0 0 3px rgb(255 139 122 / 0.18);
+}
+/* On the rail the dot sits on the tile's corner. */
+.is-collapsed .game-row {
+  position: relative;
+}
+.is-collapsed .game-row-dot {
+  position: absolute;
+  top: 5px;
+  right: 10px;
+  margin: 0;
+  box-shadow: 0 0 0 2px var(--ink-1);
+}
+.list-head-count {
+  margin-left: 7px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
 }
 .list-empty {
   padding: 16px 12px;
@@ -1417,8 +1631,8 @@ kbd {
 .is-collapsed .dest-text,
 .is-collapsed .nav-item .count:not(.count-warn),
 .is-collapsed .game-row-time,
-.is-collapsed .game-row-star,
-.is-collapsed .game-row .ember {
+.is-collapsed .game-row .ember,
+.is-collapsed .list-head-count {
   display: none;
 }
 .is-collapsed .nav-item,
@@ -1677,36 +1891,6 @@ kbd {
   padding-top: 0;
   gap: var(--s5);
 }
-.feature {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--s5);
-  min-height: clamp(270px, 42vh, 620px);
-  margin: 0 calc(var(--pad) * -1);
-  padding: var(--s7) var(--pad) var(--s5);
-}
-.feature-body {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--s3);
-  min-width: 0;
-  max-width: min(720px, 100%);
-}
-.feature-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--glow);
-  font-weight: 650;
-  font-size: var(--fs-sm);
-  text-shadow: 0 1px 8px rgb(0 0 0 / 0.6);
-}
-.feature-title,
 .game-title {
   font-size: clamp(34px, 6cqi, 76px);
   font-weight: 640;
@@ -1733,7 +1917,6 @@ kbd {
   object-position: left bottom;
   filter: drop-shadow(0 4px 22px rgb(0 0 0 / 0.6));
 }
-.feature-title.has-logo,
 .game-title.has-logo {
   display: block;
   overflow: visible;
@@ -1753,24 +1936,6 @@ kbd {
 }
 .has-logo .title-logo.art-reveal {
   animation: develop 900ms var(--ease-out) both;
-}
-.feature-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 18px;
-  color: var(--text-2);
-  font-weight: 500;
-  text-shadow: 0 1px 8px rgb(0 0 0 / 0.7);
-}
-.feature-meta .chip:not(.chip-ok) {
-  background-color: rgb(20 16 14 / 0.75);
-  text-shadow: none;
-}
-.feature-meta .chip-ok {
-  color: inherit;
-  font-weight: inherit;
-  font-size: inherit;
 }
 /* A title that opens the game's page: it brightens under the pointer, nothing more. */
 .title-link {
@@ -1793,22 +1958,6 @@ kbd {
 .title-link:hover .title-logo {
   filter: drop-shadow(0 4px 22px rgb(0 0 0 / 0.6)) brightness(1.12);
 }
-.feature-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s3);
-  margin-top: var(--s3);
-}
-.feature-cover {
-  position: relative;
-  z-index: 1;
-  flex: none;
-  width: clamp(150px, 17cqi, 230px);
-  transform: rotate(2deg);
-  box-shadow: var(--e3);
-}
-.feature.is-running::after,
 .game-hero.is-running::after {
   content: '';
   position: absolute;
@@ -1822,54 +1971,93 @@ kbd {
   z-index: 2;
 }
 
-.shelf {
+
+/* Continue: one row of wide tiles, as many as fit. The tiles that do not fit are not squeezed in;
+   the row is clipped to one line, and the rest of the library is in the grid just below. */
+.continue {
   display: flex;
   flex-direction: column;
   gap: var(--s3);
 }
-.shelf-head {
+.continue-row {
+  display: grid;
+  /* A row of up to six that keeps at least three columns, so two games do not stretch across the page. */
+  grid-template-columns: repeat(var(--tiles, 4), minmax(0, 1fr));
+  gap: 12px;
+}
+.tile {
+  position: relative;
+  min-width: 0;
+}
+.tile-open {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 120px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r3);
+  overflow: hidden;
+  background: var(--ink-3);
+  text-align: left;
+  box-shadow: var(--e1);
+  transition: transform 220ms var(--ease-out), box-shadow 220ms;
+}
+.tile-open .cover-wide {
+  height: 100%;
+  aspect-ratio: auto;
+}
+.tile-open .cover-img,
+.tile-open .art {
+  transition: transform 500ms var(--ease-out);
+}
+.tile:hover .tile-open {
+  transform: translateY(-3px);
+  box-shadow: var(--e2), 0 0 0 1px rgb(255 240 225 / 0.2);
+}
+.tile:hover .cover-img,
+.tile:hover .art {
+  transform: scale(1.05);
+}
+.tile.is-running .tile-open {
+  box-shadow: var(--e1), 0 0 0 1.5px rgb(242 106 46 / 0.7);
+}
+.tile-shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 30%, rgb(10 8 8 / 0.9) 100%);
+}
+.tile-text {
+  position: absolute;
+  left: 12px;
+  right: 56px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tile-name {
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 1px 6px rgb(0 0 0 / 0.7);
+}
+.tile-sub {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  min-height: 32px;
+  gap: 7px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.paddles {
-  display: flex;
-  gap: 4px;
-}
-.paddle-next .icon {
-  transform: scaleX(-1);
-}
-.shelf-row {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: clamp(200px, 23cqi, 300px);
-  gap: var(--s3);
-  margin: 0 calc(var(--pad) * -1);
-  padding: 4px var(--pad) 10px;
-  overflow-x: auto;
-  scroll-padding-inline: var(--pad);
-  scrollbar-width: none;
-  overscroll-behavior-x: contain;
-}
-/* Where the shelf runs on past the edge, it fades instead of ending in a hard cut. */
-.shelf-row.fade-end {
-  mask-image: linear-gradient(90deg, #000 calc(100% - 72px), transparent);
-}
-.shelf-row.fade-start {
-  mask-image: linear-gradient(90deg, transparent, #000 72px);
-}
-.shelf-row.fade-start.fade-end {
-  mask-image: linear-gradient(90deg, transparent, #000 72px, #000 calc(100% - 72px), transparent);
-}
-.capsule-wrap {
-  position: relative;
-}
-.capsule-play {
+/* Play on hover, bottom right, where the eye ends after reading the name. */
+.tile-play {
   position: absolute;
   right: 10px;
-  top: 10px;
+  bottom: 10px;
   display: grid;
   place-items: center;
   width: 38px;
@@ -1881,74 +2069,16 @@ kbd {
   color: var(--on-fire);
   box-shadow: 0 6px 18px -4px rgb(242 106 46 / 0.8), 0 2px 6px rgb(0 0 0 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.4);
   opacity: 0;
-  transform: scale(0.9);
+  transform: translateY(-3px) scale(0.9);
   transition: opacity 160ms, transform 200ms var(--ease-out);
 }
-.capsule-wrap:hover .capsule-play,
-.capsule-play:focus-visible {
+.tile:hover .tile-play,
+.tile-play:focus-visible {
   opacity: 1;
-  transform: none;
-}
-.capsule-play:hover {
-  filter: brightness(1.1);
-}
-.shelf-row::-webkit-scrollbar {
-  display: none;
-}
-.capsule {
-  position: relative;
-  display: block;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r3);
-  overflow: hidden;
-  background: var(--ink-3);
-  text-align: left;
-  box-shadow: var(--e1);
-  transition: transform 220ms var(--ease-out), box-shadow 220ms;
-}
-.capsule-wrap:hover .capsule {
   transform: translateY(-3px);
-  box-shadow: var(--e2), 0 0 0 1px rgb(255 240 225 / 0.2);
 }
-.capsule .cover-img,
-.capsule .art {
-  transition: transform 500ms var(--ease-out);
-}
-.capsule-wrap:hover .cover-img,
-.capsule-wrap:hover .art {
-  transform: scale(1.05);
-}
-.capsule-shade {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, transparent 35%, rgb(10 8 8 / 0.88) 100%);
-}
-.capsule-text {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.capsule-name {
-  font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.capsule-sub {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.tile-play:hover:not(:disabled) {
+  filter: brightness(1.1);
 }
 
 .collection {
@@ -2390,7 +2520,6 @@ kbd {
 }
 .game-hero {
   position: relative;
-  /* Above the stat band that follows, so a menu opened from the hero's buttons is not covered by it. */
   z-index: 2;
   display: flex;
   flex-direction: column;
@@ -2475,81 +2604,136 @@ kbd {
   min-width: 0;
   flex: 1;
 }
-.game-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s3) var(--s4);
-}
-.game-links {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s1);
-}
-.game-links .btn {
-  margin-right: var(--s2);
-}
-/* Over artwork, the icon buttons stand on a dark disc only when touched, never as glass at rest. */
-.game-hero .icon-btn-large,
-.feature .icon-btn-large {
-  filter: drop-shadow(0 1px 6px rgb(0 0 0 / 0.7));
-}
-.game-hero .icon-btn-large:hover:not(:disabled),
-.game-hero .icon-btn-large[aria-expanded='true'] {
-  background: rgb(14 13 13 / 0.6);
-  filter: none;
-}
-
-.statband {
+/* The action bar: Steam's game-page strip in Fireplace's materials. Play, a few facts, where the
+   saves stand (with the one thing to do about them), then the game's own menu. */
+.actionbar {
   position: relative;
-  z-index: 1;
+  /* Above the tabs and panels below, so the Manage menu opens over them. */
+  z-index: 3;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'play facts end';
+  align-items: center;
+  gap: var(--s3) var(--s5);
   width: calc(100% - var(--pad) * 2);
   max-width: var(--page-max);
   margin-inline: auto;
+  padding: 10px 12px 10px 10px;
   border: 1px solid var(--line-2);
   border-radius: var(--r3);
   background: linear-gradient(180deg, rgb(var(--tint) / 0.1), rgb(var(--tint) / 0.02)), var(--ink-2);
   box-shadow: var(--e1);
 }
-.statband > div {
+.actionbar > .play-control {
+  grid-area: play;
+}
+.actionbar > .actionbar-facts {
+  grid-area: facts;
+}
+.actionbar > .actionbar-end {
+  grid-area: end;
+}
+/* Narrow: Play and the menu share the first line, the facts get the second. */
+@media (max-width: 900px) {
+  .actionbar {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: 'play end' 'facts facts';
+  }
+}
+.actionbar.is-running {
+  border-color: rgb(242 106 46 / 0.45);
+  box-shadow: var(--e1), 0 0 40px -16px rgb(242 106 46 / 0.6);
+}
+.play-control {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.actionbar .btn-play {
+  min-width: 148px;
+  height: 48px;
+  padding: 0 28px 0 22px;
+  border-radius: var(--r3);
+  font-size: 17px;
+}
+.actionbar-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--s5);
+  min-width: 0;
+}
+.actionbar-facts > div {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 11px 18px;
+  gap: 1px;
   min-width: 0;
-  box-shadow: -1px 0 0 var(--line);
 }
-.sort-icon {
-  display: none;
-}
-.statband .chip-ok {
-  gap: 9px;
-  color: var(--text);
-  font-size: var(--fs-md);
-  font-weight: 600;
-}
-.statband .chip-ok .chip-dot {
-  width: 8px;
-  height: 8px;
-}
-.statband dt {
+.actionbar-facts dt {
   color: var(--text-3);
   font-size: var(--fs-xs);
   font-weight: 600;
 }
-.statband dd {
-  font-size: 19px;
+.actionbar-facts dd {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 24px;
+  font-size: 15px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.actionbar-saves .chip-ok {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+}
+.actionbar-saves .link {
+  font-size: var(--fs-sm);
+}
+/* Achievements: the count, and a hairline of progress under it; pressing it opens the tab. */
+.fact-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.fact-link:hover {
+  color: var(--glow);
+}
+.fact-meter {
+  display: block;
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink-5);
   overflow: hidden;
-  text-overflow: ellipsis;
-  min-height: 28px;
+}
+.fact-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--ember), var(--amber));
+}
+.actionbar-end {
   display: flex;
   align-items: center;
+  gap: var(--s1);
+  margin-left: auto;
+}
+.manage-btn {
+  gap: 6px;
+  padding: 0 10px 0 12px;
+}
+.sort-icon {
+  display: none;
 }
 .game-cols {
   display: grid;
@@ -2845,6 +3029,148 @@ kbd {
   max-width: calc(var(--read-max) + var(--pad) * 2);
   margin-inline: auto;
 }
+/* Settings: a list of sections on the left (like Steam's), one section at a time on the right. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s6);
+}
+.settings-nav {
+  position: sticky;
+  top: var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r2);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 600;
+  text-align: left;
+  transition: background-color 100ms, color 100ms;
+}
+.settings-tab:hover {
+  background: var(--ink-3);
+  color: var(--text);
+}
+.settings-tab[aria-selected='true'] {
+  background: var(--ink-4);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--ember);
+}
+.settings-tab-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+/* Narrow: the section list becomes a row of words above the section. */
+@media (max-width: 1000px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
+  }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 calc(var(--pad) * -1);
+    padding: 0 var(--pad);
+    border-bottom: 1px solid var(--line);
+  }
+  .settings-tab {
+    flex: none;
+    border-radius: var(--r2) var(--r2) 0 0;
+  }
+  .settings-tab[aria-selected='true'] {
+    background: transparent;
+    box-shadow: inset 0 -2px 0 var(--ember);
+  }
+  .settings-tab {
+    padding: 0 10px;
+  }
+  .settings-tab .icon {
+    display: none;
+  }
+}
+
+/* Google Drive, connected: one card instead of the setup steps. */
+.drive-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: var(--s4);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r3);
+  background: linear-gradient(180deg, rgb(143 206 138 / 0.06), transparent), var(--ink-1);
+}
+.drive-summary-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgb(143 206 138 / 0.14);
+  color: var(--ok);
+}
+.drive-summary-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The Google Cloud steps: a title, a line of how, and a link straight to the page. */
+.step-title {
+  display: block;
+  min-height: 22px;
+  font-weight: 650;
+}
+.steps > li.is-done .step-title {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.step-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.step-body em {
+  color: var(--text);
+  font-style: normal;
+  font-weight: 600;
+}
+.step-body .row {
+  gap: var(--s4);
+}
+.cloud-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-sm);
+}
 .sweep,
 .scan-progress {
   display: flex;
@@ -3125,22 +3451,9 @@ kbd {
   transform: none;
 }
 .guide-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   margin: 0;
-  padding: 2px 16px 4px 38px;
-  list-style: decimal;
-  color: var(--text-2);
+  padding: 10px 16px 6px;
   user-select: text;
-}
-.guide-steps strong {
-  color: var(--text);
-}
-.guide-steps em {
-  font-style: normal;
-  font-weight: 600;
-  color: var(--text);
 }
 .guide > p {
   padding: 8px 16px 14px;
@@ -3148,29 +3461,6 @@ kbd {
 }
 .guide > p em {
   font-style: normal;
-  font-weight: 600;
-}
-.copy-link {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 1px 8px 2px;
-  border: 1px solid var(--line-2);
-  border-radius: 6px;
-  background: var(--ink-3);
-  color: var(--text);
-  vertical-align: baseline;
-}
-.copy-link:hover {
-  border-color: var(--line-3);
-  background: var(--ink-4);
-}
-.copy-link-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--amber);
-  font-size: var(--fs-xs);
   font-weight: 600;
 }
 .fact-row {
@@ -3790,15 +4080,24 @@ kbd {
   user-select: text;
   overflow-wrap: anywhere;
 }
+.crashed .row {
+  margin-top: var(--s3);
+}
+.crashed-detail {
+  padding: 8px 12px;
+  border-radius: var(--r2);
+  background: var(--ink-2);
+  font-size: var(--fs-sm);
+}
 .boot-rows {
   display: flex;
   flex-direction: column;
   gap: 18px;
   padding: 24px 16px;
 }
-.boot-feature {
-  height: clamp(240px, 38vh, 460px);
-  border-radius: var(--r4);
+.boot-continue {
+  height: 120px;
+  border-radius: var(--r3);
 }
 .boot-grid {
   display: grid;
@@ -3848,8 +4147,7 @@ kbd {
   }
   .lrow-played,
   .sort-label,
-  .hide-narrow,
-  .feature-cover {
+  .hide-narrow {
     display: none;
   }
   /* Without room for the sort's name, its icon says what the menu is. */
@@ -3865,8 +4163,8 @@ kbd {
     padding: 0 26px 0 20px;
     font-size: 17px;
   }
-  .statband {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .actionbar-facts {
+    gap: 6px var(--s5);
   }
   .panel {
     padding: var(--s4);
@@ -3884,7 +4182,8 @@ kbd {
     grid-template-columns: max-content minmax(120px, 1fr) max-content;
   }
   .brand-name,
-  .search-key {
+  .search-key,
+  .manage-label {
     display: none;
   }
   .modal-backdrop {
@@ -4007,13 +4306,16 @@ kbd {
 /* On a banner page the cover grows into the banner. Back, the title and Play are their own layers
    above it, so they are never hidden under the moving art. */
 ::view-transition-group(game-hero-body),
-::view-transition-group(game-crumb) {
+::view-transition-group(game-crumb),
+::view-transition-group(game-actionbar) {
   z-index: 2;
 }
 ::view-transition-old(game-hero-body),
 ::view-transition-new(game-hero-body),
 ::view-transition-old(game-crumb),
-::view-transition-new(game-crumb) {
+::view-transition-new(game-crumb),
+::view-transition-old(game-actionbar),
+::view-transition-new(game-actionbar) {
   animation-duration: 240ms;
 }
 ::view-transition-old(game-cover),
@@ -4049,8 +4351,8 @@ kbd {
   }
 }
 
-/* When the library opens straight onto the collection (search or a filter), give it headroom. */
-.library > .collection:first-child {
+/* The library starts with its Continue row or, without one, straight with the collection. */
+.library > :first-child {
   padding-top: var(--s5);
 }
 
@@ -4725,4 +5027,78 @@ kbd {
   width: 16px;
   height: 16px;
   border-radius: 4px;
+}
+
+/* ---- Windows contrast themes ------------------------------------------------------------ */
+/* With a contrast theme on, Windows repaints text and surfaces in the user's colours. What only
+   colour told apart (the chosen filter, tab or section, a pressed toggle, a status dot, a bar's
+   fill) gets a border or the system highlight instead, and art keeps a frame so it is still a shape. */
+@media (forced-colors: active) {
+  .btn,
+  .btn-play,
+  .icon-btn,
+  .filter,
+  .settings-tab,
+  .segmented button,
+  .activity-btn,
+  .tile-play,
+  .card-play,
+  .card-star,
+  .choice {
+    border: 1px solid ButtonText;
+  }
+  /* The chosen one is ringed in the system highlight; its text keeps the theme's own colours. */
+  .filter.is-on,
+  .segmented button[aria-pressed='true'],
+  .settings-tab[aria-selected='true'],
+  .tab[aria-selected='true'],
+  .nav-item.is-active,
+  .game-row.is-active,
+  .choice[aria-checked='true'],
+  .fav-toggle[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .chip-dot,
+  .game-row-dot,
+  .tab-dot,
+  .ember,
+  .fact-meter > span,
+  .activity-bar > span,
+  .working-bar > span,
+  .lrow-ach-bar > span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .fact-meter,
+  .activity-bar,
+  .working-bar,
+  .lrow-ach-bar {
+    outline: 1px solid CanvasText;
+  }
+  .cover,
+  .tile-open,
+  .thumb {
+    outline: 1px solid CanvasText;
+  }
+  .panel,
+  .actionbar,
+  .activity-panel,
+  .menu,
+  .modal,
+  .toast,
+  .notice,
+  .drive-summary {
+    border: 1px solid CanvasText;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
+  .btn:disabled,
+  .icon-btn:disabled,
+  .btn-play:disabled {
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
 }

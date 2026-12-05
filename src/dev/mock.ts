@@ -819,7 +819,15 @@ export function installMockBackend(): void {
       Object.assign(drive, { connected: false, needsReconnect: false, problem: null, accountEmail: '' })
       changed()
       return structuredClone(drive)
-    }
+    },
+    get_diagnostics: async () => ({
+      version: '0.2.0-dev',
+      dataDir: '%USERPROFILE%\\AppData\\Roaming\\dev.fireplace.launcher',
+      logPath: '%USERPROFILE%\\AppData\\Roaming\\dev.fireplace.launcher\\logs\\fireplace.log',
+      report: 'Fireplace: 0.2.0-dev (mock backend)\n\n--- recent log ---\n(empty)\n'
+    }),
+    log_client_error: async () => null,
+    open_help_link: async () => null
   }
 
   const windowCommands: Record<string, () => unknown> = {

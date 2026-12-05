@@ -278,76 +278,91 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           )}
           <div className="game-hero-info">
             <GameTitle game={game} className="game-title" />
-            <div className="game-actions">
-              <PlayButton game={game} running={running} launching={launching} working={working} session={session || null} />
-              {/* Play is the only loud thing here. Stop appears only while the game runs; everything
-                  else about the game lives in the one menu (and the same items on right-click). */}
-              <div className="game-links">
-                {running && (
-                  <button className="btn btn-large" onClick={() => actions.stop(game)}>
-                    Stop
-                  </button>
-                )}
-                <button className="icon-btn icon-btn-large fav-toggle" onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? 'Remove from favourites' : 'Add to favourites'} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'}>
-                  <Icon name="star" size={20} fill={game.favorite} />
-                </button>
-                <Menu
-                  className="icon-btn icon-btn-large"
-                  ariaLabel="More actions"
-                  title="More actions"
-                  place="below-start"
-                  label={<Icon name="more" size={20} />}
-                  items={[
-                    { key: 'edit', label: 'Edit…', onSelect: () => actions.edit(game) },
-                    { key: 'cover', label: 'Artwork…', onSelect: () => actions.artwork(game) },
-                    { key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) },
-                    { key: '---1', label: '', onSelect: () => undefined },
-                    { key: 'remove', label: 'Remove from library…', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
-                  ]}
-                />
-              </div>
-            </div>
           </div>
         </div>
       </section>
 
-      <dl className="statband">
-        <div>
-          <dt>Last played</dt>
-          <dd>{running ? 'Now' : formatRelative(game.lastPlayedAt)}</dd>
-        </div>
-        <div>
-          <dt>Time played</dt>
-          <dd>{game.playtimeSeconds > 0 ? formatPlaytime(game.playtimeSeconds) : 'None yet'}</dd>
-        </div>
-        {game.achievements ? (
+      {/* Steam's game-page bar, in Fireplace's terms: Play first, then the few facts worth a glance,
+          then where the saves stand with the one thing to do about them, then the game's menu. */}
+      <div className={`actionbar${running ? ' is-running' : ''}`} style={hasBanner && morph ? ({ viewTransitionName: 'game-actionbar' } as CSSProperties) : undefined}>
+        <PlayButton game={game} running={running} launching={launching} held={working} session={session} />
+        <dl className="actionbar-facts">
           <div>
-            <dt>Achievements</dt>
+            <dt>Last played</dt>
+            <dd>{running ? 'Now' : game.lastPlayedAt ? formatRelative(game.lastPlayedAt) : 'Never'}</dd>
+          </div>
+          <div>
+            <dt>Play time</dt>
+            <dd>{game.playtimeSeconds >= 60 ? formatPlaytime(game.playtimeSeconds) : game.playtimeSeconds > 0 ? 'Under a minute' : 'None yet'}</dd>
+          </div>
+          {game.achievements && game.achievements.total > 0 && (
+            <div>
+              <dt>Achievements</dt>
+              <dd>
+                <button className="fact-link" onClick={() => setTab('achievements')} title="Show the achievements">
+                  {game.achievements.unlocked}/{game.achievements.total}
+                  <span className="fact-meter" aria-hidden="true">
+                    <span style={{ width: `${(game.achievements.unlocked / game.achievements.total) * 100}%` }} />
+                  </span>
+                </button>
+              </dd>
+            </div>
+          )}
+          <div className="actionbar-saves">
+            <dt>Saves</dt>
             <dd>
-              {game.achievements.unlocked} of {game.achievements.total}
+              <Chip tone={health.tone} title={health.detail}>
+                {health.label}
+              </Chip>
+              {!hasFolders ? (
+                <button className="link" onClick={() => setTab('saves')}>
+                  Set up
+                </button>
+              ) : queued && destinationUsable(state) && !uploading && op !== 'upload' ? (
+                <button className="link" onClick={retryUploads} disabled={op !== null}>
+                  Retry upload
+                </button>
+              ) : health.kind !== 'working' && !uploading && op !== 'upload' ? (
+                <button className="link" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
+                  {op === 'backup' ? 'Backing up…' : 'Back up now'}
+                </button>
+              ) : null}
             </dd>
           </div>
-        ) : (
-          <div>
-            <dt>Added</dt>
-            <dd>{formatRelative(game.addedAt)}</dd>
-          </div>
-        )}
-        <div className="stat-saves">
-          <dt>Saves</dt>
-          <dd>
-            <Chip tone={health.tone} title={health.detail}>
-              {health.label}
-            </Chip>
-          </dd>
+        </dl>
+        <div className="actionbar-end">
+          <button className="icon-btn fav-toggle" onClick={() => actions.toggleFavorite(game)} aria-pressed={game.favorite} aria-label={game.favorite ? 'Remove from favourites' : 'Add to favourites'} title={game.favorite ? 'Remove from favourites' : 'Add to favourites'}>
+            <Icon name="star" size={18} fill={game.favorite} />
+          </button>
+          {/* Everything else about the game, in one labelled menu (the same items as right-click). */}
+          <Menu
+            className="btn btn-quiet manage-btn"
+            title="Edit, artwork, folders, remove"
+            place="below-end"
+            label={
+              <>
+                <Icon name="gear" /> <span className="manage-label">Manage</span> <Icon name="chevron" size={13} />
+              </>
+            }
+            ariaLabel="Manage this game"
+            items={[
+              { key: 'edit', label: 'Edit name and launch options…', onSelect: () => actions.edit(game) },
+              { key: 'cover', label: 'Artwork…', onSelect: () => actions.artwork(game) },
+              { key: '---0', label: '', onSelect: () => undefined },
+              { key: 'folder', label: 'Open game folder', onSelect: () => actions.openFolder(game) },
+              ...(hasFolders ? [{ key: 'saves', label: game.saveFolders.length > 1 ? 'Open first save folder' : 'Open save folder', onSelect: () => void act(() => api.openSaveFolder(game.id, 0)) }] : []),
+              { key: '---1', label: '', onSelect: () => undefined },
+              { key: 'remove', label: 'Remove from library…', danger: true, disabled: removeBlocked !== null, hint: removeBlocked ?? undefined, onSelect: () => actions.remove(game) }
+            ]}
+          />
         </div>
-      </dl>
+      </div>
 
       <div className="tabs" role="tablist" aria-label="About this game" onKeyDown={onTabKey}>
         {TABS.map(([key, label]) => (
           <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
             {label}
-            {/* A dot only when the saves need something; the achievement count is already in the band above. */}
+            {/* A dot only when the saves need something; the achievement count is already in the action bar. */}
             {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} />}
           </button>
         ))}
@@ -379,18 +394,12 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 </div>
               </dl>
             )}
-            {/* One action. Play stays the page's only filled button. */}
+            {/* "Back up now" lives in the action bar above; this card only points onward. */}
             <div className="row">
               {hasFolders ? (
-                <>
-                  <button className="btn" onClick={backupNow} disabled={backupBlocked !== null} title={backupBlocked ?? undefined}>
-                    {op === 'backup' && <Spinner />}
-                    {op === 'backup' ? 'Backing up…' : 'Back up now'}
-                  </button>
-                  <button className="link" onClick={() => setTab('saves')}>
-                    Restore an older backup
-                  </button>
-                </>
+                <button className="link" onClick={() => setTab('saves')}>
+                  Restore an older backup
+                </button>
               ) : suggestions.length > 0 ? (
                 <button className="btn" onClick={() => setTab('saves')}>
                   Review {suggestions.length} likely {suggestions.length === 1 ? 'folder' : 'folders'}

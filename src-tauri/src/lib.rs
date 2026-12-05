@@ -6,6 +6,7 @@ mod commands;
 mod history;
 mod instance;
 mod launch;
+mod logging;
 mod secrets;
 mod sessions;
 mod tray;
@@ -87,6 +88,8 @@ pub fn run() {
                 }
                 None => (app.path().app_data_dir()?, secrets::CredentialManagerStore::standard()),
             };
+            logging::init(&data_dir);
+            logging::info(format!("Fireplace {} starting", app.package_info().version));
             let mut known = KnownDirs::from_env();
             // Documents can be redirected (e.g. into OneDrive); ask Windows where it really is.
             if let Ok(documents) = app.path().document_dir() {
@@ -175,6 +178,9 @@ pub fn run() {
             commands::check_for_updates,
             commands::install_update,
             commands::cancel_update_when_idle,
+            commands::get_diagnostics,
+            commands::log_client_error,
+            commands::open_help_link,
         ])
         .run(context)
         .expect("error while running Fireplace");

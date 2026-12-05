@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
-import { destinationUsable, filterGames, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
+import { activitySummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
 import { completion, filterAchievements, isMasked, latestUnlocks, rarityLabel, sortAchievements } from './achievements'
 import { dailyTotals, formatDuration, summarizeActivity, timeAxis } from './sessions'
@@ -56,7 +56,7 @@ describe('saveHealth and filters', () => {
     const played = game({ id: 'p', name: 'Night Road', lastPlayedAt: '2026-03-01T00:00:00Z', playtimeSeconds: 60 })
     const fresh = game({ id: 'f', name: 'Road Trip' })
     const s = state({ games: [played, fresh], running: ['p'] })
-    expect(filterGames(s.games, 'running', s).map((g) => g.id)).toEqual(['p'])
+    expect(filterGames(s.games, 'all', s).map((g) => g.id)).toEqual(['p', 'f'])
     expect(filterGames(s.games, 'unplayed', s).map((g) => g.id)).toEqual(['f'])
     expect(matchesQuery(played, 'road ni')).toBe(true)
     expect(matchesQuery(fresh, 'night')).toBe(false)
@@ -189,5 +189,94 @@ describe('sessions', () => {
     expect(timeAxis(2.4 * 3600)).toEqual({ top: 3 * 3600, ticks: [0, 3600, 7200, 10800], unit: 'h' })
     expect(timeAxis(7.5 * 3600).ticks).toEqual([0, 3 * 3600, 6 * 3600, 9 * 3600])
     expect(timeAxis(25 * 60)).toEqual({ top: 30 * 60, ticks: [0, 600, 1200, 1800], unit: 'min' })
+  })
+})
+
+describe('library header', () => {
+  const a = game({ id: 'a', name: 'A', lastPlayedAt: '2026-03-01T00:00:00Z' })
+  const b = game({ id: 'b', name: 'B', lastPlayedAt: '2026-04-01T00:00:00Z' })
+  const c = game({ id: 'c', name: 'C' })
+  it('puts running games first, then recently played, and leaves out unplayed ones', () => {
+    expect(continueGames([a, b, c], []).map((g) => g.id)).toEqual(['b', 'a'])
+    expect(continueGames([a, b, c], ['a']).map((g) => g.id)).toEqual(['a', 'b'])
+    expect(continueGames([a, b, c], ['c'], 2).map((g) => g.id)).toEqual(['c', 'b'])
+  })
+  it('shows the Continue row by default and hides it while searching or filtering', () => {
+    const grid = { filter: 'all', sort: 'recent', reverse: false, layout: 'grid' } as const
+    expect(showContinueRow(grid, '', 3, 20)).toBe(true)
+    expect(showContinueRow({ ...grid, sort: 'name' }, '', 3, 20)).toBe(true)
+    expect(showContinueRow({ ...grid, filter: 'favorites' }, '', 3, 20)).toBe(false)
+    expect(showContinueRow(grid, 'ha', 3, 20)).toBe(false)
+    expect(showContinueRow(grid, '', 0, 20)).toBe(false)
+    // Every game fits in the row: the grid, already in that order, is enough.
+    expect(showContinueRow(grid, '', 3, 3)).toBe(false)
+    expect(showContinueRow({ ...grid, layout: 'list' }, '', 3, 3)).toBe(true)
+  })
+  it('lets the recently-played grid follow on from the Continue row instead of repeating it', () => {
+    expect(gridFollowsContinue({ sort: 'recent', reverse: false, layout: 'grid' })).toBe(true)
+    expect(gridFollowsContinue({ sort: 'recent', reverse: true, layout: 'grid' })).toBe(false)
+    expect(gridFollowsContinue({ sort: 'name', reverse: false, layout: 'grid' })).toBe(false)
+    expect(gridFollowsContinue({ sort: 'recent', reverse: false, layout: 'list' })).toBe(false)
+    const a = game({ id: 'a' })
+    const b = game({ id: 'b' })
+    const c = game({ id: 'c' })
+    expect(gamesAfterContinue([a, b, c], [b]).map((g) => g.id)).toEqual(['a', 'c'])
+  })
+  it('cleans release noise out of names without touching real titles', () => {
+    expect(cleanName('Hollow Knight')).toBe('Hollow Knight')
+    expect(cleanName("Baldur's Gate 3")).toBe("Baldur's Gate 3")
+    expect(cleanName('Hades [FitGirl Repack]')).toBe('Hades')
+    expect(cleanName('Dead Cells v1.20.3 (GOG)')).toBe('Dead Cells')
+    expect(cleanName('Outer.Wilds-CODEX')).toBe('Outer Wilds')
+    expect(cleanName('Stardew_Valley')).toBe('Stardew Valley')
+    expect(cleanName('Half-Life 2: Episode One')).toBe('Half-Life 2: Episode One')
+    expect(cleanName('S.T.A.L.K.E.R. 2')).toBe('S.T.A.L.K.E.R. 2')
+    expect(cleanName('[Repack]')).toBe('[Repack]')
+  })
+})
+
+describe('background activity', () => {
+  const up = game({ id: 'u', name: 'Up' })
+  const wait = game({ id: 'w', name: 'Wait', pendingUploads: 2 })
+  const bad = game({ id: 'b', name: 'Bad', saveFolders: ['C:\\s'], lastBackup: { at: '2026-01-02T00:00:00Z', state: 'error', message: 'Disk full', queueReason: null } })
+  it('sorts games into working, waiting and failed', () => {
+    const a = activitySummary(state({ games: [up, wait, bad], uploading: ['u'], pendingUploads: 3 }))
+    expect(a.active.map((g) => g.id)).toEqual(['u'])
+    expect(a.waiting.map((g) => g.id)).toEqual(['w'])
+    expect(a.failed.map((g) => g.id)).toEqual(['b'])
+    expect(a.pending).toBe(3)
+    // A game being uploaded is not also listed as waiting.
+    expect(activitySummary(state({ games: [wait], uploading: ['w'] })).waiting).toEqual([])
+  })
+  it('describes a retry', () => {
+    const base = { uploaded: 0, remaining: 0, error: null, needsReconnect: false, failures: [], uploadedKeys: [], skippedBusy: 0 }
+    expect(describeFlush({ ...base, uploaded: 2, remaining: 1 }, true)).toEqual({ kind: 'ok', text: 'Uploaded 2 waiting backups. 1 still waiting.' })
+    expect(describeFlush({ ...base, error: 'Not connected' }, false).kind).toBe('info')
+    expect(describeFlush({ ...base, error: 'Offline' }, true).kind).toBe('error')
+    expect(describeFlush({ ...base, failures: [{ gameId: 'w', gameKey: 'wait', message: 'Quota' }] }, true, () => 'Wait').text).toContain('Wait: Quota')
+  })
+})
+
+describe('Drive client ID check', () => {
+  it('accepts a real-looking ID and explains the usual mistakes', async () => {
+    const { checkClientId } = await import('./drive')
+    expect(checkClientId('')).toBeNull()
+    expect(checkClientId('1234567890-abc123def.apps.googleusercontent.com')).toBeNull()
+    expect(checkClientId(' 1234567890-abc123def.apps.googleusercontent.com ')).toBeNull()
+    expect(checkClientId('GOCSPX-abcdef')).toContain('client secret')
+    expect(checkClientId('1234 567890-abc.apps.googleusercontent.com')).toContain('no spaces')
+    expect(checkClientId('my-project-123')).toContain('does not look like')
+  })
+})
+
+describe('roving focus', () => {
+  it('keeps the Tab stop on the last focused item while it is rendered', () => {
+    expect(tabStop(5, 0, 12)).toBe(5)
+    expect(tabStop(0, 0, 12)).toBe(0)
+  })
+  it('falls back to the first rendered item when it scrolled out of the window', () => {
+    expect(tabStop(2, 24, 48)).toBe(24)
+    expect(tabStop(60, 24, 48)).toBe(24)
+    expect(tabStop(48, 24, 48)).toBe(24)
   })
 })

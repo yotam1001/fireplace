@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
-  AchievementList, AchievementUnlocked, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, DriveStatus, FlushReport, Game, GameInput, GamePatch,
+  AchievementList, AchievementUnlocked, AppState, ArtworkMatch, BackupList, Progress, Session, BackupOutcome, Diagnostics, DriveStatus, FlushReport, Game, GameInput, GamePatch,
   RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, SettingsPatch, UpdateStatus, GamesChanged, StatusChanged, LaunchCommand, LaunchProfileInput, DetectedApp
 } from './types'
 
@@ -93,7 +93,14 @@ export const api = {
   /** The Steam app id named by the files around an executable (steam_appid.txt and the like), or null. Reads local files only. */
   detectSteamApp: (exePath: string) => invoke<DetectedApp | null>('detect_steam_app', { exePath }),
   /** Replace a game's launch profiles and its pre-launch program (null or an empty exePath: none). */
-  setLaunchOptions: (id: string, profiles: LaunchProfileInput[], preLaunch: LaunchCommand | null) => invoke<Game>('set_launch_options', { id, profiles, preLaunch })
+  setLaunchOptions: (id: string, profiles: LaunchProfileInput[], preLaunch: LaunchCommand | null) => invoke<Game>('set_launch_options', { id, profiles, preLaunch }),
+
+  /** Versions, a summary of the setup and the recent log, redacted, for a bug report. */
+  getDiagnostics: () => invoke<Diagnostics>('get_diagnostics'),
+  /** Writes an error the interface caught to fireplace.log. */
+  logClientError: (message: string) => invoke<void>('log_client_error', { message }),
+  /** Opens one of the Google Cloud setup pages in the browser (the backend allows only those). */
+  openHelpLink: (url: string) => invoke<void>('open_help_link', { url })
 }
 
 /** Rust commands reject with a plain string. */

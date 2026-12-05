@@ -34,7 +34,10 @@ const ICONS = {
   trophy: 'M8 4.500h8v4.500a4 4 0 0 1-8 0zM8 6H5.500v1.500A2.500 2.500 0 0 0 8 10M16 6h2.500v1.500A2.500 2.500 0 0 1 16 10M12 13v3.500M9 19.500h6M10 16.500h4v3h-4z',
   eye: 'M2.500 12s3.500-6.500 9.500-6.500S21.500 12 21.500 12s-3.500 6.500-9.500 6.500S2.500 12 2.500 12zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
   lock: 'M7.500 11V8.500a4.500 4.500 0 0 1 9 0V11M6 11h12v8.500H6z',
-  x: 'M6 6l12 12M18 6L6 18'
+  x: 'M6 6l12 12M18 6L6 18',
+  external: 'M13.500 5.500H18.500V10.500M18.500 5.500L11 13M16 13.500V18H6V8h4.500',
+  copy: 'M9 9h10v10H9zM6 15H5V5h10v1',
+  info: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8v.01'
 } as const
 
 export type IconName = keyof typeof ICONS
@@ -162,11 +165,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={notify}>
       {children}
-      {/* Outside the app root, so toasts stay readable and dismissible while a dialog holds the rest inert. */}
+      {/* Outside the app root, so toasts stay readable and dismissible while a dialog holds the rest inert.
+          The container is a live region that is always there, so a screen reader hears every toast as it
+          arrives (a region created together with its text is often missed); errors interrupt. */}
       {createPortal(
-      <div className="toasts">
+      <div className="toasts" aria-live="polite" aria-relevant="additions text">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
+          <div key={t.id} className={`toast toast-${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
             <span className="toast-mark" aria-hidden="true">
               <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'ok' ? 'check' : 'cloud'} size={14} />
             </span>
@@ -217,9 +222,9 @@ const modalStack: OpenModal[] = []
 function syncInert(): void {
   // What is behind the dialogs is inert: not focusable, not clickable, hidden from assistive tech.
   // The title bar itself is left alone, so a frameless window can still be dragged, minimised and
-  // closed during a long operation; only its search box and sidebar toggle are held.
+  // closed during a long operation; only its search box, sidebar toggle and activity indicator are held.
   const held = modalStack.length > 0
-  document.querySelectorAll('#root .sidebar, #root .main, #root .titlebar-search, #root .titlebar-rail').forEach((el) => el.toggleAttribute('inert', held))
+  document.querySelectorAll('#root .sidebar, #root .main, #root .titlebar-search, #root .titlebar-rail, #root .activity').forEach((el) => el.toggleAttribute('inert', held))
 }
 
 function onDocumentKey(e: globalThis.KeyboardEvent): void {
