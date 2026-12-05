@@ -351,8 +351,8 @@ export function SaveProtectionCard(props: {
               <p className="muted">None yet.</p>
             ) : (
               <ol className="mini-timeline">
-                {recent.map((b, i) => (
-                  <li key={b.id} className={i === 0 ? 'is-latest' : undefined}>
+                {recent.map((b) => (
+                  <li key={b.id} className={b.id === recent.find((r) => !r.incomplete)?.id ? 'is-latest' : undefined}>
                     <span className="mini-dot" aria-hidden="true" />
                     <span className="mini-when" title={formatDateTime(b.createdAt)}>
                       {formatRelative(b.createdAt)}
@@ -743,7 +743,7 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
                 ? 'This backup is incomplete. Checking which of its files are missing…'
                 : missing === null
                   ? 'This backup is incomplete: the files missing from it are skipped, and the rest are exported.'
-                  : `This backup is incomplete: ${missing} of its ${plural(backup.fileCount, 'file')} ${missing === 1 ? 'is' : 'are'} missing everywhere and will be skipped. The other ${backup.fileCount - missing} are exported.`}
+                  : `This backup is incomplete: ${missing} of its ${plural(backup.fileCount, 'file')} ${missing === 1 ? 'is' : 'are'} missing everywhere and will be skipped.${backup.fileCount - missing === 1 ? ' The other one is exported.' : backup.fileCount - missing > 1 ? ` The other ${backup.fileCount - missing} are exported.` : ' Nothing else is left to export.'}`}
             </span>
           </p>
         )}

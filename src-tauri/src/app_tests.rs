@@ -1790,6 +1790,10 @@ fn a_backup_lists_the_backup_folder_again_when_it_is_renamed_before_the_claim() 
 fn a_failed_backup_put_right_without_an_upload_does_not_stay_failed() {
     let r = rig("/c exit");
     r.use_local_folder();
+    // Its own backup folder: the clean-up generation is per folder name and process-wide, so
+    // parallel tests cleaning up "Test Game" would otherwise make this backup distrust the listing.
+    let own = GamePatch { backup_key: Some("Put Right Test".into()), ..Default::default() };
+    r.ctx.update_game(&r.id, &own).unwrap();
     fs::write(r.saves.join("other.sav"), b"keep").unwrap();
     r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
     let key = r.game().backup_key;
