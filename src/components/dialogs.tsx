@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { api, errorText } from '../api'
 import { artworkApi, artworkOf, type ArtworkMatch } from '../lib/artwork'
 import { relativeExe } from '../lib/library'
-import type { Game, SaveSuggestion, ScanCandidate } from '../types'
+import { rankSuggestions } from '../lib/suggestions'
+import type { DetectedApp, Game, LaunchProfileInput, SaveSuggestion, ScanCandidate } from '../types'
+import { DetectedAppNote, PathText, SuggestionSource } from './SuggestionBits'
 import { Cover } from './Cover'
 import { Field, Icon, Modal, Notice, Spinner, usePickerOpen, useToast, withPicker } from './ui'
 
@@ -68,6 +70,69 @@ export function ConfirmDialog(props: {
   )
 }
 
+/** Steam's name and capsule for each app id, fetched once per session for the add dialogs. */
+const previewCache = new Map<number, Promise<ArtworkMatch | null>>()
+function steamPreview(appId: number): Promise<ArtworkMatch | null> {
+  let hit = previewCache.get(appId)
+  if (!hit) {
+    hit = api.steamAppPreview(appId).catch(() => null)
+    previewCache.set(appId, hit)
+  }
+  return hit
+}
+
+/** Run `work` over `items`, `width` at a time. */
+async function eachLimited<T>(items: T[], width: number, work: (item: T) => Promise<void>, alive: () => boolean) {
+  const queue = [...items]
+  const lane = async () => {
+    for (let item = queue.shift(); item !== undefined && alive(); item = queue.shift()) await work(item)
+  }
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, lane))
+}
+
+/** The Steam match found in a game's files: the store's capsule and name, or the bare app id while that loads (or when Steam is not asked). */
+function SteamMatch({ app, preview }: { app: DetectedApp; preview: ArtworkMatch | null | undefined }) {
+  return (
+    <span className="steam-match">
+      <Icon name="check" size={13} />
+      <span>
+        {preview ? (
+          <>
+            Matched to <strong>{preview.name}</strong> on Steam ·{' '}
+          </>
+        ) : (
+          'Steam match · '
+        )}
+        <DetectedAppNote app={app} />
+      </span>
+    </span>
+  )
+}
+
+/** "Back up saves from …": the best suggestion with a tickbox. Ticking it is the user's confirmation. */
+function SaveChoice(props: { suggestions: SaveSuggestion[] | null; ticked: boolean; disabled: boolean; onTick: (on: boolean) => void }) {
+  const best = props.suggestions?.[0]
+  if (props.suggestions === null) {
+    return (
+      <span className="save-choice is-loading">
+        <Spinner size={11} /> Looking for its saves…
+      </span>
+    )
+  }
+  if (!best) return <span className="save-choice is-none">No save folder found yet. You can add one from the game’s page after playing.</span>
+  return (
+    <label className="save-choice">
+      <input type="checkbox" checked={props.ticked} disabled={props.disabled} onChange={(e) => props.onTick(e.target.checked)} />
+      <span className="save-choice-body">
+        <span className="save-choice-head">
+          Back up saves from <SuggestionSource suggestion={best} />
+        </span>
+        <PathText path={best.displayPath} full={best.path} />
+      </span>
+    </label>
+  )
+}
+
 export function AddGameDialog(props: { exePath: string; onClose: () => void; onAdded: (game: Game) => void }) {
   const notify = useToast()
   const picking = usePickerOpen()
@@ -77,6 +142,10 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
   const [wantCover, setWantCover] = useState(false)
   const [stage, setStage] = useState<null | 'adding' | 'cover'>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [app, setApp] = useState<DetectedApp | null>(null)
+  const [preview, setPreview] = useState<ArtworkMatch | null | undefined>(undefined)
+  const [suggestions, setSuggestions] = useState<SaveSuggestion[] | null>(null)
+  const [saveTicked, setSaveTicked] = useState(false)
   const busy = stage !== null
 
   useEffect(() => {
@@ -85,6 +154,24 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
       .defaultNameForExe(props.exePath)
       .then((n) => alive && setName((current) => current || n))
       .catch(() => undefined)
+    // What the game's own files say, then what that means: a Steam match and its likely save folder.
+    api
+      .detectSteamApp(props.exePath)
+      .catch(() => null)
+      .then((found) => {
+        if (!alive) return
+        setApp(found)
+        if (found) void steamPreview(found.appId).then((p) => alive && setPreview(p))
+      })
+    api
+      .suggestSaveFoldersForExe('', props.exePath)
+      .catch(() => [] as SaveSuggestion[])
+      .then((list) => {
+        if (!alive) return
+        const ranked = rankSuggestions(list)
+        setSuggestions(ranked)
+        setSaveTicked(ranked[0]?.confidence === 'high')
+      })
     return () => {
       alive = false
     }
@@ -94,9 +181,10 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
     if (busy || !name.trim()) return
     setStage('adding')
     setProblem(null)
+    const best = saveTicked ? suggestions?.[0] : undefined
     let game: Game
     try {
-      game = await api.addGame({ name: name.trim(), exePath: props.exePath, args, cwd: cwd.trim() || undefined })
+      game = await api.addGame({ name: name.trim(), exePath: props.exePath, args, cwd: cwd.trim() || undefined, saveFolders: best ? [best.path] : undefined })
     } catch (e) {
       // Shown in the dialog, next to what has to change.
       setProblem(errorText(e))
@@ -143,12 +231,18 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
     >
       <div className="form" onKeyDown={onEnter(submit)}>
         {problem && <Notice tone="error" title="This game could not be added">{problem}</Notice>}
-        <Field label="Name">
+        <Field label="Name" status={app ? <SteamMatch app={app} preview={preview} /> : undefined}>
           <input type="text" data-autofocus value={name} onChange={(e) => setName(e.target.value)} maxLength={200} disabled={busy} />
         </Field>
         <Field label="Executable">
           <input type="text" value={props.exePath} readOnly className="mono" tabIndex={-1} />
         </Field>
+        <div className="field" role="group" aria-label="Saves">
+          <span className="field-head">
+            <span className="field-label">Saves</span>
+          </span>
+          <SaveChoice suggestions={suggestions} ticked={saveTicked} disabled={busy} onTick={setSaveTicked} />
+        </div>
         <Field label="Launch arguments" hint="Optional. Passed to the game exactly as typed.">
           <input type="text" value={args} onChange={(e) => setArgs(e.target.value)} placeholder="-windowed" className="mono" maxLength={2000} spellCheck={false} disabled={busy} />
         </Field>
@@ -181,31 +275,71 @@ export function AddGameDialog(props: { exePath: string; onClose: () => void; onA
 
 interface Row extends ScanCandidate {
   selected: boolean
+  /** Suggestions for the row's current executable; null while being looked up. */
+  suggestions: SaveSuggestion[] | null
+  saveTicked: boolean
 }
 
+/**
+ * Everything found in a folder, as a checklist: each game with its cleaned (editable) name, the executable to use,
+ * the Steam match its files name, and the save folder to back up. One "Add N games" adds the ticked ones.
+ */
 export function ScanDialog(props: { folder: string; onClose: () => void; /** Called instead of onClose after an import, with the games that were added. */ onImported?: (added: Game[]) => void }) {
   const notify = useToast()
   const [rows, setRows] = useState<Row[] | null>(null)
+  const [previews, setPreviews] = useState<Record<number, ArtworkMatch | null>>({})
   const [error, setError] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number; name: string } | null>(null)
   const busy = progress !== null
-
-  useEffect(() => {
-    let alive = true
-    api
-      .scanFolder(props.folder)
-      // A row the scanner could not name starts unticked, and is flagged for a name if ticked.
-      .then((found) => alive && setRows(found.map((c) => ({ ...c, selected: !c.alreadyInLibrary && c.name.trim() !== '' }))))
-      .catch((e) => alive && setError(errorText(e)))
-    return () => {
-      alive = false
-    }
-  }, [props.folder])
+  const alive = useRef(true)
+  useEffect(() => () => void (alive.current = false), [])
 
   const update = (index: number, patch: Partial<Row>) => setRows((all) => (all ? all.map((r, i) => (i === index ? { ...r, ...patch } : r)) : all))
+
+  /** Look up save folders for rows (by index), a few at a time. Results only land if the row still has that executable. */
+  const lookUpSaves = (targets: { index: number; name: string; exePath: string }[]) =>
+    eachLimited(
+      targets,
+      3,
+      async (t) => {
+        const list = rankSuggestions(await api.suggestSaveFoldersForExe(t.name, t.exePath).catch(() => [] as SaveSuggestion[]))
+        setRows((all) => (all ? all.map((r, i) => (i === t.index && r.exePath === t.exePath ? { ...r, suggestions: list, saveTicked: list[0]?.confidence === 'high' } : r)) : all))
+      },
+      () => alive.current
+    )
+
+  useEffect(() => {
+    api
+      .scanFolder(props.folder)
+      .then((found) => {
+        if (!alive.current) return
+        // A row the scanner could not name starts unticked, and is flagged for a name if ticked.
+        const initial: Row[] = found.map((c) => ({ ...c, selected: !c.alreadyInLibrary && c.name.trim() !== '', suggestions: c.alreadyInLibrary ? [] : null, saveTicked: false }))
+        setRows(initial)
+        void lookUpSaves(initial.flatMap((r, index) => (r.alreadyInLibrary ? [] : [{ index, name: r.name, exePath: r.exePath }])))
+        const ids = [...new Set(initial.filter((r) => !r.alreadyInLibrary && r.steamApp).map((r) => r.steamApp!.appId))]
+        void eachLimited(
+          ids,
+          2,
+          async (id) => {
+            const p = await steamPreview(id)
+            if (alive.current) setPreviews((all) => ({ ...all, [id]: p }))
+          },
+          () => alive.current
+        )
+      })
+      .catch((e) => alive.current && setError(errorText(e)))
+  }, [props.folder]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const switchExe = (index: number, row: Row, exePath: string) => {
+    update(index, { exePath, suggestions: null, saveTicked: false })
+    void lookUpSaves([{ index, name: row.name, exePath }])
+  }
+
   const available = (rows ?? []).filter((r) => !r.alreadyInLibrary)
   const selected = available.filter((r) => r.selected)
   const unnamed = selected.filter((r) => !r.name.trim())
+  const withSaves = selected.filter((r) => r.saveTicked && r.suggestions?.[0])
   const allSelected = available.length > 0 && selected.length === available.length
 
   const addAll = async () => {
@@ -213,16 +347,31 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
     let added = 0
     const games: Game[] = []
     const failures: string[] = []
+    const noFolder: string[] = []
     for (const [i, row] of selected.entries()) {
-      setProgress({ done: i, total: selected.length, name: row.name.trim() })
+      const name = row.name.trim()
+      setProgress({ done: i, total: selected.length, name })
+      const save = row.saveTicked ? row.suggestions?.[0] : undefined
       try {
-        games.push(await api.addGame({ name: row.name.trim(), exePath: row.exePath }))
+        games.push(await api.addGame({ name, exePath: row.exePath, saveFolders: save ? [save.path] : undefined }))
         added++
       } catch (e) {
-        failures.push(`${row.name.trim()}: ${errorText(e)}`)
+        if (!save) {
+          failures.push(`${name}: ${errorText(e)}`)
+          continue
+        }
+        // The save folder was the problem (say another game uses it): add the game without it.
+        try {
+          games.push(await api.addGame({ name, exePath: row.exePath }))
+          added++
+          noFolder.push(`${name}: ${errorText(e)}`)
+        } catch (again) {
+          failures.push(`${name}: ${errorText(again)}`)
+        }
       }
     }
     if (added > 0) notify('ok', `Added ${added} ${added === 1 ? 'game' : 'games'} to your library.`)
+    if (noFolder.length > 0) notify('info', `${noFolder.length === 1 ? 'One game was' : `${noFolder.length} games were`} added without a save folder. ${noFolder.join(' ')}`)
     if (failures.length > 0) notify('error', `${failures.length === 1 ? 'One game was' : `${failures.length} games were`} not added. ${failures.join(' ')}`)
     if (props.onImported) props.onImported(games)
     else props.onClose()
@@ -232,7 +381,7 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
     ? ''
     : unnamed.length > 0
       ? `${unnamed.length === 1 ? 'One ticked game needs' : `${unnamed.length} ticked games need`} a name`
-      : `${selected.length} of ${available.length} selected`
+      : `${selected.length} of ${available.length} selected${withSaves.length > 0 ? ` · ${withSaves.length} with saves backed up` : ''}`
 
   return (
     <Modal
@@ -293,13 +442,15 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
               <span>Select all</span>
             </label>
           )}
-          <ul className="scan-list">
+          <ul className="scan-list scan-list-rich">
             {rows.map((row, i) => {
               const options = [row.exePath, ...row.alternatives.filter((a) => a !== row.exePath)]
               const missingName = !row.alreadyInLibrary && !row.name.trim()
               const flagged = missingName && row.selected
+              const preview = row.steamApp ? previews[row.steamApp.appId] : undefined
+              const renamed = row.folderName && row.folderName !== row.name.trim()
               return (
-                <li key={`${row.folder}|${i}`} className={`scan-row${row.alreadyInLibrary ? ' is-known' : ''}${flagged ? ' is-invalid' : ''}`}>
+                <li key={`${row.folder}|${i}`} className={`scan-row scan-row-rich${row.alreadyInLibrary ? ' is-known' : ''}${flagged ? ' is-invalid' : ''}${row.selected && !row.alreadyInLibrary ? ' is-on' : ''}`}>
                   <input
                     type="checkbox"
                     checked={row.selected && !row.alreadyInLibrary}
@@ -307,35 +458,50 @@ export function ScanDialog(props: { folder: string; onClose: () => void; /** Cal
                     onChange={(e) => update(i, { selected: e.target.checked })}
                     aria-label={`Add ${row.name.trim() || relativeExe(row.exePath, row.folder)}`}
                   />
+                  <span className={`scan-thumb${preview?.thumbnail ? ' has-image' : ''}`} aria-hidden="true">
+                    {preview?.thumbnail ? <img src={preview.thumbnail} alt="" draggable={false} /> : <Icon name="play" size={18} />}
+                  </span>
                   <div className="scan-fields">
-                    <input
-                      type="text"
-                      value={row.name}
-                      onChange={(e) => update(i, { name: e.target.value, ...(missingName && e.target.value.trim() ? { selected: true } : {}) })}
-                      disabled={row.alreadyInLibrary || busy}
-                      maxLength={200}
-                      aria-label="Name"
-                      aria-invalid={flagged}
-                      placeholder="Name this game to add it"
-                    />
+                    <div className="scan-name-line">
+                      <input
+                        type="text"
+                        value={row.name}
+                        onChange={(e) => update(i, { name: e.target.value, ...(missingName && e.target.value.trim() ? { selected: true } : {}) })}
+                        disabled={row.alreadyInLibrary || busy}
+                        maxLength={200}
+                        aria-label="Name"
+                        aria-invalid={flagged}
+                        placeholder="Name this game to add it"
+                      />
+                      {row.alreadyInLibrary && (
+                        <span className="tag">
+                          <Icon name="check" size={12} /> In library
+                        </span>
+                      )}
+                    </div>
+                    {renamed && !row.alreadyInLibrary && (
+                      <span className="scan-origin">
+                        Folder <span className="mono">{row.folderName}</span>
+                      </span>
+                    )}
                     {options.length > 1 && !row.alreadyInLibrary ? (
-                      <select value={row.exePath} onChange={(e) => update(i, { exePath: e.target.value })} className="mono" aria-label="Executable" disabled={busy}>
-                        {options.map((o) => (
-                          <option key={o} value={o}>
-                            {relativeExe(o, row.folder)}
-                          </option>
-                        ))}
-                      </select>
+                      <label className="scan-exe-pick">
+                        <span>Starts</span>
+                        <select value={row.exePath} onChange={(e) => switchExe(i, row, e.target.value)} className="mono" aria-label="Executable" disabled={busy}>
+                          {options.map((o) => (
+                            <option key={o} value={o}>
+                              {relativeExe(o, row.folder)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     ) : (
                       <span className="scan-exe mono">{relativeExe(row.exePath, row.folder)}</span>
                     )}
+                    {row.steamApp && !row.alreadyInLibrary && <SteamMatch app={row.steamApp} preview={preview} />}
+                    {!row.alreadyInLibrary && <SaveChoice suggestions={row.suggestions} ticked={row.saveTicked} disabled={busy || !row.selected} onTick={(on) => update(i, { saveTicked: on })} />}
                     {missingName && <span className={flagged ? 'field-error' : 'field-hint'}>{flagged ? 'This game needs a name before it can be added.' : 'No name could be worked out for this one. Type a name to add it.'}</span>}
                   </div>
-                  {row.alreadyInLibrary && (
-                    <span className="tag">
-                      <Icon name="check" size={12} /> In library
-                    </span>
-                  )}
                 </li>
               )
             })}
@@ -355,6 +521,9 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
   const [args, setArgs] = useState(game.args)
   const [cwd, setCwd] = useState(game.cwd)
   const [backupKey, setBackupKey] = useState(game.backupKey)
+  const initialProfiles = (): LaunchProfileInput[] => game.launchProfiles.map((p) => ({ id: p.id, name: p.name, exePath: p.exePath, args: p.args, cwd: p.cwd }))
+  const [profiles, setProfiles] = useState<LaunchProfileInput[]>(initialProfiles)
+  const [pre, setPre] = useState({ exePath: game.preLaunch?.exePath ?? '', args: game.preLaunch?.args ?? '', cwd: game.preLaunch?.cwd ?? '', wait: game.preLaunch?.wait ?? true })
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
@@ -373,6 +542,10 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
     setProblem(null)
     try {
       await api.updateGame(game.id, { name: name.trim(), exePath, args, cwd: cwd.trim(), backupKey: backupKey.trim() })
+      const before = JSON.stringify({ p: initialProfiles(), pre: game.preLaunch ?? null })
+      const preNow = pre.exePath.trim() ? { ...pre, exePath: pre.exePath.trim(), cwd: pre.cwd.trim() } : null
+      const profilesNow = profiles.map((p) => ({ ...p, name: p.name.trim(), exePath: p.exePath.trim(), cwd: p.cwd.trim() }))
+      if (JSON.stringify({ p: profilesNow, pre: preNow }) !== before) await api.setLaunchOptions(game.id, profilesNow, preNow)
       props.onClose()
     } catch (e) {
       setProblem(errorText(e))
@@ -431,6 +604,67 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
         >
           <input type="text" value={backupKey} onChange={(e) => setBackupKey(e.target.value)} maxLength={80} disabled={busy} />
         </Field>
+        <details className="more" open={profiles.length > 0 || Boolean(game.preLaunch)}>
+          <summary>
+            <Icon name="chevron" size={14} /> Launch profiles and a program to run first
+          </summary>
+          <div className="form launch-opts">
+            <div className="field" role="group" aria-label="Launch profiles">
+              <span className="field-head">
+                <span className="field-label">Launch profiles</span>
+              </span>
+              <span className="field-hint">Other ways to start this game (another executable, other arguments). Pick one from the arrow beside Play.</span>
+              {profiles.map((p, i) => {
+                const set = (patch: Partial<LaunchProfileInput>) => setProfiles((all) => all.map((x, j) => (j === i ? { ...x, ...patch } : x)))
+                return (
+                  <div key={p.id || `new-${i}`} className="profile-card">
+                    <div className="input-row">
+                      <input type="text" aria-label="Profile name" placeholder="Name, e.g. DirectX 11" value={p.name} onChange={(e) => set({ name: e.target.value })} maxLength={60} disabled={busy} />
+                      <button className="icon-btn" type="button" aria-label={`Remove the profile ${p.name || i + 1}`} title="Remove this profile" disabled={busy} onClick={() => setProfiles((all) => all.filter((_, j) => j !== i))}>
+                        <Icon name="trash" />
+                      </button>
+                    </div>
+                    <div className="input-row">
+                      <input type="text" aria-label="Profile executable" className="mono" value={p.exePath} onChange={(e) => set({ exePath: e.target.value })} spellCheck={false} disabled={busy} />
+                      <button className="btn" type="button" disabled={busy || picking} onClick={() => pick(api.pickExe, (v) => set({ exePath: v }))}>
+                        Browse…
+                      </button>
+                    </div>
+                    <div className="input-row">
+                      <input type="text" aria-label="Profile arguments" className="mono" placeholder="Arguments" value={p.args} onChange={(e) => set({ args: e.target.value })} maxLength={2000} spellCheck={false} disabled={busy} />
+                      <input type="text" aria-label="Profile working directory" className="mono" placeholder="Working directory (optional)" value={p.cwd} onChange={(e) => set({ cwd: e.target.value })} spellCheck={false} disabled={busy} />
+                    </div>
+                  </div>
+                )
+              })}
+              {profiles.length < 8 && (
+                <button className="btn btn-quiet profile-add" type="button" disabled={busy} onClick={() => setProfiles((all) => [...all, { id: '', name: '', exePath, args: '', cwd: '' }])}>
+                  <Icon name="plus" /> Add a profile
+                </button>
+              )}
+            </div>
+            <Field label="Before launch" hint="Runs every time before the game starts, e.g. a mod loader or a controller mapper. Leave empty for none." group>
+              <div className="input-row">
+                <input type="text" aria-label="Program to run before launch" className="mono" placeholder="No program" value={pre.exePath} onChange={(e) => setPre({ ...pre, exePath: e.target.value })} spellCheck={false} disabled={busy} />
+                <button className="btn" type="button" disabled={busy || picking} onClick={() => pick(api.pickExe, (v) => setPre((x) => ({ ...x, exePath: v })))}>
+                  Browse…
+                </button>
+              </div>
+              {pre.exePath.trim() && (
+                <>
+                  <input type="text" aria-label="Its arguments" className="mono" placeholder="Arguments" value={pre.args} onChange={(e) => setPre({ ...pre, args: e.target.value })} maxLength={2000} spellCheck={false} disabled={busy} />
+                  <label className="check">
+                    <input type="checkbox" checked={pre.wait} onChange={(e) => setPre({ ...pre, wait: e.target.checked })} disabled={busy} />
+                    <span>
+                      <strong>Wait for it to close first</strong>
+                      <small>The game starts once it exits, or after two minutes at most.</small>
+                    </span>
+                  </label>
+                </>
+              )}
+            </Field>
+          </div>
+        </details>
       </div>
     </Modal>
   )
@@ -515,6 +749,7 @@ export function ArtworkDialog(props: { game: Game; /** Whether Steam may be sear
           <p className="artwork-source">
             {game.coverFile ? 'Your own image' : artwork?.cover ? 'From Steam' : 'Generated by Fireplace'}
             {artwork && <small>{game.coverFile ? `Banner and logo from Steam: ${artwork.name}` : artwork.name}</small>}
+            {artwork && game.steamApp?.appId === artwork.appId && <small className="matched-from">Matched from {game.steamApp.source.split('\\').pop()}</small>}
           </p>
           <div className="artwork-own">
             <button className="btn btn-block" disabled={locked || picking} onClick={() => run('pick', () => withPicker(() => api.pickCover(game.id)))}>

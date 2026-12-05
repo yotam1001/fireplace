@@ -42,6 +42,9 @@ pub(crate) fn game(save_folders: &[&Path]) -> Game {
         artwork_checked: false,
         pending_uploads: 0,
         cover_tint: None,
+        steam_app: None,
+        launch_profiles: Vec::new(),
+        pre_launch: None,
     }
 }
 

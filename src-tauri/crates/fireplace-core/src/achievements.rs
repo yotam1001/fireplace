@@ -19,7 +19,7 @@ use crate::artwork::{is_allowed_url, SteamClient, MAX_JSON_BYTES};
 use crate::error::{Error, Result};
 use crate::library::iso;
 use crate::model::{Achievement, AchievementProgress};
-use crate::paths::{self, KnownDirs};
+use crate::paths::KnownDirs;
 
 pub const LIST_URL: &str = "https://api.steampowered.com/IPlayerService/GetGameAchievements/v1/";
 /// Achievement icons: `<base><app id>/<file name from the list>`.
@@ -182,30 +182,13 @@ impl UnlockLocation {
 }
 
 /// The five known locations, for the folders this user has.
+/// The list of emulator roots is shared with the save-folder suggestions
+/// ([`crate::emulators::emulator_roots`]); only the roots with an unlock file are read here.
 pub fn unlock_locations(known: &KnownDirs) -> Vec<UnlockLocation> {
-    let mut out = Vec::new();
-    if let Some(app_data) = &known.app_data {
-        for label in ["Goldberg SteamEmu Saves", "GSE Saves"] {
-            out.push(UnlockLocation { label, root: PathBuf::from(paths::join(app_data, label)), file: "achievements.json", json: true });
-        }
-    }
-    if let Some(public) = &known.public {
-        for label in ["CODEX", "RUNE"] {
-            out.push(UnlockLocation {
-                label,
-                root: PathBuf::from(paths::join(public, &format!("Documents\\Steam\\{label}"))),
-                file: "achievements.ini",
-                json: false,
-            });
-        }
-        out.push(UnlockLocation {
-            label: "OnlineFix",
-            root: PathBuf::from(paths::join(public, "Documents\\OnlineFix")),
-            file: "Stats\\Achievements.ini",
-            json: false,
-        });
-    }
-    out
+    crate::emulators::emulator_roots(known)
+        .into_iter()
+        .filter_map(|r| r.unlocks.map(|(file, json)| UnlockLocation { label: r.label, root: r.root, file, json }))
+        .collect()
 }
 
 /// A plain file reached without passing through any link, or nothing.

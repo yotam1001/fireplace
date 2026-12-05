@@ -21,7 +21,7 @@ import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { hashName, seededRandom } from '../lib/art'
 import { setMediaResolver } from '../lib/media'
-import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, DriveStatus, FlushReport, Game, GameInput, GamePatch, RestoreOutcome, ScanCandidate, Settings, UpdateStatus } from '../types'
+import type { AchievementList, AppState, Artwork, ArtworkMatch, BackupOutcome, Notice, Progress, QueueReason, BackupSummary, DriveStatus, FlushReport, Game, GameInput, GamePatch, LaunchCommand, LaunchProfileInput, RestoreOutcome, SaveSuggestion, ScanCandidate, Settings, UpdateStatus } from '../types'
 import { mockAchievements, mockSessions } from './mockExtras'
 import { standInAchievementIcon, standInCover, standInGameIcon, standInHero, standInIcon, standInLogo, standInThumb } from './standins'
 
@@ -127,8 +127,24 @@ function seedGame(s: Seed, i: number): MockGame {
     favorite: Boolean(s.fav),
     pendingUploads: s.backup?.[0] === 'queued' ? 1 : 0,
     artworkChecked: true,
-    achievements: null
+    achievements: null,
+    steamApp: i % 3 === 0 ? { appId: 1000 + i, source: 'steam_appid.txt' } : null,
+    launchProfiles: i === 0 ? [{ id: 'p1', name: 'DirectX 11', exePath: `D:\\Games\\${folder}\\${folder.replace(/ /g, '')}.exe`, args: '-dx11', cwd: '' }] : [],
+    preLaunch: null
   }
+}
+
+/** Save-folder suggestions shaped like the real ones: an emulator folder first when the game has an app id. */
+function mockSuggestions(folder: string, appId: number | null): SaveSuggestion[] {
+  const out: SaveSuggestion[] = []
+  if (appId) {
+    out.push({ path: `C:\\Users\\sam\\AppData\\Roaming\\GSE Saves\\${appId}`, displayPath: `%APPDATA%\\GSE Saves\\${appId}`, origin: 'GSE Saves', score: 150, kind: 'emulator', confidence: 'high' })
+  }
+  out.push(
+    { path: `C:\\Users\\sam\\AppData\\LocalLow\\${folder}`, displayPath: `%LOCALLOW%\\${folder}`, origin: 'AppData\\LocalLow', score: 100, kind: 'name', confidence: 'medium' },
+    { path: `C:\\Users\\sam\\Documents\\My Games\\${folder} Configs`, displayPath: `%DOCUMENTS%\\My Games\\${folder} Configs`, origin: 'Documents\\My Games', score: 55, kind: 'name', confidence: 'low' }
+  )
+  return out
 }
 
 function initialDrive(): DriveStatus {
@@ -446,7 +462,10 @@ export function installMockBackend(): void {
         favorite: false,
         pendingUploads: 0,
         artworkChecked: false,
-        achievements: null
+        achievements: null,
+        steamApp: /hollow/i.test(input.exePath) ? { appId: 367520, source: 'steam_appid.txt' } : null,
+        launchProfiles: [],
+        preLaunch: null
       }
       games.push(g)
       icons.add(g.id)
@@ -492,8 +511,10 @@ export function installMockBackend(): void {
       await wait(900)
       const folder = String(a.folder)
       const base = folder.replace(/\\+$/, '')
-      const row = (name: string, dir: string, exe: string, alternatives: string[] = [], alreadyInLibrary = false): ScanCandidate => ({
+      const row = (name: string, dir: string, exe: string, alternatives: string[] = [], alreadyInLibrary = false, appId?: number, source = 'steam_appid.txt'): ScanCandidate => ({
         name,
+        folderName: dir,
+        steamApp: appId ? { appId, source } : null,
         // The backend echoes the folder in the form it was given, trailing slash and all.
         folder: `${base}\\${dir}${folder.endsWith('\\') ? '\\' : ''}`,
         exePath: `${base}\\${dir}\\${exe}`,
@@ -501,8 +522,8 @@ export function installMockBackend(): void {
         alreadyInLibrary
       })
       return [
-        row('Hollow Lantern', 'Hollow Lantern', 'HollowLantern.exe'),
-        row('Ash and Ivy', 'AshAndIvy', 'bin\\x64\\AshIvy-Win64-Shipping.exe', ['AshIvyLauncher.exe', 'bin\\x64\\AshIvy-Win64-Shipping.exe']),
+        row('Hollow Lantern', 'Hollow.Lantern.v1.5.78-GOG', 'HollowLantern.exe', [], false, 367520),
+        row('Ash and Ivy', 'Ash_and_Ivy-[FitGirl Repack]', 'bin\\x64\\AshIvy-Win64-Shipping.exe', ['AshIvyLauncher.exe', 'bin\\x64\\AshIvy-Win64-Shipping.exe'], false, 1086940, 'steam_emu.ini'),
         row('Lanternwake', 'Lanternwake', 'Lanternwake.exe', [], true),
         row('', '~~~', 'game.exe'),
         row('Quarry of the Seven Sleepers and Other Stories From the Lower Valley', 'Quarry7', 'Quarry.exe', ['Quarry.exe', 'tools\\ModManager.exe']),
@@ -515,10 +536,36 @@ export function installMockBackend(): void {
       await wait(300)
       if (g.saveFolders.length > 0) return []
       const folder = g.name.replace(/[^A-Za-z0-9 ]/g, '').trim().slice(0, 28)
-      return [
-        { path: `C:\\Users\\sam\\AppData\\LocalLow\\${folder}`, origin: 'LocalLow', score: 0.9 },
-        { path: `C:\\Users\\sam\\Documents\\My Games\\${folder}`, origin: 'Documents', score: 0.7 }
-      ]
+      return mockSuggestions(folder, g.steamApp?.appId ?? g.artwork?.appId ?? null)
+    },
+    suggest_save_folders_for_exe: async (a) => {
+      await wait(400)
+      const exe = String(a.exePath)
+      const parts = exe.split('\\')
+      const name = String(a.name) || parts[parts.length - 2] || 'Game'
+      if (/tinderbox/i.test(exe)) return []
+      return mockSuggestions(name.replace(/[^A-Za-z0-9 ]/g, '').trim(), /hollow/i.test(exe) ? 367520 : /ash/i.test(exe) ? 1086940 : null).slice(0, 4)
+    },
+    steam_app_preview: async (a): Promise<ArtworkMatch | null> => {
+      await wait(500)
+      if (!settings.autoArtwork) return null
+      const appId = Number(a.appId)
+      const name = appId === 367520 ? 'Hollow Lantern' : appId === 1086940 ? 'Ash and Ivy' : `Steam app ${appId}`
+      return { appId, name, thumbnail: standInCover(name) }
+    },
+    set_launch_options: async (a) => {
+      const g = find(String(a.id))
+      await wait(300)
+      const profiles = (a.profiles as LaunchProfileInput[]) ?? []
+      for (const p of profiles) {
+        if (!p.name.trim()) throw 'Profile name is required.'
+        if (!/^[A-Za-z]:\\.+\.exe$/i.test(p.exePath)) throw `Profile "${p.name}": Executable must be a .exe file.`
+      }
+      g.launchProfiles = profiles.map((p, i) => ({ ...p, name: p.name.trim(), id: p.id || `p${Date.now()}${i}` }))
+      const pre = a.preLaunch as LaunchCommand | null
+      g.preLaunch = pre && pre.exePath.trim() ? pre : null
+      changed()
+      return structuredClone(g)
     },
     pick_cover: async (a) => {
       const g = find(String(a.id))

@@ -1,6 +1,7 @@
 // Mirrors the camelCase JSON produced by the Rust side (fireplace-core `model` and the app's `AppState`).
 
-export type BackupKind = 'manual' | 'auto' | 'safety'
+/** `preUpdate`: taken by itself before the first launch after the game's executable changed (treated like `safety`). */
+export type BackupKind = 'manual' | 'auto' | 'safety' | 'preUpdate'
 export type BackupState = 'ok' | 'skipped' | 'queued' | 'error'
 export type Destination = 'gdrive' | 'local'
 
@@ -39,6 +40,12 @@ export interface Game {
   artworkChecked: boolean
   /** The page tint (#rrggbb) from the user's own cover; absent without one, or until worked out. */
   coverTint?: string
+  /** The Steam app id found in the game's own files (steam_appid.txt and the like), or null. */
+  steamApp: DetectedApp | null
+  /** Other ways to start the game. The game's own exe, args and cwd are always the default. */
+  launchProfiles: LaunchProfile[]
+  /** A program run before the game every time, or null. */
+  preLaunch: LaunchCommand | null
 }
 
 export type ArtKind = 'cover' | 'hero' | 'logo' | 'icon'
@@ -206,7 +213,7 @@ export interface Notice {
    * changed, or the user gave up on it); the older files were set aside. restoreRecoveryFailed: it could not
    * be undone yet and the game is held (offer `api.abandonInterruptedRestore`).
    */
-  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered'
+  kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed'
   gameId: string | null
   message: string
 }
@@ -250,12 +257,21 @@ export interface ScanCandidate {
   folder: string
   alternatives: string[]
   alreadyInLibrary: boolean
+  /** The Steam app id named by the game's files, or null. */
+  steamApp: DetectedApp | null
+  /** The folder's name as it is on disk, before it was cleaned into `name`. */
+  folderName: string
 }
 
 export interface SaveSuggestion {
   path: string
   origin: string
   score: number
+  /** How it was found: an emulator's folder for the game's Steam app id, an emulator's portable folder, a folder named like the game, or a Saves folder next to it. */
+  kind: SuggestionKind
+  confidence: Confidence
+  /** `path` with `%APPDATA%`-style abbreviations, for display only. */
+  displayPath: string
 }
 
 export interface BackupSummary {
@@ -327,3 +343,39 @@ export interface FlushReport {
 }
 
 
+// ---- Batch C: import, save detection, launch profiles --------------------------------
+
+export interface DetectedApp {
+  appId: number
+  /** The file that named it, e.g. "steam_appid.txt" or "steam_settings\steam_appid.txt". */
+  source: string
+}
+
+export type SuggestionKind = 'emulator' | 'portable' | 'name' | 'gameFolder'
+export type Confidence = 'low' | 'medium' | 'high'
+
+export interface LaunchProfile {
+  id: string
+  name: string
+  exePath: string
+  args: string
+  /** Empty: the executable's folder. */
+  cwd: string
+}
+
+export interface LaunchCommand {
+  exePath: string
+  args: string
+  cwd: string
+  /** Wait for it to exit (at most two minutes) before the game starts. */
+  wait: boolean
+}
+
+/** A profile as sent to `setLaunchOptions`; `id` is empty for a new one. */
+export interface LaunchProfileInput {
+  id: string
+  name: string
+  exePath: string
+  args: string
+  cwd: string
+}

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::fsutil::write_atomic;
-use crate::model::{AchievementSummary, Artwork, BackupStatus, Game, GameInput, GamePatch, Settings, SettingsPatch};
+use crate::model::{AchievementSummary, Artwork, BackupStatus, DetectedApp, Game, GameInput, GamePatch, LaunchCommand, LaunchProfile, Settings, SettingsPatch};
 use crate::paths::{self, same_path, unsafe_save_folder_reason, KnownDirs};
 
 pub fn iso(t: DateTime<Utc>) -> String {
@@ -54,27 +54,7 @@ pub fn is_valid_backup_key(key: &str) -> bool {
 
 /// "HollowKnight_v1.5.78 (GOG)" -> "Hollow Knight".
 pub fn prettify_name(raw: &str) -> String {
-    static NOISE: OnceLock<Regex> = OnceLock::new();
-    static BRACKETS: OnceLock<Regex> = OnceLock::new();
-    static CAMEL: OnceLock<Regex> = OnceLock::new();
-    let mut s = raw.replace(['_', '.'], " ");
-    // Drop common release noise: versions, build tags, store tags.
-    let noise = re(
-        &NOISE,
-        r"(?i)^(\S.*?)\s+[-(\[]?\s*(v\d+(\s\d+)*|build\s*\d+|gog|drm[- ]?free|win(dows)?[ -]?(64|32)|x64|x86|64[- ]?bit|32[- ]?bit)\b.*$",
-    );
-    if let Some(c) = noise.captures(&s) {
-        s = c[1].to_string();
-    }
-    s = re(&BRACKETS, r"[(\[{][^)\]}]*[)\]}]").replace_all(&s, " ").into_owned();
-    s = re(&CAMEL, r"([a-z])([A-Z])").replace_all(&s, "$1 $2").into_owned();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = s.trim_end_matches(['-', ' ']).to_string();
-    if s.is_empty() {
-        raw.trim().to_string()
-    } else {
-        s
-    }
+    crate::gamefiles::clean_game_name(raw)
 }
 
 /// "C:\Games\Hollow Knight\hollow_knight.exe" -> "Hollow Knight" (falls back to the exe name).
@@ -96,7 +76,7 @@ pub fn default_game_name(exe_path: &str) -> String {
     }
 }
 
-fn clean_string(value: &str, field: &str, max: usize, allow_empty: bool) -> Result<String> {
+pub(crate) fn clean_string(value: &str, field: &str, max: usize, allow_empty: bool) -> Result<String> {
     let s = value.trim();
     if !allow_empty && s.is_empty() {
         return Err(Error::validation(format!("{field} is required.")));
@@ -110,7 +90,7 @@ fn clean_string(value: &str, field: &str, max: usize, allow_empty: bool) -> Resu
     Ok(s.to_string())
 }
 
-fn clean_abs_path(value: &str, field: &str, allow_empty: bool) -> Result<String> {
+pub(crate) fn clean_abs_path(value: &str, field: &str, allow_empty: bool) -> Result<String> {
     let s = clean_string(value, field, 1024, allow_empty)?;
     if s.is_empty() {
         return Ok(s);
@@ -406,6 +386,9 @@ impl LibraryStore {
             artwork_checked: false,
             pending_uploads: 0,
             cover_tint: None,
+            steam_app: None,
+            launch_profiles: Vec::new(),
+            pre_launch: None,
         };
         check_save_folders_against_game(&game.exe_path, &game.save_folders)?;
         self.check_save_folders_against_other_games(&game.id, &game.save_folders)?;
@@ -523,6 +506,22 @@ impl LibraryStore {
     pub fn set_favorite(&mut self, id: &str, favorite: bool) -> Result<Game> {
         let mut g = self.get(id)?;
         g.favorite = favorite;
+        self.replace(g)
+    }
+
+    /// Record the Steam app id found in the game's files (or that none was found).
+    pub fn set_steam_app(&mut self, id: &str, app: Option<DetectedApp>) -> Result<Game> {
+        let mut g = self.get(id)?;
+        g.steam_app = app;
+        self.replace(g)
+    }
+
+    /// Replace the launch profiles and the pre-launch command. Both are checked by
+    /// [`crate::launching::clean_launch_options`] first.
+    pub fn set_launch_options(&mut self, id: &str, profiles: Vec<LaunchProfile>, pre_launch: Option<LaunchCommand>) -> Result<Game> {
+        let mut g = self.get(id)?;
+        g.launch_profiles = profiles;
+        g.pre_launch = pre_launch;
         self.replace(g)
     }
 

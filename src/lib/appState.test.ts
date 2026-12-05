@@ -6,7 +6,7 @@ vi.mock('../api', () => ({ api: {}, errorText: String }))
 
 const game = (id: string, over: Partial<Game> = {}): Game => ({
   id, name: id, exePath: `D:\\Games\\${id}\\${id}.exe`, args: '', cwd: '', coverFile: '', saveFolders: [], backupKey: id,
-  addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, achievements: null, ...over
+  addedAt: '2026-01-01T00:00:00Z', lastPlayedAt: null, playtimeSeconds: 0, lastBackup: null, artwork: null, favorite: false, pendingUploads: 0, artworkChecked: true, achievements: null, steamApp: null, launchProfiles: [], preLaunch: null, ...over
 })
 const state = (games: Game[], seq: number, over: Partial<AppState> = {}): AppState => ({
   games, running: [], uploading: [], runningSince: {}, queueBytes: 0, queueWarning: null, notices: [], busy: [], pendingUploads: 0, destinationReady: true, seq,

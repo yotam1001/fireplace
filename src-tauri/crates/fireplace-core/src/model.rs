@@ -9,6 +9,10 @@ pub enum BackupKind {
     Auto,
     /// Taken automatically right before a restore overwrites the current saves.
     Safety,
+    /// Taken automatically before a game is started for the first time after its
+    /// executable changed (an update). Treated like `Safety` wherever kinds are grouped.
+    #[serde(rename = "preUpdate")]
+    PreUpdate,
 }
 
 impl BackupKind {
@@ -17,7 +21,15 @@ impl BackupKind {
             BackupKind::Manual => "manual",
             BackupKind::Auto => "auto",
             BackupKind::Safety => "safety",
+            BackupKind::PreUpdate => "preUpdate",
         }
+    }
+
+    /// Backups the app takes by itself to protect saves (before a restore, before a
+    /// game update): kept apart from ordinary ones by retention, and skipped when the
+    /// same state is already stored anywhere.
+    pub fn is_safety_like(self) -> bool {
+        matches!(self, BackupKind::Safety | BackupKind::PreUpdate)
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -25,6 +37,7 @@ impl BackupKind {
             "manual" => Some(BackupKind::Manual),
             "auto" => Some(BackupKind::Auto),
             "safety" => Some(BackupKind::Safety),
+            "preUpdate" => Some(BackupKind::PreUpdate),
             _ => None,
         }
     }
@@ -185,6 +198,16 @@ pub struct Game {
     /// The page tint (`#rrggbb`) taken from the user's own cover (`cover_file`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_tint: Option<String>,
+    /// The Steam app id found in the game's own files (`steam_appid.txt` and the like).
+    #[serde(default)]
+    pub steam_app: Option<DetectedApp>,
+    /// Other ways to start the game (a different exe, other arguments). The game's own
+    /// executable, arguments and working directory are always the default.
+    #[serde(default)]
+    pub launch_profiles: Vec<LaunchProfile>,
+    /// A program run before the game starts, every time.
+    #[serde(default)]
+    pub pre_launch: Option<LaunchCommand>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -291,6 +314,10 @@ pub struct ScanCandidate {
     /// Other plausible executables in the same folder, best first.
     pub alternatives: Vec<String>,
     pub already_in_library: bool,
+    /// The Steam app id found in the game's files, if any.
+    pub steam_app: Option<DetectedApp>,
+    /// The folder's name as it is on disk, before it was cleaned into `name`.
+    pub folder_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -300,6 +327,11 @@ pub struct SaveSuggestion {
     /// Human label of the location family, e.g. "Documents\\My Games".
     pub origin: String,
     pub score: i32,
+    /// How the folder was found.
+    pub kind: SuggestionKind,
+    pub confidence: Confidence,
+    /// `path` shortened with `%APPDATA%`-style tokens, for display only.
+    pub display_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -329,4 +361,90 @@ pub enum BackupFormat {
     Zip,
     /// A manifest plus content blobs shared with the game's other backups.
     Snapshot,
+}
+
+/// A Steam app id read from a game's own files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedApp {
+    pub app_id: u32,
+    /// Which file said so, relative to the folder it was found in, e.g. `steam_appid.txt`.
+    pub source: String,
+}
+
+/// Another way to start a game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchProfile {
+    pub id: String,
+    pub name: String,
+    pub exe_path: String,
+    /// Raw argument string exactly as typed by the user.
+    #[serde(default)]
+    pub args: String,
+    /// Working directory; empty means "the exe's folder".
+    #[serde(default)]
+    pub cwd: String,
+}
+
+/// A program run before the game (a mod loader, a controller mapper, a script).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchCommand {
+    pub exe_path: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub cwd: String,
+    /// Wait for it to exit (up to a time limit) before starting the game.
+    #[serde(default)]
+    pub wait: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaunchProfileInput {
+    /// Empty for a new profile.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub exe_path: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LaunchCommandInput {
+    pub exe_path: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub wait: bool,
+}
+
+/// How a save-folder suggestion was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SuggestionKind {
+    /// A Steam emulator's per-app folder for this game's app id.
+    Emulator,
+    /// An emulator's portable save folder set up inside the game folder.
+    Portable,
+    /// A folder named like the game in one of the usual save locations.
+    Name,
+    /// A "Saves"-like folder next to the game.
+    GameFolder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
 }

@@ -281,6 +281,28 @@ impl SteamClient {
         Ok(self.store_item(app_id)?.and_then(|item| game_icon_url(app_id, item["assets"]["community_icon"].as_str()?)))
     }
 
+    /// The store's name and small capsule image for an app id found in a game's files,
+    /// to show the user what it matched. `Ok(None)`: Steam has no such app. Only the app
+    /// id is sent.
+    pub fn app_preview(&self, app_id: u32) -> Result<Option<SteamApp>> {
+        let Some(item) = self.store_item(app_id)? else { return Ok(None) };
+        let name: String = item["name"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect();
+        if name.trim().is_empty() {
+            return Ok(None);
+        }
+        let format = item["assets"]["asset_url_format"].as_str().unwrap_or_default();
+        // The same documented shape `art_sources` trusts: steam/apps/<this app>/${FILENAME}[?t=<digits>]
+        let (path, query) = format.split_once('?').map_or((format, None), |(p, q)| (p, Some(q)));
+        let shape_ok = path == format!("steam/apps/{app_id}/${{FILENAME}}")
+            && query.is_none_or(|q| q.strip_prefix("t=").is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())));
+        let listed = item["assets"]["small_capsule"]
+            .as_str()
+            .filter(|f| shape_ok && is_asset_name(f))
+            .map(|f| format!("{ASSET_BASE}{}", format.replace("${FILENAME}", f)));
+        let thumbnail_url = listed.or_else(|| Some(format!("{ASSET_BASE}steam/apps/{app_id}/capsule_231x87.jpg"))).filter(|u| is_allowed_url(u));
+        Ok(Some(SteamApp { app_id, name, thumbnail_url }))
+    }
+
     pub fn art_sources(&self, app_id: u32) -> ArtSources {
         let mut sources = ArtSources::default();
         let fixed = |file: &str| format!("{ASSET_BASE}steam/apps/{app_id}/{file}");

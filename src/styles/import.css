@@ -1,0 +1,325 @@
+/* Adding games and finding their saves: the scan checklist, save suggestions, the first-run
+   "Protect your saves" step, the Saves page's "Not set up" rows, launch profiles and split Play.
+   Built on the tokens and button system in styles.css; adds no new kind of button. */
+
+/* ---- paths and suggestion labels ------------------------------------------------------ */
+
+/* A path wraps only between folders: each piece stays whole, the <wbr> after it is the break. */
+.path-text {
+  min-width: 0;
+  color: var(--text-2);
+  overflow-wrap: normal;
+  word-break: normal;
+  user-select: text;
+}
+.path-piece {
+  white-space: nowrap;
+}
+
+.sugg-source {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: var(--fs-xs);
+}
+.sugg-confidence {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: var(--r1);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.sugg-confidence::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sugg-confidence.is-high {
+  background: rgb(143 206 138 / 0.14);
+  color: var(--ok);
+}
+.sugg-confidence.is-medium {
+  background: rgb(245 166 74 / 0.14);
+  color: var(--amber);
+}
+.sugg-confidence.is-low {
+  background: rgb(255 240 225 / 0.08);
+  color: var(--text-3);
+}
+.sugg-origin {
+  color: var(--text-3);
+  font-weight: 600;
+}
+
+.detected-app {
+  color: var(--text-3);
+}
+
+/* ---- add a game / scan a folder -------------------------------------------------------- */
+
+.steam-match {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.steam-match > .icon {
+  align-self: center;
+  color: var(--ok);
+}
+.steam-match strong {
+  color: var(--text-2);
+  font-weight: 650;
+}
+
+.save-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r2);
+  background: rgb(255 240 225 / 0.035);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.save-choice > input[type='checkbox'] {
+  margin-top: 2px;
+}
+.save-choice.is-loading,
+.save-choice.is-none {
+  align-items: center;
+  color: var(--text-3);
+  cursor: default;
+}
+.save-choice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.save-choice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+/* The richer scan rows: tick, Steam capsule, then the fields stacked. */
+.scan-row-rich {
+  display: grid;
+  grid-template-columns: auto 72px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s3);
+  transition: border-color 120ms, background-color 120ms;
+}
+.scan-row-rich.is-on {
+  border-color: var(--line-2);
+  background: var(--ink-2);
+}
+.scan-row-rich > input[type='checkbox'] {
+  margin-top: 10px;
+}
+.scan-thumb {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 34px;
+  margin-top: 1px;
+  border-radius: var(--r1);
+  background: var(--ink-3);
+  color: var(--text-3);
+  overflow: hidden;
+}
+.scan-thumb.has-image {
+  background: var(--ink-0);
+}
+.scan-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scan-name-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+.scan-name-line > input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.scan-origin {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.scan-origin .mono {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.scan-exe-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.scan-exe-pick > select {
+  flex: 1;
+  min-width: 0;
+}
+.scan-row-rich .save-choice {
+  margin-top: 2px;
+}
+
+/* ---- launch profiles -------------------------------------------------------------------- */
+
+.launch-opts .field {
+  gap: var(--s2);
+}
+.profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r3);
+  background: var(--ink-1);
+}
+.profile-card .input-row > input {
+  min-width: 0;
+}
+.profile-add {
+  align-self: flex-start;
+}
+.matched-from {
+  color: var(--ok);
+}
+
+/* Split Play: the same ember button, with the profile arrow joined to its right edge. */
+.play-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+}
+.btn-play.is-split {
+  border-top-right-radius: 4px;
+  border-bottom-right-radius: 4px;
+}
+.play-split > .menu-wrap > .btn-play.play-caret {
+  min-width: 0;
+  width: 46px;
+  padding: 0;
+  border-top-left-radius: 4px;
+  border-bottom-left-radius: 4px;
+}
+.play-caret > .icon {
+  transition: transform 160ms var(--ease-out);
+}
+.play-split > .menu-wrap.is-open > .play-caret > .icon {
+  transform: rotate(180deg);
+}
+
+/* ---- Saves page: not set up -------------------------------------------------------------- */
+
+.unset-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-top: var(--s2);
+}
+.unset-suggestion {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  margin-top: 3px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.unset-path {
+  max-width: 100%;
+}
+
+/* ---- first run: protect your saves -------------------------------------------------------- */
+
+.welcome-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: var(--s3);
+  max-width: 62ch;
+}
+.welcome-privacy > .icon {
+  margin-top: 3px;
+}
+.welcome-skip {
+  font-size: var(--fs-base);
+  font-weight: 600;
+}
+.protect-step-list {
+  display: flex;
+  flex-direction: column;
+  margin: var(--s3) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r3);
+  background: var(--ink-1);
+}
+.protect-step-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(0, 2fr) auto;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  padding: 9px 12px;
+}
+.protect-step-row + .protect-step-row {
+  border-top: 1px solid var(--line);
+}
+.protect-step-name {
+  overflow-wrap: anywhere;
+}
+.protect-step-found {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+
+@media (max-width: 720px) {
+  .protect-step-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .protect-step-found {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .scan-row-rich {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .scan-thumb {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sugg-confidence,
+  .save-choice,
+  .scan-thumb {
+    border: 1px solid CanvasText;
+  }
+  .sugg-confidence::before {
+    background: CanvasText;
+  }
+}
