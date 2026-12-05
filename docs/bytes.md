@@ -53,17 +53,18 @@ Steps, with the commands the interface sends for each:
 |---|---|
 | start | a new `AppCtx` on the library, `startup()` (and the artwork upgrade it starts in the background), `get_state`, the sidebar's 10 icons |
 | view grid | 10 covers |
-| open 3 game pages | per page: the banner and logo, `list_backups`, `list_sessions`, `suggest_save_folders` |
+| open 3 game pages | per page: the banner and logo, `list_backups`, `list_sessions`, `suggest_save_folders`, `save_folder_stats` (the Overview's "Save protection" card; added to the harness after Batch E) |
 | open the Achievements tab | `get_achievements`, 40 achievement icons |
+| open the Saves tab | `backup_changes` (the timeline's "what changed"; added after Batch E) |
 
 Before Batch B each image was a command (`get_art`, `get_achievement_icon`) answering a
 base64 data URL; since, it is a `fireplace-art` URL. On the reference display (the default
 1240 px window at 1x or 1.25x) the web view picks the 400x600 cover and the 1280 px banner
 from each `srcset`, so that is what the harness loads.
 | back up | one 500 KiB save changed, then `backup_now` |
-| reload the backup list | `list_backups` (the game page reloads when the backup status changes) |
+| reload the backup list | `list_backups`, and (since the data-safety fixes' harness update) `save_folder_stats` and `backup_changes`: the game page reloads all three when the backup status changes |
 | restore the previous backup | `restore_backup` of the second-newest backup |
-| reload the backup list | `list_backups` |
+| reload the backup list | as above |
 
 The **backup-only session** is the start plus the backup step alone, so the result is not
 overstated by the restore, which dominates the reference session.
@@ -82,6 +83,22 @@ Batch A into B + C + D, measured with this harness. MB = 10^6 bytes.
 | Disk | 48.20 MB | 14.91 MB | **−69%** | yes |
 | IPC | 2.48 MB | 0.80 MB | **−68%** | yes |
 | **Total** | **57.51 MB** | **16.38 MB** | **−72%** | yes |
+
+**Caveat: display density.** These are on the reference display (1x or 1.25x). On a dense
+display (1.5x and up, or a maximised window) the web view loads the full-size cover and
+banner, and IPC for images is only −36% (see "Images" below): there IPC does **not** meet
+−50%.
+
+**An everyday session, without the restore** (start, grid, 3 game pages, Achievements,
+back up, reload the list), summed from the step tables (rounded per step), because the
+restore's safety read dominates the headline:
+
+| Channel | Baseline | Merged master | Change | Meets −50%? |
+|---|---:|---:|---:|---|
+| Network | 0.38 MB (41 requests) | 0.35 MB (21 requests) | −8% | **no**: it is almost all the one new blob, which has to go up |
+| Disk | 13.93 MB | 2.75 MB | **−80%** | yes |
+| IPC | 2.43 MB | 0.79 MB | **−67%** | yes (reference display only) |
+| **Total** | **16.74 MB** | **3.89 MB** | **−77%** | yes |
 
 | Step | Network | Requests | Disk read | Disk written | IPC |
 |---|---:|---:|---:|---:|---:|
@@ -165,6 +182,59 @@ How the new data was kept from costing bytes:
   instead of reading and rewriting it: the disk saving above. Manifests are never
   written in place once stored (only replaced), so the link always holds what was stored.
 - Pins and labels add bytes only to the backups that have them.
+
+## Data-safety fixes against Batch E
+
+The fixes after the council review of v0.2 (branch `t3/fix-backup-data-safety`) trade a
+few bytes for safety. The harness was first brought up to date with what the interface
+asks for since Batch E (`save_folder_stats` on each game page, `backup_changes` when the
+Saves tab opens and when its list reloads, see the steps table); "Before" is Batch E
+(`85b656a`) run with that same updated harness, "After" is the fixes. Exact totals:
+
+| Session | Channel | Before (E, updated harness) | After the fixes | Change |
+|---|---|---:|---:|---:|
+| Reference | Network | 670,107 B (24 requests) | 680,279 B (25 requests) | +10,172 B (+1.5%), +1 request |
+| Reference | Disk | 14,972,377 B | 14,972,372 B | 0 |
+| Reference | IPC | 799,672 B | 799,672 B | 0 |
+| Backup-only | Network | 330,920 B (11 requests) | 336,890 B (12 requests) | +5,970 B (+1.8%), +1 request |
+| Backup-only | Disk | 1,611,284 B | 1,611,284 B | 0 |
+| Backup-only | IPC | 35,132 B | 35,132 B | 0 |
+
+The updated harness itself (Batch E's per-page calls) adds, against the Batch E figures
+above, no network, +1,755 B of IPC and +71,768 B of disk (reading the kept lists of files
+for `backup_changes` and the folder listings for `save_folder_stats`).
+
+Where the extra network goes, all on purpose:
+
+- **+1 request per backup (+5,970 B)**: right before a backup's list of files goes up,
+  the blobs it counts on without sending them are listed once more. Another PC's
+  clean-up may have removed one since the listing the backup was built from; storing
+  the list of files anyway would leave a backup that cannot be restored.
+- **`createdTime` on every blob listed (+3,102 B over 3 game pages, +1,100 B in the
+  restore)**: clean-up never deletes a blob stored in the last 24 hours, and needs to know
+  when each arrived.
+- Not in this session: a backup that adds no blob of its own now checks the blob folder
+  is still the live one (one small request), and Drive backups carry the id of the PC
+  that made them (one ~30-byte property per backup in listings) so retention can keep
+  each PC's newest backup.
+
+Reference session after the fixes, per step:
+
+| Step | Network | Requests | Disk read | Disk written | IPC |
+|---|---:|---:|---:|---:|---:|
+| start | 0 | 0 | 0.01 MB | 0 | 0.03 MB |
+| view grid | 0 | 0 | 0.40 MB | 0 | 0.40 MB |
+| open 3 game pages | 0.03 MB | 14 | 0.27 MB | 0 | 0.28 MB |
+| open the Achievements tab | 0 | 0 | 0.46 MB | 0 | 0.07 MB |
+| open the Saves tab | 0 | 0 | 0.02 MB | 0 | 0.00 MB |
+| back up | 0.33 MB | 8 | 1.26 MB | 0.34 MB | 0.01 MB |
+| reload the backup list | 0 | 0 | 0.03 MB | 0 | 0.00 MB |
+| restore the previous backup | 0.32 MB | 3 | 11.31 MB | 0.84 MB | 0.00 MB |
+| reload the backup list | 0 | 0 | 0.03 MB | 0 | 0.00 MB |
+| **Total** | **0.68 MB** | **25** | **13.79 MB** | **1.18 MB** | **0.80 MB** |
+
+Against the baseline (57.51 MB) the reference session is now 16.45 MB: still **−71%**
+(network −90%, disk −69%, IPC −68%).
 
 ## Baseline
 

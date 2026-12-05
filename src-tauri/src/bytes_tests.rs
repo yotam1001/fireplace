@@ -441,6 +441,8 @@ fn reference_session() -> Value {
         s.ipc.call("list_backups", ctx.list_backups(id)).unwrap();
         s.ipc.call("list_sessions", ctx.list_sessions(id)).unwrap();
         s.ipc.call("suggest_save_folders", ctx.suggest_save_folders(id)).unwrap();
+        // The Overview tab's "Save protection" card (Batch E).
+        s.ipc.call("save_folder_stats", ctx.save_folder_stats(id)).unwrap();
     }
     s.step(&ctx, "open 3 game pages");
 
@@ -453,9 +455,12 @@ fn reference_session() -> Value {
     }
     s.step(&ctx, "open the Achievements tab");
 
+    // The Saves tab's timeline says what changed in each backup (Batch E).
+    s.ipc.call("backup_changes", ctx.backup_changes(&first)).unwrap();
+    s.step(&ctx, "open the Saves tab");
+
     change_and_back_up(&mut s, &ctx);
-    s.ipc.call("list_backups", ctx.list_backups(&first)).unwrap();
-    s.step(&ctx, "reload the backup list");
+    reload_saves_tab(&mut s, &ctx, &first);
 
     let listed = ctx.list_backups(&first).unwrap();
     let previous = listed.backups.get(1).expect("an earlier backup").clone();
@@ -466,10 +471,18 @@ fn reference_session() -> Value {
     // The restored folder holds exactly the earlier save again.
     assert_eq!(fs::read(s.saves[0].join(CHANGED_FILE)).unwrap(), save_bytes(0, CHANGED_BYTES));
     s.step(&ctx, "restore the previous backup");
-    s.ipc.call("list_backups", ctx.list_backups(&first)).unwrap();
-    s.step(&ctx, "reload the backup list");
+    reload_saves_tab(&mut s, &ctx, &first);
 
     s.report(&ctx, "reference")
+}
+
+/// What the game page asks for when the game's backup status changes while its Saves
+/// tab is open: the list, the save folders' sizes, and what changed per backup.
+fn reload_saves_tab(s: &mut Session, ctx: &Arc<AppCtx>, id: &str) {
+    s.ipc.call("list_backups", ctx.list_backups(id)).unwrap();
+    s.ipc.call("save_folder_stats", ctx.save_folder_stats(id)).unwrap();
+    s.ipc.call("backup_changes", ctx.backup_changes(id)).unwrap();
+    s.step(ctx, "reload the backup list");
 }
 
 fn backup_only_session() -> Value {
