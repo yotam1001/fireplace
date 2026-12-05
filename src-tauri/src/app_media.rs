@@ -150,6 +150,25 @@ impl AppCtx {
 
     /// Answer one request to the protocol.
     pub fn media_response(&self, method: &str, path: &str, query: Option<&str>) -> MediaResponse {
+        let response = self.media_response_inner(method, path, query);
+        #[cfg(test)]
+        self.record_media(&response);
+        response
+    }
+
+    /// Count a protocol response as IPC, as the web view receives it: status line,
+    /// headers and body.
+    #[cfg(test)]
+    fn record_media(&self, response: &MediaResponse) {
+        let bytes = "HTTP/1.1 200 OK
+".len() + response.headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum::<usize>() + 2 + response.body.len();
+        let mut events = self.ipc_events.lock().unwrap();
+        let entry = events.entry(MEDIA_IPC.to_string()).or_default();
+        entry.0 += 1;
+        entry.1 += bytes as u64;
+    }
+
+    fn media_response_inner(&self, method: &str, path: &str, query: Option<&str>) -> MediaResponse {
         let refuse = |status: u16| MediaResponse { status, headers: vec![("Cache-Control", "no-store")], body: Vec::new() };
         if method != "GET" {
             return refuse(405);

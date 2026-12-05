@@ -7,7 +7,10 @@
 //!   counters (`GetProcessIoCounters`). Counting at the operating system needs no
 //!   adapter at each file access, so new code is measured as well.
 //! - IPC: the JSON size of each command result (what Tauri sends back for a command,
-//!   see [`Ipc::call`]) and of every event (see [`AppCtx::record_event`]).
+//!   see [`Ipc::call`]), of every event (see [`AppCtx::record_event`]: the state deltas
+//!   and every other emit), and of every image the web view loads over the
+//!   `fireplace-art` protocol (status line, headers and body, counted in
+//!   `AppCtx::media_response`, which the real protocol handler calls).
 //!
 //! The process counters cover the whole process, and the test runner runs tests side by
 //! side, so each session runs alone in a child process: [`reference_session_bytes`]
@@ -324,7 +327,7 @@ impl Session {
         assert_eq!(ctx.queued_count(), 0);
     }
 
-    fn report(&self, session: &str) -> Value {
+    fn report(&self, ctx: &AppCtx, session: &str) -> Value {
         let total = self.steps.iter().fold(Counters::default(), |a, (_, c)| Counters {
             net_sent: a.net_sent + c.net_sent,
             net_received: a.net_received + c.net_received,
@@ -349,9 +352,17 @@ impl Session {
             "steps": self.steps.iter().map(|(n, c)| json!({ "step": n, "counters": c.json() })).collect::<Vec<_>>(),
             "hosts": hosts,
             "commands": commands,
+            "events": ctx.ipc_events.lock().unwrap().iter().map(|(n, (count, bytes))| (n.clone(), json!({ "count": count, "bytes": bytes }))).collect::<serde_json::Map<String, Value>>(),
             "artFilesOfOneGame": art_sizes(&self.tmp.path().join("data").join("artwork").join(&self.ids[0])),
         })
     }
+}
+
+/// The web view loading one image over the `fireplace-art` protocol (with its version,
+/// as the interface's URLs always carry one). Counted by `AppCtx::media_response`.
+fn image(ctx: &AppCtx, path: &str) {
+    let response = ctx.media_response("GET", path, Some("r=1"));
+    assert_eq!(response.status, 200, "{path}");
 }
 
 fn art_sizes(dir: &Path) -> Value {
@@ -386,10 +397,13 @@ fn start(s: &mut Session) -> Arc<AppCtx> {
     let ctx = s.open();
     s.begin(&ctx);
     ctx.startup();
-    s.ipc.call("get_state", Ok(ctx.snapshot())).unwrap();
+    // The real start also runs the artwork upgrade in the background (not spawned in
+    // tests); on a library that is already up to date it should find nothing to do.
+    assert_eq!(ctx.upgrade_media(), 0);
+    s.ipc.call("get_state", Ok(ctx.state_for_ui())).unwrap();
     // The sidebar shows every game's small icon.
     for id in s.ids.clone() {
-        s.ipc.call("get_art", ctx.get_art(&id, "icon")).unwrap();
+        image(&ctx, &format!("/art/{id}/icon"));
     }
     settle(&ctx);
     s.step(&ctx, "start");
@@ -413,14 +427,17 @@ fn reference_session() -> Value {
     s.set_up();
     let ctx = start(&mut s);
 
+    // A grid card is drawn under 400 device px wide on the reference display, so the
+    // web view picks the 400x600 copy from the `srcset`.
     for id in s.ids.clone() {
-        s.ipc.call("get_art", ctx.get_art(&id, "cover")).unwrap();
+        image(&ctx, &format!("/art/{id}/cover-small"));
     }
     s.step(&ctx, "view grid");
 
     for id in s.ids.clone().iter().take(GAME_PAGES) {
-        s.ipc.call("get_art", ctx.get_art(id, "hero")).unwrap();
-        s.ipc.call("get_art", ctx.get_art(id, "logo")).unwrap();
+        // The banner is drawn under 1280 device px wide in the default 1240 px window.
+        image(&ctx, &format!("/art/{id}/hero-small"));
+        image(&ctx, &format!("/art/{id}/logo"));
         s.ipc.call("list_backups", ctx.list_backups(id)).unwrap();
         s.ipc.call("list_sessions", ctx.list_sessions(id)).unwrap();
         s.ipc.call("suggest_save_folders", ctx.suggest_save_folders(id)).unwrap();
@@ -431,7 +448,8 @@ fn reference_session() -> Value {
     let list = s.ipc.call("get_achievements", ctx.get_achievements(&first)).unwrap();
     assert_eq!(list.items.len(), ACHIEVEMENTS);
     for item in &list.items {
-        s.ipc.call("get_achievement_icon", ctx.get_achievement_icon(&first, &item.id, item.unlocked)).unwrap();
+        let id: String = item.id.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        image(&ctx, &format!("/ach/{first}/{}/{id}", u8::from(item.unlocked)));
     }
     s.step(&ctx, "open the Achievements tab");
 
@@ -451,7 +469,7 @@ fn reference_session() -> Value {
     s.ipc.call("list_backups", ctx.list_backups(&first)).unwrap();
     s.step(&ctx, "reload the backup list");
 
-    s.report("reference")
+    s.report(&ctx, "reference")
 }
 
 fn backup_only_session() -> Value {
@@ -459,7 +477,7 @@ fn backup_only_session() -> Value {
     s.set_up();
     let ctx = start(&mut s);
     change_and_back_up(&mut s, &ctx);
-    s.report("backup-only")
+    s.report(&ctx, "backup-only")
 }
 
 /// Runs one session; only ever started by [`reference_session_bytes`] in a process of its own.
