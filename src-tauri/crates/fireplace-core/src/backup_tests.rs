@@ -189,7 +189,7 @@ fn work_is_clean(work: &Path) -> bool {
 }
 
 fn ctx<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, queue: Option<&'a PendingQueue>, retention: usize) -> BackupContext<'a> {
-    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention, progress: None, caches: None, views: None, machine: None }
+    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention, progress: None, caches: None, views: None, machine: None, destination: None }
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn restore_on_another_pc_maps_tokens_to_the_new_user() {
     let home_b = f.home.parent().unwrap().join("bob");
     let saves_b = home_b.join("AppData\\Roaming\\Studio\\Test Game");
     let known_b = dirs_for(&home_b);
-    let ctx_b = BackupContext { provider: &provider, queue: None, known: &known_b, work_dir: &f.work, retention: 10, progress: None, caches: None, views: None, machine: None };
+    let ctx_b = BackupContext { provider: &provider, queue: None, known: &known_b, work_dir: &f.work, retention: 10, progress: None, caches: None, views: None, machine: None, destination: None };
     let out = restore_backup(&ctx_b, &game(&[&saves_b]), &backup.id, t(1)).unwrap();
     assert_eq!(out.files_written, 2);
     assert_eq!(fs::read(saves_b.join("slot1.sav")).unwrap(), b"level 1");
@@ -548,6 +548,7 @@ fn a_swap_that_cannot_be_undone_names_the_safety_backup() {
             pinned: false,
             label: String::new(),
             machine: None,
+            incomplete: false,
         }),
         queue_reason: Some(QueueReason::Unreachable),
         skipped_links: Vec::new(),
@@ -843,7 +844,7 @@ fn a_backup_can_be_built_first_and_sent_afterwards() {
     let queue = PendingQueue::new(f.home.join("queue"));
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
-    let ctx = BackupContext { provider: &provider, queue: Some(&queue), known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None, machine: None };
+    let ctx = BackupContext { provider: &provider, queue: Some(&queue), known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None, machine: None, destination: None };
     let g = game(&[&f.saves]);
 
     // Phase one touches no network: the zip lands in the local queue.
@@ -898,7 +899,7 @@ fn restore_reports_progress_for_download_and_verification() {
     write(&f.saves.join("slot1.sav"), b"changed");
     let seen = std::sync::Mutex::new(Vec::<Progress>::new());
     let record = |p: Progress| seen.lock().unwrap().push(p);
-    let ctx = BackupContext { provider: &provider, queue: None, known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None, machine: None };
+    let ctx = BackupContext { provider: &provider, queue: None, known: &f.known, work_dir: &f.work, retention: 5, progress: Some(&record), caches: None, views: None, machine: None, destination: None };
     restore_backup(&ctx, &g, &first.id, t(1)).unwrap();
     let seen = seen.into_inner().unwrap();
     let order: Vec<Stage> = seen.iter().map(|p| p.stage).fold(Vec::new(), |mut acc, s| {
@@ -1398,7 +1399,7 @@ fn deleting_a_queued_backup_drops_the_blobs_only_it_needed() {
 // ---- moving fewer bytes ------------------------------------------------------------
 
 fn cached_ctx<'a>(f: &'a Fixture, provider: &'a dyn BackupProvider, queue: Option<&'a PendingQueue>, caches: &'a Caches, views: &'a ViewCache) -> BackupContext<'a> {
-    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention: 10, progress: None, caches: Some(caches), views: Some(views), machine: None }
+    BackupContext { provider, queue, known: &f.known, work_dir: &f.work, retention: 10, progress: None, caches: Some(caches), views: Some(views), machine: None, destination: None }
 }
 
 /// Files touched in the last few seconds are never remembered: wait until they are not.
@@ -2217,6 +2218,7 @@ fn a_blob_removed_elsewhere_after_the_listing_is_caught_before_the_manifest_goes
     let ctx = ctx(&f, &provider, Some(&queue), 5);
     let mut g = game(&[&f.saves]);
     g.backup_key = "Vanished Blob Game".into();
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx };
     let key = g.backup_key.clone();
     let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
     let settings = manifest_of_key(&f, &key, &first).files.iter().find(|x| x.path == "profile/settings.ini").unwrap().sha256.clone();
@@ -2236,7 +2238,7 @@ fn a_blob_removed_elsewhere_after_the_listing_is_caught_before_the_manifest_goes
     let report = flush_queue(&provider, &queue, 5);
     assert_eq!(report.stale_keys, std::slice::from_ref(&key));
     let repair = repair_queued(&ctx, &g, t(2)).unwrap();
-    assert_eq!((repair.recovered, repair.replaced), (1, 0));
+    assert_eq!((repair.recovered, repair.incomplete.len(), repair.held), (1, 0, None));
     let report = flush_queue(&provider, &queue, 5);
     assert_eq!((report.uploaded, report.remaining), (1, 0), "{:?}", report.error);
     let newest = &list_backups(&ctx, &g).0[0];
@@ -2246,42 +2248,130 @@ fn a_blob_removed_elsewhere_after_the_listing_is_caught_before_the_manifest_goes
     assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
 }
 
-#[test]
-fn a_queued_backup_whose_content_is_gone_everywhere_is_replaced_not_retried_forever() {
+/// A queued backup (pinned and labelled) that counts on a blob another PC's clean-up
+/// removed, whose content is not in the save files any more either. Returns the fixture,
+/// the destination, the queue, the game, and the queued backup's file name.
+fn stale_queued_backup(key: &str) -> (Fixture, Flaky, PendingQueue, Game, String) {
     let f = fixture();
     let provider = Flaky::new(&f.dest);
     let queue = PendingQueue::new(f.home.join("queue"));
-    let ctx = ctx(&f, &provider, Some(&queue), 5);
     let mut g = game(&[&f.saves]);
-    g.backup_key = "Gone Blob Game".into();
-    let key = g.backup_key.clone();
-    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
-    let settings = manifest_of_key(&f, &key, &first).files.iter().find(|x| x.path == "profile/settings.ini").unwrap().sha256.clone();
-    write(&f.saves.join("slot1.sav"), b"level 2");
-    let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(1), remote_view(&provider, &key)).unwrap() else { panic!() };
-    let pending_name = queued.pending.file_name.clone();
-    queue.set_note(&key, &pending_name, &BackupNote { pinned: true, label: "Keep".into() }).unwrap();
-    fs::remove_file(f.dest.join(&key).join(BLOBS_DIR).join(&settings)).unwrap();
-    assert!(send_queued(&ctx, &key, queued).is_err());
+    g.backup_key = key.into();
+    let name = {
+        let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+        let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+        let settings = manifest_of_key(&f, key, &first).files.iter().find(|x| x.path == "profile/settings.ini").unwrap().sha256.clone();
+        write(&f.saves.join("slot1.sav"), b"level 2");
+        let Prepared::Queued(queued) = prepare_backup(&ctx, &g, BackupKind::Manual, t(1), remote_view(&provider, key)).unwrap() else { panic!() };
+        let name = queued.pending.file_name.clone();
+        queue.set_note(key, &name, &BackupNote { pinned: true, label: "Keep".into() }).unwrap();
+        fs::remove_file(f.dest.join(key).join(BLOBS_DIR).join(&settings)).unwrap();
+        assert!(send_queued(&ctx, key, queued).is_err());
+        name
+    };
     // The settings changed since, so the old content is nowhere any more.
     write(&f.saves.join("profile/settings.ini"), b"volume=7");
+    (f, provider, queue, g, name)
+}
 
+#[test]
+fn a_queued_backup_whose_content_is_gone_everywhere_is_kept_incomplete_and_replaced() {
+    let key = "Gone Blob Game";
+    let (f, provider, queue, g, pending_name) = stale_queued_backup(key);
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
     for _ in 0..2 {
         let report = flush_queue(&provider, &queue, 5);
         assert_eq!((report.uploaded, report.stale_keys.len()), (0, 1), "as it is, it can never go up");
     }
     let repair = repair_queued(&ctx, &g, t(2)).unwrap();
-    assert_eq!((repair.recovered, repair.replaced), (0, 1));
-    let rebuilt = repair.rebuilt.expect("the current saves are queued in its place");
-    assert!(queue.list(&key).unwrap().iter().all(|b| b.file_name != pending_name), "the broken one is gone from the queue");
+    assert_eq!((repair.recovered, repair.incomplete.len(), repair.held), (0, 1, None));
+    let Replacement::Queued(rebuilt) = repair.replacement else { panic!("the current saves are queued in its place: {:?}", repair.replacement) };
+    // The broken one is never deleted: it stays, pinned and labelled, marked incomplete.
+    let kept = queue.list(key).unwrap().into_iter().find(|b| b.file_name == pending_name).expect("the broken backup is kept");
+    assert!(kept.meta.incomplete && kept.meta.pinned && kept.meta.label == "Keep");
+    assert_eq!(queue.count(), 1, "only the replacement is waiting to go up");
+
     let report = flush_queue(&provider, &queue, 5);
-    assert_eq!((report.uploaded, report.remaining), (1, 0), "{:?}", report.error);
-    let up = list_backups(&ctx, &g).0.into_iter().find(|b| b.hash == rebuilt.meta.hash).unwrap();
-    assert!(up.pinned && up.label == "Keep", "its pin and label carry over");
+    assert_eq!((report.uploaded, report.remaining, report.stale_keys.len()), (1, 0, 0), "{:?}", report.error);
+    for _ in 0..2 {
+        assert_eq!(flush_queue(&provider, &queue, 5).uploaded, 0, "the incomplete one is never sent");
+    }
+    let (listed, _) = list_backups(&ctx, &g);
+    let up = listed.iter().find(|b| b.hash == rebuilt.meta.hash && !b.pending).unwrap();
+    assert!(!up.pinned && up.label.is_empty(), "the replacement holds other saves: it does not take the old pin or label");
+    let broken = listed.iter().find(|b| b.file_name == pending_name).unwrap();
+    assert!(broken.pending && broken.incomplete && broken.pinned);
+
+    // What it does have can still be browsed, restored and exported.
+    let contents = backup_contents(&ctx, &g, &broken.id).unwrap();
+    assert_eq!(contents.files.len(), 2);
+    let whole = restore_backup(&ctx, &g, &broken.id, t(3));
+    assert!(matches!(&whole, Err(Error::Archive(m)) if m.contains("Nothing was changed")), "{whole:?}");
     write(&f.saves.join("slot1.sav"), b"x");
-    restore_backup(&ctx, &g, &up.id, t(3)).unwrap();
+    restore_files(&ctx, &g, &broken.id, &[RestorePick { source: 0, path: "slot1.sav".into() }], t(4)).unwrap();
     assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
     assert_eq!(fs::read(f.saves.join("profile/settings.ini")).unwrap(), b"volume=7");
+    let out = f.home.join("exports");
+    fs::create_dir_all(&out).unwrap();
+    let exported = export_backup(&ctx, &g, &broken.id, &out, ExportFormat::Folder).unwrap();
+    assert_eq!(exported.files, 1);
+    assert_eq!(fs::read(Path::new(&exported.path).join("slot1.sav")).unwrap(), b"level 2");
+
+    // The replacement restores whole.
+    write(&f.saves.join("slot1.sav"), b"y");
+    restore_backup(&ctx, &g, &up.id, t(5)).unwrap();
+    assert_eq!(fs::read(f.saves.join("slot1.sav")).unwrap(), b"level 2");
+    assert_eq!(fs::read(f.saves.join("profile/settings.ini")).unwrap(), b"volume=7");
+}
+
+#[test]
+fn a_broken_queued_backup_is_kept_even_when_the_current_saves_are_already_stored() {
+    let key = "Already Stored Game";
+    let (f, provider, queue, g, pending_name) = stale_queued_backup(key);
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+    // The saves as they are now went up meanwhile.
+    let now = create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap();
+    assert_eq!(now.state, BackupState::Ok, "{}", now.message);
+    let repair = repair_queued(&ctx, &g, t(3)).unwrap();
+    assert_eq!(repair.replacement, Replacement::AlreadyStored);
+    assert_eq!(repair.incomplete.iter().map(|b| b.file_name.as_str()).collect::<Vec<_>>(), [pending_name.as_str()]);
+    assert!(queue.list(key).unwrap().iter().any(|b| b.file_name == pending_name && b.meta.incomplete), "kept, not deleted");
+    assert_eq!(queue.count(), 0);
+}
+
+#[test]
+fn repair_touches_nothing_without_save_folders_mid_restore_or_for_another_destination() {
+    let key = "Held Repair Game";
+    let (f, provider, queue, g, pending_name) = stale_queued_backup(key);
+    let untouched = |queue: &PendingQueue| {
+        let list = queue.list(key).unwrap();
+        list.len() == 1 && list[0].file_name == pending_name && !list[0].meta.incomplete
+    };
+    // The destination was changed since the backup was queued (or it is not known which).
+    for here in [Some("folder:elsewhere"), None] {
+        let other = BackupContext { destination: here, ..ctx(&f, &provider, Some(&queue), 5) };
+        let repair = repair_queued(&other, &g, t(2)).unwrap();
+        assert_eq!(repair.held, Some(RepairHeld::OtherDestination));
+        assert!(untouched(&queue));
+    }
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+    // No save folders.
+    let mut none = g.clone();
+    none.save_folders.clear();
+    assert_eq!(repair_queued(&ctx, &none, t(2)).unwrap().held, Some(RepairHeld::NoSaveFolders));
+    assert!(untouched(&queue));
+    // An interrupted restore is not settled.
+    let stage = fs::canonicalize(f.saves.parent().unwrap()).unwrap().join(format!("{}abcdef123456", archive::STAGING_PREFIX));
+    fs::create_dir_all(stage.join("old")).unwrap();
+    let journal = serde_json::json!({ "version": 2, "done": false, "folders": [{
+        "root": fs::canonicalize(&f.saves).unwrap().to_string_lossy(), "stage": stage.to_string_lossy(), "originals": [], "incoming": [] }] });
+    fs::write(stage.join("journal.json"), journal.to_string()).unwrap();
+    assert_eq!(repair_queued(&ctx, &g, t(2)).unwrap().held, Some(RepairHeld::UnfinishedRestore));
+    assert!(untouched(&queue));
+    assert_eq!(archive::abandon_interrupted(&f.saves).len(), 1);
+    // Settled, at the destination it was made for: put right.
+    let repair = repair_queued(&ctx, &g, t(3)).unwrap();
+    assert_eq!((repair.held, repair.incomplete.len()), (None, 1));
 }
 
 #[test]
@@ -2434,4 +2524,122 @@ fn a_queued_backup_exports_with_the_content_it_counts_on_at_the_destination() {
     let out = export_backup(&ctx, &g, &queued.id, &into, ExportFormat::Folder).unwrap();
     assert_eq!(fs::read(Path::new(&out.path).join("slot1.sav")).unwrap(), b"level 2");
     assert_eq!(fs::read(Path::new(&out.path).join("profile").join("settings.ini")).unwrap(), b"volume=5");
+}
+
+#[test]
+fn zip_backups_stay_listed_after_a_cleanup_and_never_stop_one() {
+    use std::os::windows::fs::FileTimesExt;
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let g = game(&[&f.saves]);
+    let zip = legacy_zip_backup(&f, &provider, &g, t(0));
+    provider.set_note("Test Game", &zip.id, &BackupNote { pinned: true, label: "Old".into() }).unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    let snap = create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 3");
+    create_backup(&ctx, &g, BackupKind::Manual, t(2)).unwrap();
+    // Deleting a backup cleans up, and what that listed is what is shown next.
+    delete_backup(&ctx, &g, &snap.id).unwrap();
+    let (shown, err, _) = backups_overview(&ctx, &g, false);
+    assert!(err.is_none());
+    let old = shown.iter().find(|b| b.id == zip.id).expect("the old zip backup is still shown");
+    assert!(old.pinned && old.label == "Old");
+    assert_eq!(shown.len(), 2);
+
+    let folder = f.dest.join("Test Game");
+    // An unreadable zip needs no blob: it never stops a clean-up.
+    fs::write(folder.join("20260101T000000Z_manual_deadbeef.zip"), b"not a zip").unwrap();
+    assert!(collect_garbage(&provider, None, "Test Game").is_ok());
+    // Nor does a dead copy, however its ending is written.
+    let partial = folder.join(format!(".20260101T000000Z_manual_cafe{SNAPSHOT_SUFFIX}.ab12.PARTIAL"));
+    fs::write(&partial, b"{\"formatVer").unwrap();
+    assert!(matches!(collect_garbage(&provider, None, "Test Game"), Err(Error::UnreadableBackup(_))), "a fresh one does stop it");
+    let past = SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    fs::OpenOptions::new().write(true).open(&partial).unwrap().set_times(fs::FileTimes::new().set_modified(past).set_created(past)).unwrap();
+    assert!(collect_garbage(&provider, None, "Test Game").is_ok());
+}
+
+#[test]
+fn blobs_left_for_being_new_are_collected_once_they_are_old_enough() {
+    let f = fixture();
+    set_blob_grace_for_this_thread(BLOB_GRACE);
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = BackupContext { retention: 1, ..cached_ctx(&f, &provider, None, &caches, &views) };
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    let level1 = blob_of(&f, &first, "slot1.sav");
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    // Retention 1: the first goes, and its blob is too new to collect yet.
+    create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap();
+    assert!(dest_blobs(&f).contains_key(&level1));
+    let now = SystemTime::now();
+    let day = std::time::Duration::from_secs(25 * 60 * 60);
+    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", now).unwrap(), None, "not due yet");
+    assert_eq!(caches.cleanup.due_keys(now + day), ["Test Game"], "come back to once it is old enough");
+    // A day on (the next backup, round of uploads or start), with no backup pruned meanwhile.
+    age_dest_blobs(&f, "Test Game");
+    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", now + day).unwrap(), Some(1));
+    assert!(!dest_blobs(&f).contains_key(&level1));
+    assert!(caches.cleanup.due_keys(now + 1000 * day).is_empty(), "nothing left for later");
+    set_blob_grace_for_this_thread(std::time::Duration::ZERO);
+}
+
+#[test]
+fn a_cleanup_stopped_by_an_unreadable_backup_file_names_it_once() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&ctx, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    create_backup(&ctx, &g, BackupKind::Manual, t(1)).unwrap();
+    let damaged = "20260301T130000Z_manual_deadbeef.snapshot.json";
+    fs::write(f.dest.join("Test Game").join(damaged), b"{ not json").unwrap();
+    let before = dest_blobs(&f);
+    delete_backup(&ctx, &g, &first.id).unwrap();
+    assert_eq!(dest_blobs(&f), before, "nothing deleted while it cannot be read");
+    let named = format!("Test Game/{damaged}");
+    assert_eq!(caches.cleanup.take_new_blocks(), [("Test Game".to_string(), named.clone())]);
+    let err = collect_garbage(&provider, None, "Test Game").unwrap_err();
+    assert!(matches!(&err, Error::UnreadableBackup(p) if *p == named) && err.to_string().contains(&named), "{err}");
+    // Tried again later: not named again.
+    let later = SystemTime::now() + std::time::Duration::from_secs(2 * 60 * 60);
+    assert!(collect_garbage_if_due(&ctx, "Test Game", later).is_err());
+    assert!(caches.cleanup.take_new_blocks().is_empty());
+    // Removed by the user: the next try goes through.
+    fs::remove_file(f.dest.join("Test Game").join(damaged)).unwrap();
+    assert_eq!(collect_garbage_if_due(&ctx, "Test Game", later).unwrap(), Some(1));
+}
+
+#[test]
+fn restore_refuses_when_a_replaced_file_was_rewritten_while_the_safety_backup_read_it() {
+    let f = fixture();
+    let provider = LocalFolderProvider::new(&f.dest).unwrap();
+    let plain = ctx(&f, &provider, None, 10);
+    let g = game(&[&f.saves]);
+    let first = create_backup(&plain, &g, BackupKind::Manual, t(0)).unwrap().backup.unwrap();
+    write(&f.saves.join("slot1.sav"), b"level 2");
+    create_backup(&plain, &g, BackupKind::Manual, t(1)).unwrap();
+
+    // While the safety backup reads the last file, the game rewrites it: same size, and
+    // its last-write time put back, so only the file's own change stamp tells.
+    let slot = f.saves.join("slot1.sav");
+    let poked = AtomicBool::new(false);
+    let poke = |p: Progress| {
+        if p.stage == Stage::Zipping && p.done > 0 && p.done == p.total && !poked.swap(true, Ordering::SeqCst) {
+            let was = fs::metadata(&slot).unwrap().modified().unwrap();
+            fs::write(&slot, b"level 9").unwrap();
+            fs::OpenOptions::new().write(true).open(&slot).unwrap().set_times(fs::FileTimes::new().set_modified(was)).unwrap();
+        }
+    };
+    let ctx = BackupContext { progress: Some(&poke), ..ctx(&f, &provider, None, 10) };
+    let err = restore_backup(&ctx, &g, &first.id, t(2));
+    assert!(poked.load(Ordering::SeqCst));
+    assert!(matches!(&err, Err(Error::Other(m)) if m.contains("changed while the restore was being prepared")), "{err:?}");
+    assert_eq!(fs::read(&slot).unwrap(), b"level 9", "what the game wrote is not replaced by a restore whose safety backup never read it");
+    assert!(no_staging_left(&f.saves));
 }

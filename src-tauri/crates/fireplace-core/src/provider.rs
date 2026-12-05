@@ -29,6 +29,8 @@ pub struct BackupMeta {
     pub label: String,
     /// The PC that made it, when it says.
     pub machine: Option<MachineTag>,
+    /// Queued backups only: it can never be sent whole (see [`QueueInfo::incomplete`]).
+    pub incomplete: bool,
 }
 
 /// What the user can say about one backup.
@@ -98,6 +100,7 @@ impl StoredBackup {
             pinned: self.meta.pinned,
             label: self.meta.label.clone(),
             machine: self.meta.machine.clone(),
+            incomplete: self.meta.incomplete,
         }
     }
 }
@@ -300,14 +303,17 @@ const DEAD_PARTIAL_AGE: std::time::Duration = std::time::Duration::from_secs(24 
 /// [`BackupProvider::list_for_cleanup`] for a folder: every entry is looked at, and every
 /// one that may hold a manifest must be read. Only a `.partial` copy that is unreadable
 /// and over a day old is passed over: an upload renames its copy the moment it is
-/// written, so such a file can never become a backup.
-fn list_backup_dir_strictly(dir: &Path) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
+/// written, so such a file can never become a backup. Readable zip backups are listed
+/// too (the listing is also what is shown afterwards); an unreadable one is passed over,
+/// since a zip holds its own files and needs no blob. `game_key` names the folder, for
+/// saying which file stopped the clean-up.
+fn list_backup_dir_strictly(dir: &Path, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
     let read = match fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e.into()),
     };
-    let unreadable = |name: &str| Error::Other(format!("The backup file \"{name}\" could not be read (it may still be syncing, or be in use), so no stored files were cleaned up."));
+    let unreadable = |name: &str| Error::UnreadableBackup(format!("{game_key}/{name}"));
     let mut listed = Vec::new();
     let mut extra = std::collections::BTreeSet::new();
     for entry in read {
@@ -315,11 +321,12 @@ fn list_backup_dir_strictly(dir: &Path) -> Result<(Vec<StoredBackup>, std::colle
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if is_backup_file_name(&name) {
-            if !is_snapshot_name(&name) {
-                // A zip holds its own files and needs no blob: an unreadable one changes nothing here.
-                continue;
-            }
-            let Some((mut meta, size_bytes)) = read_backup_file(&path, &name) else { return Err(unreadable(&name)) };
+            let Some((mut meta, size_bytes)) = read_backup_file(&path, &name) else {
+                if !is_snapshot_name(&name) {
+                    continue;
+                }
+                return Err(unreadable(&name));
+            };
             if let Some(note) = read_note(&note_path(&path)) {
                 meta.pinned = note.pinned;
                 meta.label = note.label;
@@ -328,7 +335,7 @@ fn list_backup_dir_strictly(dir: &Path) -> Result<(Vec<StoredBackup>, std::colle
         } else if looks_like_snapshot(&name) {
             match read_snapshot(&path) {
                 Ok(m) => extra.extend(m.blob_hashes()),
-                Err(_) if name.ends_with(".partial") && age_of(&path).is_some_and(|age| age >= DEAD_PARTIAL_AGE) => {}
+                Err(_) if name.to_ascii_lowercase().ends_with(".partial") && age_of(&path).is_some_and(|age| age >= DEAD_PARTIAL_AGE) => {}
                 Err(_) => return Err(unreadable(&name)),
             }
         }
@@ -440,7 +447,7 @@ impl BackupProvider for LocalFolderProvider {
     fn list_for_cleanup(&self, game_key: &str) -> Result<(Vec<StoredBackup>, std::collections::BTreeSet<String>)> {
         check_game_key(game_key)?;
         self.check_root()?;
-        list_backup_dir_strictly(&self.root.join(game_key))
+        list_backup_dir_strictly(&self.root.join(game_key), game_key)
     }
 
     fn list_blobs(&self, game_key: &str) -> Result<Vec<StoredBlob>> {
@@ -583,6 +590,20 @@ impl BackupProvider for Unconfigured {
 
 pub const PENDING_PREFIX: &str = "pending:";
 
+/// Ending of the empty file beside a queued backup that can never be sent whole (content
+/// it needs is gone everywhere). It stays queued for what it does have, and is not sent.
+pub const INCOMPLETE_SUFFIX: &str = ".incomplete";
+
+/// Ending of the file beside a queued backup that names the destination whose stored
+/// files it counts on (see [`crate::backup::BackupContext::destination`]).
+pub const DESTINATION_SUFFIX: &str = ".destination";
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
 /// Finished backups waiting for the destination to become reachable again. Lives in the
 /// app data folder as `<root>\<game key>\<file>` (a zip, or a snapshot manifest), with
 /// the blobs that queued snapshots need and the destination may not have yet in
@@ -663,7 +684,35 @@ impl PendingQueue {
     /// Queued backups for one game; ids carry [`PENDING_PREFIX`].
     pub fn list(&self, game_key: &str) -> Result<Vec<StoredBackup>> {
         check_game_key(game_key)?;
-        list_backup_dir(&self.root.join(game_key), PENDING_PREFIX)
+        let dir = self.root.join(game_key);
+        let mut list = list_backup_dir(&dir, PENDING_PREFIX)?;
+        for b in &mut list {
+            b.meta.incomplete = beside(&dir.join(&b.file_name), INCOMPLETE_SUFFIX).is_file();
+        }
+        Ok(list)
+    }
+
+    /// Mark a queued backup as never to be sent: content it needs is gone everywhere.
+    /// It stays, for the files it does have.
+    pub fn mark_incomplete(&self, game_key: &str, file_name: &str) -> Result<()> {
+        let path = self.path(game_key, file_name)?;
+        if !path.is_file() {
+            return Err(Error::validation("Backup not found."));
+        }
+        crate::fsutil::write_atomic(&beside(&path, INCOMPLETE_SUFFIX), b"")
+    }
+
+    /// Record which destination's stored files a queued backup counts on.
+    pub fn set_destination(&self, game_key: &str, file_name: &str, destination: &str) -> Result<()> {
+        let path = self.path(game_key, file_name)?;
+        crate::fsutil::write_atomic(&beside(&path, DESTINATION_SUFFIX), destination.as_bytes())
+    }
+
+    /// The destination a queued backup counts on, as recorded; `None` when not known.
+    pub fn destination(&self, game_key: &str, file_name: &str) -> Option<String> {
+        let path = self.path(game_key, file_name).ok()?;
+        let bytes = fs::read(beside(&path, DESTINATION_SUFFIX)).ok().filter(|b| b.len() <= 4096)?;
+        String::from_utf8(bytes).ok().filter(|d| !d.is_empty())
     }
 
     pub fn game_keys(&self) -> Vec<String> {
@@ -690,12 +739,18 @@ impl PendingQueue {
         for key in self.game_keys() {
             let Ok(read) = fs::read_dir(self.root.join(&key)) else { continue };
             let (mut count, mut bytes) = (0usize, 0u64);
+            let mut incomplete = 0usize;
             for entry in read.flatten() {
-                if is_backup_file_name(&entry.file_name().to_string_lossy()) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if is_backup_file_name(&name) {
                     count += 1;
                     bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                } else if name.strip_suffix(INCOMPLETE_SUFFIX).is_some_and(is_backup_file_name) {
+                    incomplete += 1;
                 }
             }
+            // Backups that will never be sent are not waiting for anything.
+            let count = count.saturating_sub(incomplete);
             if count > 0 {
                 bytes += list_blob_dir(&self.root.join(&key).join(BLOBS_DIR)).map(|b| b.values().sum()).unwrap_or(0);
                 out.insert(key, (count, bytes));
@@ -720,6 +775,8 @@ impl PendingQueue {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {
                 let _ = fs::remove_file(note_path(&path));
+                let _ = fs::remove_file(beside(&path, INCOMPLETE_SUFFIX));
+                let _ = fs::remove_file(beside(&path, DESTINATION_SUFFIX));
             }
         }
         // Drop the game's folder once it is empty; ignore "not empty". Blobs left for

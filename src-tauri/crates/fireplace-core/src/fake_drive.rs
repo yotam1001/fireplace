@@ -88,6 +88,9 @@ struct State {
     claim_all_stored: bool,
     /// Chunks whose Content-Range could not be parsed or made no sense.
     bad_ranges: usize,
+    /// Google's clock, as an offset from this PC's: when set, every answer carries a
+    /// `Date` header and new files are dated by it.
+    server_clock: Option<chrono::Duration>,
 }
 
 pub struct FakeDrive {
@@ -399,6 +402,19 @@ impl FakeDrive {
         }
     }
 
+    fn created_time(s: &State) -> String {
+        match s.server_clock {
+            Some(offset) => (chrono::Utc::now() + offset).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            None => format!("2026-01-01T00:00:{:02}Z", s.next_id % 60),
+        }
+    }
+
+    /// Run Google's clock `offset` from this PC's (e.g. this PC two days fast: minus two
+    /// days). From now on answers carry a `Date` header and new files are dated by it.
+    pub fn set_server_clock(&self, offset: chrono::Duration) {
+        self.state.lock().unwrap().server_clock = Some(offset);
+    }
+
     fn new_id(s: &mut State, prefix: &str) -> String {
         s.next_id += 1;
         format!("{prefix}_{:04}-x", s.next_id)
@@ -504,7 +520,7 @@ impl FakeDrive {
         let id = Self::new_id(s, "file");
         let mut props = meta["appProperties"].clone();
         props["_session"] = json!(upload_id);
-        let created_time = format!("2026-01-01T00:00:{:02}Z", s.next_id % 60);
+        let created_time = Self::created_time(s);
         s.files.push(FakeFile { id: id.clone(), name: name.clone(), parent, mime: meta["mimeType"].as_str().unwrap_or("application/octet-stream").into(), trashed: false, content: content.clone(), app_properties: props, created_time });
         done(&id, &name, content.len())
     }
@@ -539,7 +555,7 @@ impl FakeDrive {
         let meta: Value = serde_json::from_slice(&meta).unwrap_or(Value::Null);
         let id = Self::new_id(s, "file");
         let name = meta["name"].as_str().unwrap_or("").to_string();
-        let created_time = format!("2026-01-01T00:00:{:02}Z", s.next_id % 60);
+        let created_time = Self::created_time(s);
         let size = content.len();
         s.files.push(FakeFile {
             id: id.clone(),
@@ -712,7 +728,13 @@ impl HttpClient for FakeDrive {
                 Self::route(&mut s, &request)?;
                 Err(Error::Network("Could not reach the server (connection reset). Check your internet connection.".into()))
             }
-            None => Self::route(&mut s, &request).map(|response| shaped(&request, response)),
+            None => Self::route(&mut s, &request).map(|response| {
+                let mut response = shaped(&request, response);
+                if let Some(offset) = s.server_clock {
+                    response.headers.push(("Date".into(), (chrono::Utc::now() + offset).format("%a, %d %b %Y %H:%M:%S GMT").to_string()));
+                }
+                response
+            }),
         }
     }
 }

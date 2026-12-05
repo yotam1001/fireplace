@@ -230,6 +230,9 @@ pub fn backup_changes(ctx: &BackupContext, game: &Game, max_fetch: usize) -> Vec
             fetched += 1;
         }
         let m = manifest_of(ctx, key, b, &scratch.0).ok();
+        if let Some(caches) = ctx.caches {
+            caches.machines.learn(m.as_ref().and_then(|m| m.machine.as_ref()));
+        }
         manifests.insert(b.id.clone(), m.clone());
         m
     };
@@ -378,11 +381,15 @@ pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &P
         }
         let stored = view.map(|v| v.blobs).unwrap_or_default();
         let mut fetch = Vec::new();
+        let mut gone: BTreeSet<String> = BTreeSet::new();
         for hash in &needed {
             if linked.contains(hash) {
                 continue;
             } else if let Some(blob) = stored.get(hash) {
                 fetch.push(blob.clone());
+            } else if found.meta.incomplete {
+                // Known to be gone everywhere: the files it does have are exported.
+                gone.insert(hash.clone());
             } else {
                 return Err(Error::Archive(format!(
                     "This backup cannot be exported: some of the files it needs are missing from {}. Nothing was exported.",
@@ -399,9 +406,21 @@ pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &P
             done += blob.size;
             report(done, total);
         }
-        let limits = Limits { max_total_bytes: manifest.base.total_bytes.min(defaults.max_total_bytes), ..defaults };
-        let staged = archive::stage_blobs_reporting(&manifest.blob_files(&blob_dir), &targets, &limits, &ctx.report(Stage::Verifying))?;
-        (staged, manifest.base.hash)
+        let mut files = manifest.blob_files(&blob_dir);
+        let mut expected = manifest.base.hash.clone();
+        if !gone.is_empty() {
+            files.retain(|f| !gone.contains(&f.hash));
+            if files.is_empty() {
+                return Err(Error::Archive("None of the files of this incomplete backup are left anywhere. Nothing was exported.".into()));
+            }
+            let listed: Vec<SnapshotFile> =
+                files.iter().map(|f| SnapshotFile { source: f.source_index, path: f.rel.clone(), size: f.size, sha256: f.hash.clone(), modified_ms: None }).collect();
+            expected = snapshot::content_hash(&listed);
+        }
+        let declared = if gone.is_empty() { manifest.base.total_bytes } else { files.iter().map(|f| f.size).sum() };
+        let limits = Limits { max_total_bytes: declared.min(defaults.max_total_bytes), ..defaults };
+        let staged = archive::stage_blobs_reporting(&files, &targets, &limits, &ctx.report(Stage::Verifying))?;
+        (staged, expected)
     } else {
         let zip = work.0.join("backup.zip");
         match found.id.strip_prefix(PENDING_PREFIX) {
@@ -592,9 +611,26 @@ pub fn newer_from_elsewhere(ctx: &BackupContext, game: &Game, this_machine: &str
     if saves_last_changed(game).is_some_and(|here| here >= made) {
         return Ok(None);
     }
-    // Which PC made it is in its list of files (kept on this PC once seen).
-    if newest.meta.machine.is_none() && newest.is_snapshot() {
-        newest.meta.machine = manifest_of(ctx, &game.backup_key, newest, &ctx.work_dir.join("browse")).ok().and_then(|m| m.machine);
+    // Made here: nothing to fetch or say.
+    if newest.meta.machine.as_ref().is_some_and(|m| m.id == this_machine) {
+        return Ok(None);
+    }
+    // Which PC made it, and its name, are in its list of files (kept on this PC once
+    // seen); a Drive listing names only the PC's id.
+    if newest.meta.machine.as_ref().is_none_or(|m| m.name.is_empty()) {
+        let learned = ctx.caches.and_then(|c| newest.meta.machine.as_ref().and_then(|m| c.machines.name_of(&m.id)));
+        if let (Some(name), Some(tag)) = (&learned, newest.meta.machine.as_mut()) {
+            tag.name = name.clone();
+        } else if newest.is_snapshot() {
+            let read = manifest_of(ctx, &game.backup_key, newest, &ctx.work_dir.join("browse")).ok().and_then(|m| m.machine);
+            if let Some(caches) = ctx.caches {
+                caches.machines.learn(read.as_ref());
+            }
+            // Read, it says both; not read, the id the listing gave is kept.
+            if read.is_some() {
+                newest.meta.machine = read;
+            }
+        }
     }
     let Some(machine) = &newest.meta.machine else { return Ok(None) };
     if machine.id == this_machine {

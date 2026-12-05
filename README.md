@@ -480,6 +480,25 @@ it does nothing if any backup's file list cannot be read. A backup made offline 
 the blobs it needs on this PC (once, however many backups are waiting) and uploads only
 those the destination lacks.
 
+Clean-up never deletes a blob stored in the last 24 hours (on Drive, measured by
+Google's clock, so a PC clock that is off cannot shorten it); what it leaves for that
+reason is cleaned up once it is old enough, at the next backup, round of uploads or
+start. If a file there that looks like a backup cannot be read, clean-up deletes nothing
+and names the file once, so it can be removed. A waiting backup that counts on a blob
+another PC's clean-up removed meanwhile is put right from the save files where they
+still hold it; otherwise the saves are backed up again in its place, and it stays on
+this PC marked incomplete (never sent, never deleted by this): the files it does have can
+still be browsed, restored and exported. Nothing is put right while the game has no save
+folders, while a restore of it is unsettled, or for a backup made while a different
+destination was set.
+
+Limit: a folder kept in step between two PCs by a sync client (OneDrive, Dropbox, a NAS
+tool), each PC with Fireplace pointing at it. Fireplace only sees what the sync client
+has delivered so far. If it takes longer than a day to deliver one PC's backup to the
+other, the other PC's clean-up can remove a blob that backup needs, and the backup is
+then missing a file. Restoring it is refused cleanly and changes nothing (every other
+backup is unaffected). Google Drive, or one PC per folder, does not have this gap.
+
 Backups made by earlier versions are single zips (`saves/<folder index>/...` plus a
 `manifest.json`). They still list, restore, count towards retention and can be deleted;
 nothing converts them. The content hash is computed the same way in both formats, so

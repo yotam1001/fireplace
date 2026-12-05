@@ -1603,3 +1603,123 @@ fn a_saves_only_game_says_its_executable_is_not_set_even_with_an_empty_profile()
     assert_eq!(message(r.ctx.launch_game_with(&game.id, Some(""))), EXE_NOT_SET);
     assert_eq!(message(r.ctx.launch_game_with(&game.id, None)), EXE_NOT_SET);
 }
+
+fn notices_of(r: &Rig, kind: &str) -> Vec<(String, String)> {
+    r.ctx.notices.lock().unwrap().iter().filter(|n| n.kind == kind).map(|n| (n.id.clone(), n.message.clone())).collect()
+}
+
+#[test]
+fn putting_right_a_waiting_backup_waits_for_the_games_upload_slot() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let key = r.game().backup_key;
+    // An upload (or export, or a note being written) of this game is in flight.
+    let uploading = r.ctx.begin_upload(&r.id);
+    let (ctx, k) = (r.ctx.clone(), key.clone());
+    let repair = std::thread::spawn(move || ctx.repair_stale(&[k]));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!repair.is_finished(), "it waits for the upload to finish");
+    assert_eq!(r.ctx.snapshot().busy, vec![r.id.clone()], "and holds the game meanwhile");
+    drop(uploading);
+    assert_eq!(repair.join().unwrap(), vec![key]);
+    assert!(r.ctx.snapshot().busy.is_empty() && r.ctx.snapshot().uploading.is_empty());
+}
+
+#[test]
+fn a_waiting_backup_made_for_another_destination_is_left_alone_and_said_once() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let key = r.game().backup_key;
+    // The backup folder's drive is unplugged: the backup waits on this PC.
+    let away = r.tmp.path().join("dest-unplugged");
+    fs::rename(&r.dest, &away).unwrap();
+    // (An automatic one: a manual one would also start a round of uploads.)
+    let queued = r.ctx.backup(&r.id, BackupKind::Auto).unwrap().backup.unwrap();
+    assert!(queued.pending);
+    let name = queued.file_name.clone();
+    let here = format!("folder:{}", r.dest.to_string_lossy().to_lowercase());
+    assert_eq!(r.ctx.queue.destination(&key, &name), Some(here), "it records the destination it counts on");
+    fs::rename(&away, &r.dest).unwrap();
+
+    // Another backup folder is chosen meanwhile.
+    let other = r.tmp.path().join("other-dest");
+    fs::create_dir_all(&other).unwrap();
+    r.ctx.update_settings(&SettingsPatch { local_folder: Some(other.to_string_lossy().into_owned()), ..Default::default() }).unwrap();
+    for _ in 0..3 {
+        assert!(r.ctx.repair_stale(std::slice::from_ref(&key)).is_empty(), "nothing is put right against another destination");
+    }
+    let said = notices_of(&r, "queuedBackupHeld");
+    assert_eq!(said.len(), 1, "{said:?}");
+    r.ctx.dismiss_notice(&said[0].0);
+    r.ctx.repair_stale(std::slice::from_ref(&key));
+    assert!(notices_of(&r, "queuedBackupHeld").is_empty(), "said once");
+    let list = r.ctx.queue.list(&key).unwrap();
+    assert!(list.len() == 1 && list[0].file_name == name && !list[0].meta.incomplete, "the backup is exactly as it was");
+}
+
+#[test]
+fn restore_and_delete_use_the_game_as_it_is_once_held() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let first = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    r.save("level 2");
+    // Right before the restore claims the game, its save folder is moved elsewhere.
+    let moved = r.tmp.path().join("moved saves");
+    fs::create_dir_all(&moved).unwrap();
+    let (ctx, id, to) = (Arc::downgrade(&r.ctx), r.id.clone(), moved.to_string_lossy().into_owned());
+    *r.ctx.before_claim.lock().unwrap() = Some(Box::new(move || {
+        let patch = GamePatch { save_folders: Some(vec![to]), ..Default::default() };
+        ctx.upgrade().unwrap().update_game(&id, &patch).unwrap();
+    }));
+    let err = r.ctx.restore_backup(&r.id, &first.id, true);
+    assert!(err.is_err(), "the backup's folder is not this game's save folder any more");
+    assert_eq!(r.saved(), "level 2", "the folder the game no longer uses was not restored into");
+
+    // Right before a delete claims the game, its backups move to another folder name.
+    let key = r.game().backup_key;
+    let (ctx, id) = (Arc::downgrade(&r.ctx), r.id.clone());
+    *r.ctx.before_claim.lock().unwrap() = Some(Box::new(move || {
+        let patch = GamePatch { backup_key: Some("Moved Key".into()), ..Default::default() };
+        ctx.upgrade().unwrap().update_game(&id, &patch).unwrap();
+    }));
+    assert!(r.ctx.delete_backup(&r.id, &first.id).is_err(), "not one of this game's backups any more");
+    assert!(r.dest.join(&key).join(&first.file_name).is_file(), "nothing was deleted on the strength of an old look");
+}
+
+#[test]
+fn a_cleanup_left_for_later_runs_at_the_next_start() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    let key = r.game().backup_key;
+    let orphan = r.dest.join(&key).join(fireplace_core::snapshot::BLOBS_DIR).join("a".repeat(64));
+    fs::write(&orphan, b"needed by nothing").unwrap();
+    // An earlier clean-up had to leave it (too new then); by now it is due.
+    r.ctx.caches.cleanup.done(&key, Some(SystemTime::now() - Duration::from_secs(1)));
+    let again = r.reopen();
+    again.startup();
+    wait_until("the clean-up left for later", || !orphan.exists());
+    let far = SystemTime::now() + Duration::from_secs(10_000_000);
+    wait_until("its mark to go", || !again.caches.cleanup.due(&key, far));
+    assert_eq!(again.list_backups(&r.id).unwrap().backups.len(), 1, "the backup itself is whole");
+}
+
+#[test]
+fn a_backup_file_that_stops_the_cleanup_is_named_once() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let key = r.game().backup_key;
+    let first = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    r.save("level 2");
+    let second = r.ctx.backup(&r.id, BackupKind::Manual).unwrap().backup.unwrap();
+    let damaged = "20260301T130000Z_manual_deadbeef.snapshot.json";
+    fs::write(r.dest.join(&key).join(damaged), b"{ not json").unwrap();
+    r.ctx.delete_backup(&r.id, &first.id).unwrap();
+    let said = notices_of(&r, "cleanupBlocked");
+    assert_eq!(said.len(), 1);
+    assert!(said[0].1.contains(&format!("{key}/{damaged}")), "{}", said[0].1);
+    r.ctx.dismiss_notice(&said[0].0);
+    // Stopped again by the same file: not said again.
+    r.ctx.delete_backup(&r.id, &second.id).unwrap();
+    assert!(notices_of(&r, "cleanupBlocked").is_empty());
+}

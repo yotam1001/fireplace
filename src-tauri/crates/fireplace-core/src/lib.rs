@@ -6,6 +6,7 @@ pub mod achievements;
 pub mod archive;
 pub mod artwork;
 pub mod backup;
+pub mod cleanup;
 pub mod drive;
 pub mod emulators;
 pub mod error;
