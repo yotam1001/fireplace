@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { formatPlaytime, formatRelative, formatSession, relativeInSentence } from '../format'
-import { FILTER_LABEL, SORT_LABEL, continueGames, filterGames, gamesAfterContinue, gridFollowsContinue, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
+import { FILTER_LABEL, SORT_LABEL, continueGames, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, rowAlert, saveHealth, showContinueRow, tabStop, visibleGames, type FilterKey, type SaveHealth, type SortKey } from '../lib/library'
 import { usePrefs } from '../lib/prefs'
 import { useNow, useVirtualRows, useWidth } from '../lib/virtual'
 import type { AppState, Game } from '../types'
@@ -333,6 +333,7 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
 
   const style = { height: range.total, '--cols': cols } as CSSProperties
   const stop = tabStop(lastFocus, first, first + visible.length)
+  const ready = destinationUsable(state)
   return (
     <div
       className="vgrid"
@@ -347,7 +348,8 @@ function CoverGrid({ games, state, scroller, initialScroll, coverSize, morphId }
       <ul className="grid" style={{ transform: `translateY(${range.offset}px)` }} aria-label={`${games.length} games. Arrow keys move, Enter opens, P plays.`}>
         {visible.map((g, i) => {
           const health = saveHealth(g, state)
-          const alert = health.kind === 'failed' || health.kind === 'queued' || health.kind === 'nodest' ? health : null
+          // The sidebar's rule: only this game's own problem, never one the whole library shares.
+          const alert = rowAlert(health, ready) ? health : null
           return (
             <GameCard key={g.id} game={g} index={first + i} tabbable={first + i === stop} running={state.running.includes(g.id)} starting={launching.includes(g.id)} busy={state.busy.includes(g.id)} alert={alert} morph={morphId === g.id} />
           )

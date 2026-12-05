@@ -55,19 +55,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bk-tags > .tag {
+.bk-tags > .tag:not(.bk-pc) {
   flex: none;
 }
-/* Which PC made it: a quiet fact, not a link. */
+/* Which PC made it: a quiet fact, not a link. A long PC name shrinks to an ellipsis. */
 .bk-pc {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   font-weight: 500;
   color: var(--text-3);
 }
 .bk-pc .icon {
   flex: none;
+}
+.bk-pc > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---- save folders as cards ------------------------------------------------------------- */
@@ -196,20 +200,6 @@
 }
 .mini-timeline .icon {
   color: var(--text-3);
-}
-.protect-warn {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  color: var(--warn);
-  font-size: var(--fs-sm);
-}
-.protect-warn > .icon {
-  flex: none;
-  margin-top: 2px;
-}
-.protect-warn > span {
-  color: var(--text-2);
 }
 
 /* ---- browsing a backup -------------------------------------------------------------- */
@@ -425,16 +415,6 @@ select.narrow {
   max-width: 220px;
 }
 
-.bk-pinned-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.bk-pinned-note > .icon {
-  flex: none;
-  color: var(--amber);
-}
-
 /* ---- high contrast ------------------------------------------------------------------------ */
 /* Windows' contrast themes drop backgrounds: cards, tags and chosen options keep a border, the
    chosen export format is ringed in the system highlight, and the timeline dots stay visible. */
@@ -442,9 +422,12 @@ select.narrow {
   .folder-card,
   .found-card,
   .tag-pin,
-  .bk-pc,
-  .tree-row:focus-visible {
+  .bk-pc {
     border: 1px solid CanvasText;
+  }
+  /* The row whose checkbox or expander has the keyboard focus. */
+  .tree-line:has(:focus-visible) {
+    outline: 1px solid CanvasText;
   }
   .choice.is-on {
     outline: 2px solid Highlight;

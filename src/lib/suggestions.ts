@@ -27,7 +27,7 @@ export function rankSuggestions(list: SaveSuggestion[]): SaveSuggestion[] {
   return [...list].sort((a, b) => b.score - a.score || weight[b.confidence] - weight[a.confidence] || a.path.localeCompare(b.path))
 }
 
-/** Good enough to offer in "Use suggested for all": anything but a mere possibility. Still applied only on the user's click. */
+/** Good enough to offer in "Use the N suggested folders": anything but a mere possibility. Still applied only on the user's click. */
 export function isConfident(s: SaveSuggestion | undefined): s is SaveSuggestion {
   return Boolean(s) && s!.confidence !== 'low'
 }
@@ -122,4 +122,9 @@ export async function applySuggestions(picks: { game: Game; suggestion: SaveSugg
     }
   }
   return { applied, problems }
+}
+
+/** The button that applies every confident suggestion at once. */
+export function applyAllLabel(count: number): string {
+  return count === 1 ? 'Use the suggested folder' : `Use the ${count} suggested folders`
 }

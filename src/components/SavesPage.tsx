@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { api, errorText } from '../api'
 import { formatBytes, formatRelative } from '../format'
-import { destinationUsable, saveHealth, sortGames, type SaveHealth } from '../lib/library'
+import { destinationUsable, saveHealth, savesSummary, sortGames, type SaveHealth } from '../lib/library'
 import { progressFraction, progressText, useProgress } from '../lib/progress'
-import { applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
+import { applyAllLabel, applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
 import type { AppState, Game, SaveSuggestion } from '../types'
 import { Thumb } from './Cover'
 import { useGameActions } from './GameActions'
@@ -50,7 +50,7 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
   const groups: Record<Group, typeof rows> = { attention: [], protected: [], unset: [] }
   for (const r of rows) groups[groupOf(r.health)].push(r)
   const withFolders = rows.filter((r) => r.health.kind !== 'none')
-  // Suggestions for every game without a save folder, shared by the rows and "Use suggested for all".
+  // Suggestions for every game without a save folder, shared by the rows and "Use the N suggested folders".
   const suggested = useSuggestions(groups.unset.map((r) => r.game))
   const picks = groups.unset.flatMap(({ game }) => {
     const best = suggested[game.id]?.[0]
@@ -119,14 +119,7 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
     }
   }
 
-  const summary =
-    games.length === 0
-      ? 'Add a game and its saves can be backed up from here.'
-      : withFolders.length === 0
-        ? 'No game has a save folder yet. Pick one for each game below to start backing it up.'
-        : groups.attention.length === 0
-          ? `All ${groups.protected.length} ${groups.protected.length === 1 ? 'game' : 'games'} with a save folder ${groups.protected.length === 1 ? 'is' : 'are'} backed up.`
-          : `${groups.protected.length} of ${withFolders.length} games with a save folder are backed up. ${groups.attention.length} ${groups.attention.length === 1 ? 'needs' : 'need'} attention.`
+  const summary = savesSummary({ protected: groups.protected.length, attention: groups.attention.length, unset: groups.unset.length })
 
   const sweepFraction = sweep ? (sweep.done + (sweepProgress ? (progressFraction(sweepProgress) ?? 0) : 0)) / sweep.total : 0
 
@@ -252,7 +245,7 @@ export function SavesPage({ games, state, onOpenSettings }: Props) {
                 <div className="unset-bulk">
                   <button className="btn" onClick={useAllSuggested} disabled={applying !== null || picks.length === 0} title="Sets each game’s best match shown below. Nothing changes until you press this.">
                     {applying && <Spinner />}
-                    {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : picks.length > 0 ? `Use suggested for all ${picks.length}` : 'Looking for save folders…'}
+                    {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : picks.length > 0 ? applyAllLabel(picks.length) : 'Looking for save folders…'}
                   </button>
                   {picks.length > 0 && picks.length < all.length && !stillLooking && (
                     <span className="muted small">

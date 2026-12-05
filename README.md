@@ -148,8 +148,8 @@ are and still list, restore and count towards retention.
   per row, the total stored and what sharing unchanged files saved, and the save folders
   as cards with their size and last change.
 - **Saves page, "Not set up":** each suggestion with its source and how sure it is,
-  `%APPDATA%`-style short paths that never break inside a folder's name, and "Use
-  suggested for all".
+  `%APPDATA%`-style short paths that never break inside a folder's name, and "Use the
+  N suggested folders".
 - **Settings** in sections (Backups, Google Drive, Library & artwork, Achievements,
   Updates, About & diagnostics). Google Drive setup is one list of steps with links
   straight to the right Google Cloud pages, and the client ID is checked as you paste it.
@@ -176,7 +176,11 @@ are and still list, restore and count towards retention.
 - The large "feature" banner at the top of the library (it repeated the sidebar's "Running
   now", the recently played games and the first cover).
 - The "Running" filter (what is running is in the sidebar and the Continue row).
-- Code only the tests used since backups became incremental.
+- Controls the game page had twice: the second **Back up now** in the Saves tab, and Play,
+  Back up, Open game page and the favourite star in the page's right-click menu (each is
+  in the bar under the banner).
+
+Also cleaned up: code only the tests used since backups became incremental.
 
 ## Install
 

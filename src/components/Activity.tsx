@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { api, errorText } from '../api'
-import { formatPlaytime } from '../format'
-import { axisLabel, dailyTotals, formatDuration, summarizeActivity, timeAxis, type DayTotal } from '../lib/sessions'
+import { formatPlaytime, relativeInSentence } from '../format'
+import { axisLabel, dailyTotals, formatDuration, playedSessions, summarizeActivity, timeAxis, type DayTotal } from '../lib/sessions'
 import { useWidth } from '../lib/virtual'
 import type { Game, Session } from '../types'
 import { Notice } from './ui'
 
 const sessionCache = new Map<string, { stamp: string; sessions: Session[] }>()
 
-/** A game's sessions, newest first. Fetched again when the game has been played since. */
+/** A game's sessions that count as play (see `playedSessions`), newest first. Fetched again when the game has been played since. */
 function useSessions(game: Game, running: boolean): { sessions: Session[] | null; failed: string | null } {
   const stamp = `${game.lastPlayedAt ?? ''}|${game.playtimeSeconds}|${running}`
   const cached = sessionCache.get(game.id)
@@ -18,7 +18,8 @@ function useSessions(game: Game, running: boolean): { sessions: Session[] | null
     if (sessionCache.get(game.id)?.stamp === stamp) return
     api
       .listSessions(game.id)
-      .then((sessions) => {
+      .then((all) => {
+        const sessions = playedSessions(all)
         sessionCache.set(game.id, { stamp, sessions })
         if (alive) setState({ id: game.id, sessions, failed: null })
       })
@@ -28,6 +29,14 @@ function useSessions(game: Game, running: boolean): { sessions: Session[] | null
     }
   }, [game.id, stamp])
   return state.id === game.id ? { sessions: state.sessions, failed: state.failed } : { sessions: cached?.sessions ?? null, failed: null }
+}
+
+/** What to say while there is no session to show, in line with the "Last played" and "Play time" facts above. */
+function noSessions(game: Game, running: boolean): { title: string; text: string } {
+  if (running) return { title: 'Playing now', text: 'This session is listed here when the game closes.' }
+  if (game.playtimeSeconds > 0) return { title: 'No sessions on record', text: `The ${formatPlaytime(game.playtimeSeconds)} already counted were played before Fireplace kept a session history. New sessions appear here.` }
+  if (game.lastPlayedAt) return { title: 'No play time yet', text: `It was started ${relativeInSentence(game.lastPlayedAt)} but closed within a second, so no session was counted.` }
+  return { title: 'Not played yet', text: 'Press Play and Fireplace times the session. Each one is listed here, with a chart of the days you played.' }
 }
 
 const dayName = (d: Date, now: Date) => {
@@ -208,6 +217,7 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
   }
 
   if (sessions.length === 0) {
+    const empty = noSessions(game, running)
     return (
       <section className="panel" aria-labelledby="act-head">
         <header className="panel-head">
@@ -216,12 +226,8 @@ export function ActivityPanel({ game, running }: { game: Game; running: boolean 
           </div>
         </header>
         <div className="quiet-empty">
-          <strong>{game.playtimeSeconds > 0 ? 'No sessions on record' : 'Not played yet'}</strong>
-          <p>
-            {game.playtimeSeconds > 0
-              ? `The ${formatPlaytime(game.playtimeSeconds)} already counted were played before Fireplace kept a session history. New sessions appear here.`
-              : 'Press Play and Fireplace times the session. Each one is listed here, with a chart of the days you played.'}
-          </p>
+          <strong>{empty.title}</strong>
+          <p>{empty.text}</p>
         </div>
       </section>
     )
@@ -326,7 +332,7 @@ export function ActivityCard({ game, running }: { game: Game; running: boolean }
       {!sessions ? (
         <span className="skeleton" style={{ height: 64 }} />
       ) : sessions.length === 0 ? (
-        <p className="muted">{game.playtimeSeconds > 0 ? 'No sessions on record yet.' : 'Not played yet. The first session shows up here.'}</p>
+        <p className="muted">{noSessions(game, running).title}.</p>
       ) : (
         <>
           <div className="act-summary">

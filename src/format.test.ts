@@ -14,6 +14,8 @@ describe('formatPlaytime', () => {
 describe('formatBytes', () => {
   it('scales units', () => {
     expect(formatBytes(0)).toBe('0 KB')
+    expect(formatBytes(40)).toBe('< 0.1 KB')
+    expect(formatBytes(400)).toBe('0.4 KB')
     expect(formatBytes(2048)).toBe('2.0 KB')
     expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MB')
     expect(formatBytes(300 * 1024 * 1024)).toBe('300 MB')

@@ -586,6 +586,19 @@ const SHORT: Partial<Record<SectionKey, string>> = { library: 'Library', about: 
 /** The section last open, for coming back to Settings in the same session. */
 let lastSection: SectionKey = 'backups'
 
+/** True while the section list is laid out as a row above the section (see the 1000px rule in styles.css). */
+function useNarrowSettings(): boolean {
+  const query = '(max-width: 1000px)'
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const on = () => setNarrow(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  return narrow
+}
+
 export function SettingsPage({ state }: { state: AppState }) {
   const { settings, drive } = state
   const notify = useToast()
@@ -690,6 +703,7 @@ export function SettingsPage({ state }: { state: AppState }) {
 
   // The section list is one tab stop; the arrow keys move along it and open what they land on.
   const nav = useRef<HTMLDivElement>(null)
+  const across = useNarrowSettings()
   const onNavKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const at = SECTIONS.findIndex(([key]) => key === section)
     let next = at
@@ -713,7 +727,7 @@ export function SettingsPage({ state }: { state: AppState }) {
       </header>
 
       <div className="settings-layout">
-        <div className="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings sections" ref={nav} onKeyDown={onNavKey}>
+        <div className="settings-nav" role="tablist" aria-orientation={across ? 'horizontal' : 'vertical'} aria-label="Settings sections" ref={nav} onKeyDown={onNavKey}>
           {SECTIONS.map(([key, label, icon]) => (
             <button
               key={key}

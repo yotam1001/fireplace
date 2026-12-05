@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { artFor, hashName, mix, titleScale } from './art'
-import { activitySummary, attentionCount, rowAlert, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
+import { activitySummary, attentionCount, rowAlert, savesSummary, tabStop, cleanName, continueGames, describeFlush, destinationUsable, filterGames, gamesAfterContinue, gridFollowsContinue, showContinueRow, matchesQuery, relativeExe, saveHealth, shareUnchanged, sortGames, visibleGames } from './library'
 import { formatSession } from '../format'
 import { completion, filterAchievements, isMasked, latestUnlocks, rarityLabel, sortAchievements } from './achievements'
-import { dailyTotals, formatDuration, summarizeActivity, timeAxis } from './sessions'
+import { dailyTotals, formatDuration, playedSessions, summarizeActivity, timeAxis } from './sessions'
 import type { Achievement } from '../types'
 import type { AppState, Game } from '../types'
 
@@ -81,7 +81,7 @@ describe('needs attention (one definition)', () => {
     expect(attentionCount(games, off)).toBe(filterGames(games, 'attention', off).length)
   })
 
-  it('sidebar dots only mark real problems with that game', () => {
+  it('sidebar dots and cover badges only mark real problems with that game', () => {
     const s = state()
     const dot = (g: Game, st: AppState) => rowAlert(saveHealth(g, st), destinationUsable(st))
     expect(dot(unset, s)).toBeNull()
@@ -96,6 +96,17 @@ describe('needs attention (one definition)', () => {
     expect(dot(queued, off)).toBeNull()
     const expired = state({ drive: { ...s.drive, needsReconnect: true } })
     expect(dot(never, expired)).toBeNull()
+  })
+})
+
+describe('Saves page lede', () => {
+  it('adds up to the library, and its last two parts to the badge', () => {
+    expect(savesSummary({ protected: 2, attention: 1, unset: 5 })).toBe('Of 8 games, 2 are backed up, 1 needs attention and 5 aren’t set up yet.')
+    expect(savesSummary({ protected: 0, attention: 2, unset: 1 })).toBe('Of 3 games, 2 need attention and 1 isn’t set up yet.')
+    expect(savesSummary({ protected: 3, attention: 0, unset: 0 })).toBe('All 3 games are backed up.')
+    expect(savesSummary({ protected: 1, attention: 0, unset: 0 })).toBe('The game is backed up.')
+    expect(savesSummary({ protected: 0, attention: 0, unset: 4 })).toMatch(/^No game has a save folder yet/)
+    expect(savesSummary({ protected: 0, attention: 0, unset: 0 })).toMatch(/^Add a game/)
   })
 })
 
@@ -217,9 +228,17 @@ describe('sessions', () => {
     expect(s.activeDays).toBe(3)
     expect(summarizeActivity([], now).averageSeconds).toBe(0)
   })
+  it('ignores launches that closed within a second, everywhere', () => {
+    const blip = { startedAt: at(2026, 3, 20, 17, 55), seconds: 0 }
+    const withBlip = [blip, ...sessions]
+    expect(playedSessions(withBlip)).toEqual(sessions)
+    expect(playedSessions([blip])).toEqual([])
+    expect(dailyTotals(withBlip, 14, now)).toEqual(dailyTotals(sessions, 14, now))
+    expect(summarizeActivity(withBlip, now)).toEqual(summarizeActivity(sessions, now))
+  })
   it('formats lengths and picks clean axis ticks', () => {
-    expect(formatDuration(0)).toBe('none')
-    expect(formatDuration(20)).toBe('under a minute')
+    expect(formatDuration(0)).toBe('None')
+    expect(formatDuration(20)).toBe('Under a minute')
     expect(formatDuration(45 * 60)).toBe('45 min')
     expect(formatDuration(125 * 60)).toBe('2 h 05 min')
     expect(timeAxis(2.4 * 3600)).toEqual({ top: 3 * 3600, ticks: [0, 3600, 7200, 10800], unit: 'h' })

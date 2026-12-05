@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { confidenceLabel, isConfident, pathPieces, rankSuggestions, sourceLabel } from './suggestions'
+import { applyAllLabel, confidenceLabel, isConfident, pathPieces, rankSuggestions, sourceLabel } from './suggestions'
 import type { SaveSuggestion } from '../types'
 
 const s = (over: Partial<SaveSuggestion>): SaveSuggestion => ({
@@ -27,11 +27,13 @@ describe('save suggestions', () => {
     expect(ranked.map((x) => x.path)).toEqual(['b', 'c', 'a'])
   })
 
-  it('offers only likely or sure matches for "use suggested for all"', () => {
+  it('offers only likely or sure matches for "use the N suggested folders"', () => {
     expect(isConfident(s({ confidence: 'high' }))).toBe(true)
     expect(isConfident(s({ confidence: 'medium' }))).toBe(true)
     expect(isConfident(s({ confidence: 'low' }))).toBe(false)
     expect(isConfident(undefined)).toBe(false)
+    expect(applyAllLabel(1)).toBe('Use the suggested folder')
+    expect(applyAllLabel(3)).toBe('Use the 3 suggested folders')
   })
 
   it('breaks paths only between folders', () => {

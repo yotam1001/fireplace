@@ -15,6 +15,8 @@ export function formatBytes(bytes: number): string {
     value /= 1024
     unit++
   }
+  // A few bytes would round to "0.0 KB", which reads as empty.
+  if (value < 0.1) return '< 0.1 KB'
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
 }
 

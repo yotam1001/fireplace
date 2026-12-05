@@ -176,7 +176,7 @@ export function saveHealth(game: Game, state: Pick<AppState, 'busy'> & DestState
       kind: 'nodest',
       tone: 'warn',
       label: 'Not backed up',
-      detail: drive ? (state.drive.needsReconnect ? 'Google Drive needs to be reconnected.' : 'Google Drive is not connected.') : 'No backup folder is set.'
+      detail: `${drive ? (state.drive.needsReconnect ? 'Google Drive needs to be reconnected' : 'Google Drive is not connected') : 'No backup folder is set'}; backups wait on this PC until then.`
     }
   }
   if (!s) return { kind: 'never', tone: 'warn', label: 'No backup yet', detail: 'Save folders are set, but no backup has been taken.' }
@@ -213,6 +213,26 @@ export function rowAlert(health: SaveHealth, destinationReady: boolean): 'warn' 
   if (health.kind === 'queued' && !destinationReady) return null
   if (health.kind === 'failed' || health.kind === 'never' || health.kind === 'queued') return health.tone === 'error' ? 'error' : 'warn'
   return null
+}
+
+/**
+ * The Saves page's lede. The parts add up to the library, and the two that are not backed up
+ * add up to the Saves badge (see `needsAttention`).
+ */
+export function savesSummary(c: { protected: number; attention: number; unset: number }): string {
+  const total = c.protected + c.attention + c.unset
+  if (total === 0) return 'Add a game and its saves can be backed up from here.'
+  if (c.unset === total) return 'No game has a save folder yet. Pick one for each game below to start backing it up.'
+  const parts = [
+    [c.protected, 'is backed up', 'are backed up'],
+    [c.attention, 'needs attention', 'need attention'],
+    [c.unset, 'isn’t set up yet', 'aren’t set up yet']
+  ] as const
+  const shown = parts.filter(([n]) => n > 0)
+  const only = shown.length === 1 ? shown[0] : undefined
+  if (only) return total === 1 ? `The game ${only[1]}.` : `All ${total} games ${only[2]}.`
+  const said = shown.map(([n, one, many]) => `${n} ${n === 1 ? one : many}`)
+  return `Of ${total} games, ${said.slice(0, -1).join(', ')} and ${said[said.length - 1]}.`
 }
 
 export function filterGames(games: readonly Game[], filter: FilterKey, state: AppState): Game[] {

@@ -388,20 +388,6 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             stage={stage}
             fraction={fraction}
             onOpenSaves={() => setTab('saves')}
-            warning={
-              hasFolders && (noDestination || driveNeedsReconnect) ? (
-                <p className="protect-warn">
-                  <Icon name="alert" size={14} />
-                  <span>
-                    {driveNeedsReconnect ? 'Google Drive needs to be reconnected; ' : usesDrive ? 'Google Drive is not connected; ' : 'No backup folder is set; '}
-                    backups wait on this PC until then.{' '}
-                    <button className="link" onClick={onOpenSettings}>
-                      {driveNeedsReconnect ? 'Reconnect' : usesDrive ? 'Connect' : 'Choose a folder'}
-                    </button>
-                  </span>
-                </p>
-              ) : null
-            }
             action={
               hasFolders ? null : suggestions.length > 0 ? (
                 <button className="btn" onClick={() => setTab('saves')}>
@@ -448,7 +434,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             )}
           </header>
 
-          {backups && hasFolders && <BackupTotals backups={backups} retention={state.settings.retention} destinationName={destinationName} />}
+          {backups && hasFolders && <BackupTotals backups={backups} destinationName={destinationName} />}
           {stage && <Working label={stage} fraction={fraction} />}
 
           {/* Only worth saying once there is something to back up. */}
@@ -456,11 +442,6 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             <Notice
               tone="warn"
               title={usesDrive ? 'Google Drive is not connected' : 'No backup folder is set'}
-              action={
-                <button className="btn" onClick={onOpenSettings}>
-                  {usesDrive ? 'Connect Drive' : 'Choose a folder'}
-                </button>
-              }
             >
               {usesDrive
                 ? 'Backups you take now are kept on this PC and upload once Google Drive is connected.'
@@ -471,11 +452,6 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             <Notice
               tone="error"
               title="Google Drive needs to be reconnected"
-              action={
-                <button className="btn" onClick={onOpenSettings}>
-                  Reconnect
-                </button>
-              }
             >
               {state.drive.problem} Backups you take now are kept on this PC and upload once you reconnect.
             </Notice>

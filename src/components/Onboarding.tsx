@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api, errorText } from '../api'
 import { destinationUsable, sortGames } from '../lib/library'
-import { applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
+import { applyAllLabel, applySuggestions, isConfident, useSuggestions } from '../lib/suggestions'
 import type { AppState, Game, SaveSuggestion } from '../types'
 import { AppIcon } from './Mark'
 import { DestinationChoice, DriveBadge, DriveConnect, LocalFolderPicker } from './SettingsPage'
@@ -124,7 +124,7 @@ const SHOWN = 6
 
 /**
  * Step 3: the save folders found for the games just added, each with where it was found and how sure Fireplace is.
- * Nothing is set until the user presses "Use" or "Use suggested for all".
+ * Nothing is set until the user presses "Use" or "Use the N suggested folders".
  */
 function ProtectStep({ games }: { games: Game[] }) {
   const notify = useToast()
@@ -212,7 +212,7 @@ function ProtectStep({ games }: { games: Game[] }) {
               <div className="row">
                 <button className="btn btn-large" onClick={useAll} disabled={applying !== null || picks.length === 0}>
                   {applying && <Spinner />}
-                  {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : looking && picks.length === 0 ? 'Looking for save folders…' : `Use suggested for all ${picks.length}`}
+                  {applying ? `Setting up ${applying.done + 1} of ${applying.total}…` : looking && picks.length === 0 ? 'Looking for save folders…' : applyAllLabel(picks.length)}
                 </button>
               </div>
             )}

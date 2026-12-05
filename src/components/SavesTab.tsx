@@ -19,9 +19,6 @@ export const KIND: Record<BackupKind, { label: string; icon: IconName }> = {
 /** "Just now" and "Yesterday" read lower-case mid-sentence; dates and "3 days ago" stay as they are. */
 const inSentence = (relative: string) => (relative === 'Just now' || relative === 'Yesterday' ? relative.toLowerCase() : relative)
 
-/** Space a backup added: under 1 KB reads as "under 1 KB", not "0.0 KB". */
-const addedText = (bytes: number) => (bytes < 1024 ? 'under 1 KB' : formatBytes(bytes))
-
 /** A path as Windows writes it: one kind of slash, the backslash. */
 export const windowsPath = (path: string) => path.replace(/\//g, '\\')
 
@@ -93,13 +90,12 @@ interface TimelineProps {
   onChanged: () => void
 }
 
-/** "12 backups · 48 MB stored · 310 MB saved by storing unchanged files once" and a pinned-storage note. */
-export function BackupTotals({ backups, retention, destinationName }: { backups: BackupList; retention: number; destinationName: string }) {
+/** "12 backups · 48 MB stored · 310 MB saved by storing unchanged files once". What is kept is said once, under the list. */
+export function BackupTotals({ backups, destinationName }: { backups: BackupList; destinationName: string }) {
   const stored = backups.backups.filter((b) => !b.pending)
   const full = stored.reduce((sum, b) => sum + b.sizeBytes, 0)
   const storage = backups.storageBytes
   const saving = storage != null ? full - storage : 0
-  const pinned = backups.backups.filter((b) => b.pinned)
   if (backups.backups.length === 0) return null
   return (
     <div className="bk-totals">
@@ -118,14 +114,6 @@ export function BackupTotals({ backups, retention, destinationName }: { backups:
           </span>
         )}
       </p>
-      {pinned.length > 0 && (
-        <p className="muted small bk-pinned-note">
-          <Icon name="pin" size={13} />
-          <span>
-            {plural(pinned.length, 'pinned backup')} {pinned.length === 1 ? 'is' : 'are'} kept on top of the newest {retention}, and still {pinned.length === 1 ? 'takes' : 'take'} space.
-          </span>
-        </p>
-      )}
     </div>
   )
 }
@@ -205,7 +193,8 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                       )}
                       {fromElsewhere && (
                         <span className="tag bk-pc" title={pc ? `Backed up on ${pc}` : 'Backed up on another PC'}>
-                          <Icon name="monitor" size={12} /> {pc ? `on ${pc}` : 'on another PC'}
+                          <Icon name="monitor" size={12} />
+                          <span>{pc ? `on ${pc}` : 'on another PC'}</span>
                         </span>
                       )}
                     </span>
@@ -219,7 +208,7 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                   <span>{plural(b.fileCount, 'file')}</span>
                   {what && <span title="Compared with the backup before it">{what}</span>}
                   {b.format === 'snapshot' && b.addedBytes < b.sizeBytes ? (
-                    <span title={`Restoring it brings back ${formatBytes(b.sizeBytes)}. Files that did not change are shared with the other backups and stored only once.`}>{addedText(b.addedBytes)} new</span>
+                    <span title={`Restoring it brings back ${formatBytes(b.sizeBytes)}. Files that did not change are shared with the other backups and stored only once.`}>{formatBytes(b.addedBytes)} new</span>
                   ) : (
                     <span>{formatBytes(b.sizeBytes)}</span>
                   )}
@@ -291,7 +280,6 @@ export function SaveProtectionCard(props: {
   stats: FolderStats[] | null
   stage: string | null
   fraction: number | null
-  warning: ReactNode
   action: ReactNode
   onOpenSaves: () => void
 }) {
@@ -308,7 +296,6 @@ export function SaveProtectionCard(props: {
         <Chip tone={health.tone}>{health.label}</Chip>
       </header>
       {props.stage ? <Working label={props.stage} fraction={props.fraction} /> : <p className="saves-card-line">{health.detail}</p>}
-      {props.warning}
       {hasFolders && (
         <div className="protect-grid">
           <div>

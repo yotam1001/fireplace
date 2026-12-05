@@ -10,6 +10,14 @@ export interface DayTotal {
   sessions: number
 }
 
+/**
+ * The sessions that count as play: a launch that closed within a second (a crash, a launcher that
+ * hands off and exits) is not listed, counted or charted anywhere.
+ */
+export function playedSessions<T extends Session>(sessions: readonly T[]): T[] {
+  return sessions.filter((s) => s.seconds >= 1 && !Number.isNaN(Date.parse(s.startedAt)))
+}
+
 const startOfDay = (ms: number) => {
   const d = new Date(ms)
   return new Date(d.getFullYear(), d.getMonth(), d.getDate())
@@ -25,9 +33,8 @@ export function dailyTotals(sessions: readonly Session[], days: number, now: Dat
   const first = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1))
   const out: DayTotal[] = Array.from({ length: days }, (_, i) => ({ date: new Date(first.getFullYear(), first.getMonth(), first.getDate() + i), seconds: 0, sessions: 0 }))
   const index = (d: Date) => Math.round((d.getTime() - first.getTime()) / 86_400_000)
-  for (const s of sessions) {
+  for (const s of playedSessions(sessions)) {
     const start = Date.parse(s.startedAt)
-    if (Number.isNaN(start) || !(s.seconds > 0)) continue
     const end = start + s.seconds * 1000
     const startDay = startOfDay(start)
     const at = index(startDay)
@@ -63,7 +70,7 @@ export function summarizeActivity(sessions: readonly Session[], now: Date = new 
   const days = dailyTotals(sessions, 30, now)
   const sum = (list: DayTotal[]) => list.reduce((n, d) => n + d.seconds, 0)
   const cutoff = now.getTime() - 30 * 86_400_000
-  const valid = sessions.filter((s) => s.seconds > 0 && !Number.isNaN(Date.parse(s.startedAt)))
+  const valid = playedSessions(sessions)
   const recent = valid.filter((s) => Date.parse(s.startedAt) >= cutoff)
   const basis = recent.length > 0 ? recent : valid
   return {
@@ -76,11 +83,11 @@ export function summarizeActivity(sessions: readonly Session[], now: Date = new 
   }
 }
 
-/** "2 h 05 min", "45 min", "under a minute", "none". */
+/** "2 h 05 min", "45 min", "Under a minute", "None": a value on its own, so capitalised. */
 export function formatDuration(seconds: number): string {
-  if (!(seconds > 0)) return 'none'
+  if (!(seconds > 0)) return 'None'
   const minutes = Math.round(seconds / 60)
-  if (minutes < 1) return 'under a minute'
+  if (minutes < 1) return 'Under a minute'
   if (minutes < 60) return `${minutes} min`
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
 }
