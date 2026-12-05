@@ -143,9 +143,11 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
   }, [loadBackups, statusKey, hasFolders])
 
   useEffect(() => {
-    if (wantsRestore.current && backups?.backups[0]) {
+    if (wantsRestore.current && backups && backups.backups.length > 0) {
       wantsRestore.current = false
-      setRestoreTarget(backups.backups[0])
+      // The newest backup that can be restored whole: an incomplete one cannot.
+      const newest = backups.backups.find((b) => !b.incomplete)
+      if (newest) setRestoreTarget(newest)
     }
   }, [backups])
 
@@ -531,13 +533,11 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
                 {destinationUsable(state) ? (
                   <p>{state.settings.autoBackupOnExit ? 'The first one is taken when you next close the game, or right now with “Back up now”.' : 'Automatic backup is off. Use “Back up now” to take one.'}</p>
                 ) : (
-                  // As the action bar: with nowhere to send backups, the thing to do is set that up.
+                  // What happens meanwhile, as the notice above says it. Setting the destination up is
+                  // offered by the action bar and the sidebar already, so not a third time here.
                   <p>
-                    {driveNeedsReconnect ? 'Reconnect Google Drive' : usesDrive ? 'Connect Google Drive' : 'Choose a backup folder'} first
-                    {state.settings.autoBackupOnExit ? '; from then on a backup is taken each time the game closes.' : '.'}{' '}
-                    <button className="link" onClick={onOpenSettings}>
-                      {driveNeedsReconnect ? 'Reconnect' : usesDrive ? 'Connect Drive' : 'Choose a folder'}
-                    </button>
+                    {state.settings.autoBackupOnExit ? 'The first one is taken when you next close the game and kept' : 'Automatic backup is off. One you take with “Back up now” is kept'} on this PC until{' '}
+                    {driveNeedsReconnect ? 'Google Drive is reconnected' : usesDrive ? 'Google Drive is connected' : 'a backup folder is chosen'}.
                   </p>
                 )}
               </div>

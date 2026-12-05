@@ -220,6 +220,8 @@ export interface Notice {
   kind: 'restoreRecovered' | 'restoreLeftovers' | 'restoreRecoveryFailed' | 'sessionRecovered' | 'preUpdateBackup' | 'preUpdateBackupFailed' | 'sessionBackupFailed' | 'queuedBackupIncomplete' | 'queuedBackupHeld' | 'cleanupBlocked'
   gameId: string | null
   message: string
+  /** A technical detail shown smaller, under the message (a file's path, say). */
+  detail?: string
 }
 
 export interface AppState {
@@ -451,6 +453,8 @@ export interface ExportOutcome {
   path: string
   files: number
   bytes: number
+  /** Files left out because their content is gone everywhere (an incomplete backup). */
+  skipped: number
 }
 
 export interface FolderStats {

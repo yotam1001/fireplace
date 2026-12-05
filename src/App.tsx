@@ -344,6 +344,7 @@ function Notices({ state, onOpen, welcome }: { state: AppState; onOpen: (id: str
             <div className="notice-body">
               {game && <strong>{game.name}</strong>}
               <p>{n.message}</p>
+              {n.detail && <p className="notice-detail">{n.detail}</p>}
             </div>
             <div className="notice-action">
               {n.kind === 'restoreRecoveryFailed' && n.gameId && <AbandonRestore gameId={n.gameId} />}

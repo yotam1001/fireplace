@@ -498,7 +498,9 @@ tool), each PC with Fireplace pointing at it. Fireplace only sees what the sync 
 has delivered so far. If it takes longer than a day to deliver one PC's backup to the
 other, the other PC's clean-up can remove a blob that backup needs, and the backup is
 then missing a file. Restoring it is refused cleanly and changes nothing (every other
-backup is unaffected). Google Drive, or one PC per folder, does not have this gap.
+backup is unaffected). Google Drive narrows this to a clean-up and a backup happening on
+two PCs at nearly the same moment; a restore of an affected backup refuses cleanly. One
+PC per folder does not have this gap.
 
 Backups made by earlier versions are single zips (`saves/<folder index>/...` plus a
 `manifest.json`). They still list, restore, count towards retention and can be deleted;

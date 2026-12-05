@@ -372,6 +372,28 @@ export function Menu(props: {
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const want = props.place ?? 'below-start'
+  // Where it really opens: flipped to the other side of the button when it would not fit in
+  // the window where it was asked to, and made to scroll when it fits on neither side.
+  const [fit, setFit] = useState<{ place: typeof want; maxHeight?: number }>({ place: want })
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setFit({ place: want })
+      return
+    }
+    const el = list.current
+    const button = trigger.current
+    if (!el || !button) return
+    const gap = 6 + 8
+    const height = el.getBoundingClientRect().height
+    const t = button.getBoundingClientRect()
+    const room = { below: window.innerHeight - t.bottom - gap, above: t.top - gap }
+    const [side, align] = want.split('-') as ['below' | 'above', 'start' | 'end']
+    const other = side === 'below' ? 'above' : 'below'
+    const chosen = height <= room[side] || room[side] >= room[other] ? side : other
+    setFit({ place: `${chosen}-${align}`, maxHeight: height > room[chosen] ? Math.max(120, room[chosen]) : undefined })
+  }, [open, want])
 
   useEffect(() => {
     if (!open) return
@@ -431,7 +453,7 @@ export function Menu(props: {
         {props.label}
       </button>
       {open && (
-        <div ref={list} className={`menu menu-${props.place ?? 'below-start'}`} role="menu">
+        <div ref={list} className={`menu menu-${fit.place}`} role="menu" style={fit.maxHeight ? { maxHeight: fit.maxHeight, overflowY: 'auto' } : undefined}>
           {props.items.map((item) => {
             // A key starting "---" is a rule; "###" is a group heading. Items with `checked` set are choices.
             if (item.key.startsWith('---')) return <div key={item.key} className="menu-rule" role="separator" />

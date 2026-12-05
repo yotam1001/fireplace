@@ -160,13 +160,17 @@ pub fn backup_contents(ctx: &BackupContext, game: &Game, backup_id: &str) -> Res
     }
     let m = manifest_of(ctx, key, &found, &ctx.work_dir.join("browse"))?;
     // In a backup kept as incomplete, which files are gone: neither kept on this PC nor
-    // at the destination. Not known while the destination cannot be asked: none then.
+    // at the destination. Not known while the destination cannot be asked: then that is
+    // what is said (unless every file is on this PC anyway).
     let gone: BTreeSet<String> = match (found.meta.incomplete, ctx.queue) {
         (true, Some(q)) => {
             let queued = snapshot::list_blob_dir(&q.blobs_dir(key)?)?;
-            match listing(ctx, key) {
-                Ok(view) => m.blob_hashes().into_iter().filter(|h| !queued.contains_key(h) && !view.blobs.contains_key(h)).collect(),
-                Err(_) => BTreeSet::new(),
+            let elsewhere: BTreeSet<String> = m.blob_hashes().into_iter().filter(|h| !queued.contains_key(h)).collect();
+            if elsewhere.is_empty() {
+                elsewhere
+            } else {
+                let view = listing(ctx, key)?;
+                elsewhere.into_iter().filter(|h| !view.blobs.contains_key(h)).collect()
             }
         }
         _ => BTreeSet::new(),
@@ -281,6 +285,8 @@ pub struct ExportOutcome {
     pub path: String,
     pub files: u64,
     pub bytes: u64,
+    /// Files left out because their content is gone everywhere (an incomplete backup).
+    pub skipped: u64,
 }
 
 /// A name for a folder or file that is safe on Windows: no path characters, no device
@@ -372,6 +378,7 @@ pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &P
     let root = work.0.join(&name);
     let defaults = Limits::default();
 
+    let mut skipped = 0u64;
     let (staged, expected) = if found.is_snapshot() {
         let manifest = manifest_of(ctx, key, &found, &work.0)?;
         let targets = export_targets(&root, &manifest.base.sources);
@@ -430,6 +437,7 @@ pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &P
         let mut expected = manifest.base.hash.clone();
         if !gone.is_empty() {
             files.retain(|f| !gone.contains(&f.hash));
+            skipped = (manifest.files.len() - files.len()) as u64;
             if files.is_empty() {
                 return Err(Error::Archive("None of the files of this incomplete backup are left anywhere. Nothing was exported.".into()));
             }
@@ -475,7 +483,7 @@ pub fn export_backup(ctx: &BackupContext, game: &Game, backup_id: &str, dest: &P
             target
         }
     };
-    Ok(ExportOutcome { path: made.to_string_lossy().into_owned(), files, bytes })
+    Ok(ExportOutcome { path: made.to_string_lossy().into_owned(), files, bytes, skipped })
 }
 
 /// Zip a folder's files (never following links), paths relative to it.

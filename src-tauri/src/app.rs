@@ -132,6 +132,9 @@ pub struct Notice {
     pub kind: &'static str,
     pub game_id: Option<String>,
     pub message: String,
+    /// A technical detail shown under the message, smaller (a file's path, say).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Payload of the progress event.
@@ -647,9 +650,14 @@ impl AppCtx {
     }
 
     fn notify(&self, kind: &'static str, game_id: Option<&str>, message: String) {
+        self.notify_with(kind, game_id, message, None);
+    }
+
+    /// [`notify`](Self::notify), with a technical detail shown under the message.
+    fn notify_with(&self, kind: &'static str, game_id: Option<&str>, message: String, detail: Option<String>) {
         // One notice per kind and game: a repeat replaces the earlier one.
         self.notices.lock().unwrap().retain(|n| !(n.kind == kind && n.game_id.as_deref() == game_id));
-        self.notices.lock().unwrap().push(Notice { id: random_hex(6), kind, game_id: game_id.map(str::to_string), message });
+        self.notices.lock().unwrap().push(Notice { id: random_hex(6), kind, game_id: game_id.map(str::to_string), message, detail });
     }
 
     /// [`notify`](Self::notify), but only the first time in this run for `once`.
@@ -786,13 +794,14 @@ impl AppCtx {
         for (key, file) in blocks {
             crate::logging::warn(format!("Clean-up of stored files stopped: the backup file \"{file}\" could not be read."));
             let game = games.iter().find(|g| g.backup_key == key);
-            self.notify(
+            self.notify_with(
                 "cleanupBlocked",
                 game.map(|g| g.id.as_str()),
                 format!(
-                    "Fireplace could not read the backup file \"{file}\" in {label}, so it left the stored files of {} that are no longer needed where they are (nothing was deleted). If it stays unreadable it is probably damaged or left over: remove that file, and the clean-up finishes by itself.",
+                    "A backup file of {} in {label} cannot be read; it is probably damaged. Until it is removed, Fireplace leaves this game's old stored files in place instead of cleaning them up (nothing is deleted). Remove that file and the clean-up finishes by itself.",
                     game.map(|g| g.name.as_str()).unwrap_or(key.as_str())
                 ),
+                Some(format!("The file: {file}")),
             );
         }
         self.emit();
@@ -1537,6 +1546,9 @@ impl AppCtx {
         let mut refused = false;
         let result = self.with_ctx(Some((id, "backup")), |ctx| -> Result<BackupOutcome> {
             let list = |game: &Game| if game.save_folders.is_empty() { Ok(Default::default()) } else { backup::remote_view(ctx.provider, &game.backup_key) };
+            // What was listed, for which backup folder, and whether there was anything to
+            // list (no save folders: nothing was asked, the listing is an empty stand-in).
+            let listed = |game: &Game| (list(game), game.backup_key.clone(), !game.save_folders.is_empty());
             let (prepared, key) = {
                 let (_busy, remote) = match kind {
                     BackupKind::Auto => {
@@ -1558,18 +1570,18 @@ impl AppCtx {
                             });
                         }
                         let game = self.game(id)?;
-                        (busy, (list(&game), game.backup_key))
+                        (busy, listed(&game))
                     }
                     // Taken while the game runs, by the session timer: never waits, and
                     // never holds up anything else (it simply tries again next time).
                     BackupKind::Session => {
                         let busy = self.begin(id).inspect_err(|_| refused = true)?;
                         let game = self.game(id)?;
-                        (busy, (list(&game), game.backup_key))
+                        (busy, listed(&game))
                     }
                     _ => {
                         // Asked before the game is held (the claim re-checks that it is closed).
-                        let remote = (list(&game), game.backup_key.clone());
+                        let remote = listed(&game);
                         self.before_claim();
                         (self.begin_while_closed(id, RUNNING).inspect_err(|_| refused = true)?, remote)
                     }
@@ -1577,10 +1589,12 @@ impl AppCtx {
                 // Read after the wait: the save folders may have been edited in the meantime.
                 let game = self.game(id)?;
                 // A listing of another backup folder (the game's was renamed meanwhile)
-                // says nothing about this one: list it again.
+                // says nothing about this one, nor does the empty stand-in for a game that
+                // had no save folders then and has some now: list it again.
                 let remote = match remote {
-                    (_, listed) if listed != game.backup_key => list(&game),
-                    (remote, _) => remote,
+                    (_, key, _) if key != game.backup_key => list(&game),
+                    (_, _, false) if !game.save_folders.is_empty() => list(&game),
+                    (remote, _, _) => remote,
                 };
                 self.settle_restores(&game, false)?;
                 let prepared = backup::prepare_backup(ctx, &game, kind, Utc::now(), remote)?;
@@ -1597,12 +1611,12 @@ impl AppCtx {
                 }
                 Prepared::Queued(queued) => {
                     let _uploading = self.begin_upload(id);
-                    let (outcome, known) = backup::send_queued_known(ctx, &key, queued)?;
+                    let (outcome, uploaded) = backup::send_queued_known(ctx, &key, queued)?;
                     // The backup just sent may not be listed yet: the clean-up counts it as
-                    // stored, and is left for next time if it is somehow not among `known`.
+                    // stored, and is left for next time if it is somehow not among `uploaded`.
                     let sent = outcome.backup.as_ref().map(|b| b.id.as_str());
-                    if outcome.state == BackupState::Ok && sent.is_some_and(|id| known.iter().any(|b| b.id == id)) {
-                        self.cleanup_if_due(ctx, &key, &known);
+                    if outcome.state == BackupState::Ok && sent.is_some_and(|id| uploaded.iter().any(|b| b.id == id)) {
+                        self.cleanup_if_due(ctx, &key, &uploaded);
                     }
                     Ok(outcome)
                 }
@@ -1779,8 +1793,20 @@ impl AppCtx {
                 recorded.at = newest.created_at.clone();
                 Some(recorded)
             }
-            // The destination could not be asked, so what is left there is unknown: say nothing new.
-            None if error.as_ref().is_some_and(|e| !e.is_not_set_up()) => return,
+            // The destination could not be asked, so what is left there is unknown. But a
+            // status that says a backup waits here is no longer true: nothing healthy does.
+            None if error.as_ref().is_some_and(|e| !e.is_not_set_up()) => {
+                if !previous.as_ref().is_some_and(|p| p.state == BackupState::Queued) {
+                    return;
+                }
+                let label = self.provider().label();
+                let left = if backups.iter().any(|b| b.pending && b.incomplete) { ", apart from an incomplete backup that cannot be sent" } else { "" };
+                Some(status(
+                    BackupState::Error,
+                    format!("No backup is waiting on this PC any more{left}, and {label} could not be reached to check which backups it holds. Back up again once it can be reached."),
+                    None,
+                ))
+            }
             None => None,
         };
         let mut library = self.library.lock().unwrap();
@@ -1889,6 +1915,7 @@ impl AppCtx {
             failure.game_id = id_of(&failure.game_key);
         }
 
+        let label = self.provider().label();
         for game in &games {
             let current = self.game(&game.id).ok().and_then(|g| g.last_backup);
             let failure = report.failures.iter().find(|f| f.game_key == game.backup_key);
@@ -1907,11 +1934,13 @@ impl AppCtx {
                     Some(reason),
                 ))
             } else {
-                let was_waiting = current.as_ref().is_some_and(|s| matches!(s.state, BackupState::Queued));
+                // A game whose waiting backups were put right had a status about them
+                // (waiting, or the error that sent them to be put right).
+                let was_waiting = current.as_ref().is_some_and(|s| matches!(s.state, BackupState::Queued)) || repaired.contains(&game.backup_key);
                 let went_up = report.uploaded_keys.contains(&game.backup_key);
                 let none_left = !self.queue_stats().contains_key(&game.backup_key);
                 if went_up && none_left {
-                    Some(status(BackupState::Ok, "The queued backup has been uploaded.", None))
+                    Some(status(BackupState::Ok, format!("The queued backup has been sent to {label}."), None))
                 } else if was_waiting && none_left {
                     // Nothing went up, yet nothing waits any more (what waited was found
                     // incomplete, or was deleted): say how things really stand.
@@ -1987,8 +2016,8 @@ impl AppCtx {
     /// Run every clean-up of stored files that was left for later and is due now (see
     /// [`backup::collect_garbage_if_due`]): at start, after each round of uploads, and
     /// now and then. A game that is busy or uploading right now is left for next time.
-    /// `stored`: `(game key, backup)` known to be stored though perhaps not listed yet
-    /// (what the same operation has just uploaded), counted as needing their blobs.
+    /// `stored`: `(game key, backup)` the same operation has just uploaded, perhaps not
+    /// listed yet, counted as needing their blobs.
     pub(crate) fn run_due_cleanups(&self, stored: &[(String, StoredBackup)]) {
         if !Self::destination_ready(&self.settings(), &self.drive_status()) {
             return;
@@ -2013,10 +2042,10 @@ impl AppCtx {
         }
     }
 
-    /// One game's clean-up, if it is due. Call with the game's upload slot held. `also`:
-    /// backups known to be stored, listed yet or not.
-    fn cleanup_if_due(&self, ctx: &BackupContext, key: &str, also: &[StoredBackup]) {
-        if let Err(e) = backup::collect_garbage_if_due(ctx, key, SystemTime::now(), also) {
+    /// One game's clean-up, if it is due. Call with the game's upload slot held. `uploaded`:
+    /// backups this operation has just uploaded, listed yet or not.
+    fn cleanup_if_due(&self, ctx: &BackupContext, key: &str, uploaded: &[StoredBackup]) {
+        if let Err(e) = backup::collect_garbage_if_due(ctx, key, SystemTime::now(), uploaded) {
             crate::logging::warn(format!("A clean-up of stored files for {key} did not finish: {e}"));
         }
     }

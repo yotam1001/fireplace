@@ -130,6 +130,8 @@ export function BackupTotals({ backups, destinationName }: { backups: BackupList
 export function BackupTimeline({ game, state, backups, locked, lockedWhy, running, destinationName, onRestore, onDelete, onChanged }: TimelineProps) {
   const notify = useToast()
   const list = backups.backups
+  // "Latest", and Restore in plain sight, go to the newest backup that restores whole.
+  const latest = list.findIndex((b) => !b.incomplete)
   const changes = useBackupChanges(game.id, list)
   const [browse, setBrowse] = useState<BackupSummary | null>(null)
   const [exporting, setExporting] = useState<BackupSummary | null>(null)
@@ -170,26 +172,27 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
             },
             { key: 'export', label: 'Export…', icon: 'download', onSelect: () => setExporting(b) },
             { key: '---0', label: '', onSelect: () => undefined },
-            { key: 'pin', label: b.pinned ? 'Unpin' : 'Pin', icon: 'pin', disabled: pinning !== null, hint: pinning ? 'Saving…' : undefined, onSelect: () => void togglePin(b) },
+            // An incomplete backup is never pruned anyway: pinning it would change nothing.
+            ...(b.incomplete ? [] : [{ key: 'pin', label: b.pinned ? 'Unpin' : 'Pin', icon: 'pin' as const, disabled: pinning !== null, hint: pinning ? 'Saving…' : undefined, onSelect: () => void togglePin(b) }]),
             { key: 'label', label: b.label ? 'Rename label…' : 'Add a label…', icon: 'pencil', onSelect: () => setLabelling(b) },
             { key: '---1', label: '', onSelect: () => undefined },
             { key: 'delete', label: 'Delete backup…', icon: 'trash', danger: true, disabled: locked, hint: locked ? 'Wait for the current work to finish' : undefined, onSelect: () => onDelete(b) }
           ]
           return (
-            <li key={b.id} className={`bk${i === 0 ? ' is-latest' : ''}${b.pending ? ' is-pending' : ''}${b.pinned ? ' is-pinned' : ''}`}>
+            <li key={b.id} className={`bk${i === latest ? ' is-latest' : ''}${b.pending ? ' is-pending' : ''}${b.pinned ? ' is-pinned' : ''}`}>
               <span className="bk-node" aria-hidden="true" />
               <div className="bk-main">
                 <div className="bk-when">
                   <time dateTime={b.createdAt}>{formatDateTime(b.createdAt)}</time>
                   {/* The label and the tags wrap as one group, so no tag is left alone on a line. */}
-                  {(b.label || i === 0 || b.pinned || b.pending || fromElsewhere) && (
+                  {(b.label || i === latest || b.pinned || b.pending || fromElsewhere) && (
                     <span className="bk-tags">
                       {b.label && (
                         <span className="bk-label" title={b.label}>
                           {b.label}
                         </span>
                       )}
-                      {i === 0 && <span className="tag tag-latest">Latest</span>}
+                      {i === latest && <span className="tag tag-latest">Latest</span>}
                       {b.pinned && (
                         <span className="tag tag-pin" title="Pinned: never removed to make room for newer backups">
                           <Icon name="pin" size={12} /> Pinned
@@ -238,7 +241,7 @@ export function BackupTimeline({ game, state, backups, locked, lockedWhy, runnin
                     Browse files
                   </button>
                 ) : (
-                  <button className={`btn btn-small bk-restore${i === 0 || b.pinned ? '' : ' is-quiet'}`} onClick={() => onRestore(b)} disabled={restoreWhy !== undefined} title={restoreWhy} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
+                  <button className={`btn btn-small bk-restore${i === latest || b.pinned ? '' : ' is-quiet'}`} onClick={() => onRestore(b)} disabled={restoreWhy !== undefined} title={restoreWhy} aria-label={`Restore the backup from ${formatDateTime(b.createdAt)}`}>
                     Restore
                   </button>
                 )}
@@ -309,6 +312,12 @@ export function SaveProtectionCard(props: {
   const list = backups?.backups ?? []
   const recent = list.slice(0, 3)
   const hasFolders = game.saveFolders.length > 0
+  // A success line (the last upload went through) would read as if the newest backup were safe.
+  const whole = list.find((b) => !b.incomplete)
+  const line =
+    list[0]?.incomplete && health.kind === 'ok'
+      ? `The newest backup is incomplete: some of its files are missing everywhere. ${whole ? `The newest whole backup is from ${inSentence(formatRelative(whole.createdAt))}.` : 'No whole backup is left.'}`
+      : health.detail
   return (
     <section className="panel card-panel saves-card" aria-labelledby="saves-card-head">
       <header className="panel-head">
@@ -317,7 +326,7 @@ export function SaveProtectionCard(props: {
         </div>
         <Chip tone={health.tone}>{health.label}</Chip>
       </header>
-      {props.stage ? <Working label={props.stage} fraction={props.fraction} /> : <p className="saves-card-line">{health.detail}</p>}
+      {props.stage ? <Working label={props.stage} fraction={props.fraction} /> : <p className="saves-card-line">{line}</p>}
       {hasFolders && (
         <div className="protect-grid">
           <div>
@@ -664,6 +673,20 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
   const [format, setFormat] = useState<ExportFormat>('folder')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  // An incomplete backup: how many of its files are missing (and will be left out). `undefined`
+  // while asked, `null` when it could not be told.
+  const [missing, setMissing] = useState<number | null | undefined>(undefined)
+  useEffect(() => {
+    if (!backup.incomplete) return
+    let alive = true
+    api
+      .backupContents(game.id, backup.id)
+      .then((c) => alive && setMissing(c.files.filter((f) => f.missing).length))
+      .catch(() => alive && setMissing(null))
+    return () => {
+      alive = false
+    }
+  }, [game.id, backup.id, backup.incomplete])
 
   const browse = async () => {
     try {
@@ -680,7 +703,8 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
     setProblem(null)
     try {
       const out = await api.exportBackup(game.id, backup.id, dest.trim(), format)
-      notify('ok', `Exported ${plural(out.files, 'file')} (${formatBytes(out.bytes)}) to ${windowsPath(out.path)}`)
+      const skipped = out.skipped > 0 ? ` ${plural(out.skipped, 'missing file')} ${out.skipped === 1 ? 'was' : 'were'} skipped.` : ''
+      notify('ok', `Exported ${plural(out.files, 'file')} (${formatBytes(out.bytes)}) to ${windowsPath(out.path)}.${skipped}`)
       onClose()
     } catch (e) {
       setProblem(errorText(e))
@@ -711,6 +735,18 @@ export function ExportDialog({ game, backup, usesDrive, onClose }: { game: Game;
     >
       <div className="form">
         <p className="muted">The save files as they are, readable without Fireplace. Every file is checked on the way; the game’s own save folders are not touched.</p>
+        {backup.incomplete && (
+          <p className="export-missing" role="note">
+            <Icon name="alert" size={14} />
+            <span>
+              {missing === undefined
+                ? 'This backup is incomplete. Checking which of its files are missing…'
+                : missing === null
+                  ? 'This backup is incomplete: the files missing from it are skipped, and the rest are exported.'
+                  : `This backup is incomplete: ${missing} of its ${plural(backup.fileCount, 'file')} ${missing === 1 ? 'is' : 'are'} missing everywhere and will be skipped. The other ${backup.fileCount - missing} are exported.`}
+            </span>
+          </p>
+        )}
         <fieldset className="choice-row" disabled={busy}>
           <legend className="sr-only">Export as</legend>
           {(

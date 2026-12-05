@@ -910,6 +910,11 @@ kbd {
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
+.notice-body .notice-detail {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
 .notice-action {
   flex: none;
   align-self: center;

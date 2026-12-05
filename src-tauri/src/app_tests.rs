@@ -1605,7 +1605,7 @@ fn a_saves_only_game_says_its_executable_is_not_set_even_with_an_empty_profile()
 }
 
 fn notices_of(r: &Rig, kind: &str) -> Vec<(String, String)> {
-    r.ctx.notices.lock().unwrap().iter().filter(|n| n.kind == kind).map(|n| (n.id.clone(), n.message.clone())).collect()
+    r.ctx.notices.lock().unwrap().iter().filter(|n| n.kind == kind).map(|n| (n.id.clone(), format!("{} {}", n.message, n.detail.as_deref().unwrap_or("")))).collect()
 }
 
 #[test]
@@ -1718,6 +1718,8 @@ fn a_backup_file_that_stops_the_cleanup_is_named_once() {
     let said = notices_of(&r, "cleanupBlocked");
     assert_eq!(said.len(), 1);
     assert!(said[0].1.contains(&format!("{key}/{damaged}")), "{}", said[0].1);
+    let notice = r.ctx.notices.lock().unwrap().iter().find(|n| n.kind == "cleanupBlocked").cloned().unwrap();
+    assert!(notice.message.contains("Test Game") && !notice.message.contains(damaged), "the game in the message, the path as detail: {}", notice.message);
     r.ctx.dismiss_notice(&said[0].0);
     // Stopped again by the same file: not said again.
     r.ctx.delete_backup(&r.id, &second.id).unwrap();
@@ -1745,7 +1747,7 @@ fn an_incomplete_waiting_backup_is_never_reported_as_waiting_or_uploaded() {
     r.use_local_folder();
     wait_until("a round of uploads", || r.ctx.flush_uploads().unwrap().error.is_none());
     let status = r.status();
-    assert!(status.as_ref().is_none_or(|s| s.message != "The queued backup has been uploaded."), "{status:?}");
+    assert!(status.as_ref().is_none_or(|s| !s.message.starts_with("The queued backup has been sent")), "{status:?}");
     assert_eq!(status, None, "no healthy backup anywhere");
 }
 
@@ -1782,4 +1784,74 @@ fn a_backup_lists_the_backup_folder_again_when_it_is_renamed_before_the_claim() 
     assert_eq!(out.state, BackupState::Ok, "the new folder holds nothing yet, so this is no 'nothing changed': {}", out.message);
     let stored = fs::read_dir(r.dest.join("Moved Key")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".snapshot.json")).count();
     assert_eq!(stored, 1);
+}
+
+#[test]
+fn a_failed_backup_put_right_without_an_upload_does_not_stay_failed() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    fs::write(r.saves.join("other.sav"), b"keep").unwrap();
+    r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    let key = r.game().backup_key;
+    // No round of uploads runs by itself meanwhile.
+    r.ctx.flushing.store(true, Ordering::SeqCst);
+    // After the next backup has listed the destination, another PC's clean-up removes
+    // the stored files it counts on.
+    let blobs = r.dest.join(&key).join("blobs");
+    *r.ctx.before_claim.lock().unwrap() = Some(Box::new(move || {
+        for e in fs::read_dir(&blobs).unwrap().flatten() {
+            fs::remove_file(e.path()).unwrap();
+        }
+    }));
+    r.save("level 2");
+    let failed = r.ctx.backup(&r.id, BackupKind::Manual);
+    assert!(matches!(failed, Err(Error::MissingBlobs(_))), "{failed:?}");
+    assert_eq!(r.status().unwrap().state, BackupState::Error);
+    // The saves are gone too: what it lacks is nowhere, and nothing is backed up instead.
+    fs::remove_file(r.saves.join("slot1.sav")).unwrap();
+    fs::remove_file(r.saves.join("other.sav")).unwrap();
+    r.ctx.flushing.store(false, Ordering::SeqCst);
+    let report = r.ctx.flush_uploads().unwrap();
+    assert_eq!(report.uploaded, 0);
+    assert!(r.ctx.queue.list(&key).unwrap().iter().all(|b| b.meta.incomplete), "kept as incomplete");
+    let status = r.status().unwrap();
+    assert_eq!(status.state, BackupState::Ok, "worked out from what is stored, not left failed: {status:?}");
+}
+
+#[test]
+fn a_backup_lists_the_destination_when_save_folders_are_set_just_before_the_claim() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    let folders = r.game().save_folders;
+    r.ctx.update_game(&r.id, &GamePatch { save_folders: Some(Vec::new()), ..Default::default() }).unwrap();
+    // Listed with no save folders (nothing asked); they are set again before the claim.
+    let (ctx, id) = (Arc::downgrade(&r.ctx), r.id.clone());
+    *r.ctx.before_claim.lock().unwrap() = Some(Box::new(move || {
+        let patch = GamePatch { save_folders: Some(folders), ..Default::default() };
+        ctx.upgrade().unwrap().update_game(&id, &patch).unwrap();
+    }));
+    let out = r.ctx.backup(&r.id, BackupKind::Manual).unwrap();
+    assert_eq!(out.state, BackupState::Skipped, "these saves are already stored: {}", out.message);
+    let key = r.game().backup_key;
+    let stored = fs::read_dir(r.dest.join(&key)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".snapshot.json")).count();
+    assert_eq!(stored, 1);
+}
+
+#[test]
+fn deleting_the_last_healthy_waiting_backup_while_the_destination_is_away_drops_the_waiting_status() {
+    let r = rig("/c exit");
+    r.use_local_folder();
+    let key = r.game().backup_key;
+    let away = r.tmp.path().join("dest-unplugged");
+    fs::rename(&r.dest, &away).unwrap();
+    let healthy = r.ctx.backup(&r.id, BackupKind::Auto).unwrap().backup.unwrap();
+    r.save("level 2");
+    let broken = r.ctx.backup(&r.id, BackupKind::Auto).unwrap().backup.unwrap();
+    r.ctx.queue.mark_incomplete(&key, &broken.file_name).unwrap();
+    assert_eq!(r.status().unwrap().state, BackupState::Queued);
+    r.ctx.delete_backup(&r.id, &healthy.id).unwrap();
+    let status = r.status().unwrap();
+    assert_ne!(status.state, BackupState::Queued, "nothing healthy waits any more: {status:?}");
+    assert!(status.message.contains("incomplete") && status.message.contains("could not be reached"), "{}", status.message);
 }

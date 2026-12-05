@@ -287,6 +287,18 @@ button.tree-twist:hover {
 .browse-note {
   margin-bottom: var(--s3);
 }
+/* Export of an incomplete backup: said before anything is chosen. */
+.export-missing {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.export-missing > .icon {
+  flex: none;
+  margin-top: 2px;
+}
 .browse-confirm {
   display: flex;
   flex-direction: column;

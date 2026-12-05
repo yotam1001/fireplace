@@ -2314,7 +2314,7 @@ fn a_queued_backup_whose_content_is_gone_everywhere_is_kept_incomplete_and_repla
     let out = f.home.join("exports");
     fs::create_dir_all(&out).unwrap();
     let exported = export_backup(&ctx, &g, &broken.id, &out, ExportFormat::Folder).unwrap();
-    assert_eq!(exported.files, 1);
+    assert_eq!((exported.files, exported.skipped), (1, 1), "the missing file is counted as skipped");
     assert_eq!(fs::read(Path::new(&exported.path).join("slot1.sav")).unwrap(), b"level 2");
 
     // The replacement restores whole.
@@ -2861,4 +2861,87 @@ fn an_incomplete_backup_exports_every_file_it_still_has() {
     assert_eq!(zipped.files, 1);
     let archive = zip::ZipArchive::new(fs::File::open(&zipped.path).unwrap()).unwrap();
     assert_eq!(archive.len(), 1);
+}
+
+#[test]
+fn a_backup_deleted_elsewhere_does_not_come_back_through_a_remembered_listing() {
+    let f = fixture();
+    let provider = Lagging { inner: LocalFolderProvider::new(&f.dest).unwrap(), hidden: Default::default() };
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let g = game(&[&f.saves]);
+    let mut made = Vec::new();
+    for (i, level) in ["level 1", "level 2", "level 3"].iter().enumerate() {
+        write(&f.saves.join("slot1.sav"), level.as_bytes());
+        made.push(create_backup(&ctx, &g, BackupKind::Manual, t(i as i64)).unwrap().backup.unwrap());
+        provider.hidden.lock().unwrap().clear();
+    }
+    let (a, b, c) = (&made[0], &made[1], &made[2]);
+    let level2 = blob_of(&f, b, "slot1.sav");
+    // B is deleted on another PC: no longer listed, though (as in Drive's trash) its
+    // list of files can still be read for a while.
+    provider.hidden.lock().unwrap().push(b.file_name.clone());
+    delete_backup(&ctx, &g, &a.id).unwrap();
+    let shown: Vec<String> = backups_overview(&ctx, &g, false).0.into_iter().map(|x| x.id).collect();
+    assert_eq!(shown, vec![c.id.clone()], "the remembered listing protects B's blobs but does not show B again");
+    assert!(dest_blobs(&f).contains_key(&level2), "still kept: B was listed lately");
+}
+
+#[test]
+fn a_remembered_backup_whose_file_is_gone_neither_stops_the_cleanup_nor_is_shown() {
+    let f = fixture();
+    let provider = Lagging { inner: LocalFolderProvider::new(&f.dest).unwrap(), hidden: Default::default() };
+    let (caches, views) = (Caches::new(&f.home.join("cache")), ViewCache::new());
+    let ctx = cached_ctx(&f, &provider, None, &caches, &views);
+    let g = game(&[&f.saves]);
+    let mut made = Vec::new();
+    for (i, level) in ["level 1", "level 2", "level 3"].iter().enumerate() {
+        write(&f.saves.join("slot1.sav"), level.as_bytes());
+        made.push(create_backup(&ctx, &g, BackupKind::Manual, t(i as i64)).unwrap().backup.unwrap());
+        provider.hidden.lock().unwrap().clear();
+    }
+    let (a, b, c) = (&made[0], &made[1], &made[2]);
+    let level1 = blob_of(&f, a, "slot1.sav");
+    // B is gone from the destination for good.
+    fs::remove_file(f.dest.join("Test Game").join(&b.file_name)).unwrap();
+    delete_backup(&ctx, &g, &a.id).unwrap();
+    assert!(!dest_blobs(&f).contains_key(&level1), "the clean-up after the delete went through");
+    let shown: Vec<String> = backups_overview(&ctx, &g, false).0.into_iter().map(|x| x.id).collect();
+    assert_eq!(shown, vec![c.id.clone()]);
+
+    // One that is still there but cannot be read stops the clean-up, as ever.
+    write(&f.saves.join("slot1.sav"), b"level 4");
+    let d = create_backup(&ctx, &g, BackupKind::Manual, t(3)).unwrap().backup.unwrap();
+    provider.hidden.lock().unwrap().clear();
+    let level3 = blob_of(&f, c, "slot1.sav");
+    provider.hidden.lock().unwrap().push(d.file_name.clone());
+    fs::write(f.dest.join("Test Game").join(&d.file_name), b"{ not json").unwrap();
+    delete_backup(&ctx, &g, &c.id).unwrap();
+    assert!(dest_blobs(&f).contains_key(&level3), "nothing deleted while a remembered backup cannot be read");
+}
+
+#[test]
+fn an_incomplete_backup_offline_says_the_destination_cannot_be_reached_not_that_files_are_gone() {
+    let key = "Offline Incomplete Game";
+    let (f, provider, queue, g, pending_name) = stale_queued_backup(key);
+    let ctx = BackupContext { destination: Some("folder:dest"), ..ctx(&f, &provider, Some(&queue), 5) };
+    assert_eq!(flush_queue(&provider, &queue, 5).stale_keys.len(), 1);
+    let repair = repair_queued(&ctx, &g, t(2)).unwrap();
+    assert_eq!(repair.incomplete.len(), 1);
+    assert_eq!(flush_queue(&provider, &queue, 5).uploaded, 1, "the replacement goes up");
+    let broken = format!("{PENDING_PREFIX}{pending_name}");
+
+    provider.offline.store(true, Ordering::SeqCst);
+    let browsed = backup_contents(&ctx, &g, &broken);
+    assert!(matches!(&browsed, Err(Error::Network(_))), "{browsed:?}");
+    let whole = restore_backup(&ctx, &g, &broken, t(3));
+    assert!(matches!(&whole, Err(Error::Network(_))), "{whole:?}");
+    let picked = restore_files(&ctx, &g, &broken, &[RestorePick { source: 0, path: "profile/settings.ini".into() }], t(4));
+    assert!(matches!(&picked, Err(Error::Network(_))), "{picked:?}");
+    assert_eq!(fs::read(f.saves.join("profile/settings.ini")).unwrap(), b"volume=7", "nothing was changed");
+
+    // Reachable again: what is really gone is said.
+    provider.offline.store(false, Ordering::SeqCst);
+    let contents = backup_contents(&ctx, &g, &broken).unwrap();
+    assert_eq!(contents.files.iter().filter(|x| x.missing).count(), 1);
 }

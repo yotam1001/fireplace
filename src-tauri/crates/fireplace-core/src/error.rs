@@ -57,6 +57,16 @@ impl Error {
         )
     }
 
+    /// True when the file asked for is not there (deleted, or never stored): a missing
+    /// local file, or Drive's "not found".
+    pub fn is_not_found(&self) -> bool {
+        match self {
+            Error::Io(e) => e.kind() == io::ErrorKind::NotFound,
+            Error::Remote { status, .. } => *status == 404,
+            _ => false,
+        }
+    }
+
     /// True when no destination is set up at all, as opposed to one that is failing.
     pub fn is_not_set_up(&self) -> bool {
         matches!(self, Error::NotConnected | Error::NotConfigured(_))

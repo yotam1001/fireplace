@@ -859,7 +859,7 @@ export function installMockBackend(): void {
     },
     export_backup: async (a) => {
       await wait(800)
-      return { path: `${String(a.dest)}\\Alpha 2026-12-04 2130${a.format === 'zip' ? '.zip' : ''}`, files: 14, bytes: 2_000_000 }
+      return { path: `${String(a.dest)}\\Alpha 2026-12-04 2130${a.format === 'zip' ? '.zip' : ''}`, files: 14, bytes: 2_000_000, skipped: 0 }
     },
     backup_changes: async (a) => {
       const g = find(String(a.id))

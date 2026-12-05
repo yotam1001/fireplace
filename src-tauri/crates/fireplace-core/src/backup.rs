@@ -186,12 +186,15 @@ impl ViewCache {
         self.views.lock().unwrap().remove(key);
     }
 
-    /// The backups the game's last listing (of the last [`LISTING_MAX_AGE`]) holds, with
-    /// what this app stored since: it may be newer than what the destination lists yet.
-    /// Only ever used to keep more blobs in a clean-up, never fewer.
-    fn backups_of(&self, key: &str) -> Vec<StoredBackup> {
+    /// The backups listed for the game in the last [`LISTING_MAX_AGE`], with what this app
+    /// stored since (it may be newer than what the destination lists yet), and when each
+    /// was last seen. Only ever used to keep more blobs in a clean-up, never fewer, and
+    /// never shown: one deleted elsewhere since must not come back into a listing.
+    fn backups_of(&self, key: &str) -> Vec<(StoredBackup, Instant)> {
         let views = self.views.lock().unwrap();
-        views.get(key).filter(|v| v.listed_at.elapsed() < LISTING_MAX_AGE).map(|v| v.backups.clone()).unwrap_or_default()
+        let Some(v) = views.get(key) else { return Vec::new() };
+        let listed = v.backups.iter().map(|b| (b.clone(), v.listed_at));
+        listed.chain(v.kept.iter().cloned()).filter(|(_, at)| at.elapsed() < LISTING_MAX_AGE).collect()
     }
 
     /// Forget everything: the destination itself changed.
@@ -275,9 +278,8 @@ pub struct FlushReport {
     /// content it counts on is gone from the destination: see [`repair_queued`].
     #[serde(skip)]
     pub stale_keys: Vec<String>,
-    /// `(game key, backup)`: what this round knows to be stored for each game it sent
-    /// backups of, those just sent included, listed by the destination yet or not. For
-    /// the clean-ups run right after ([`collect_garbage_if_due`]).
+    /// `(game key, backup)`: the backups this round sent, listed by the destination yet
+    /// or not. For the clean-ups run right after ([`collect_garbage_if_due`]).
     #[serde(skip)]
     pub stored: Vec<(String, StoredBackup)>,
 }
@@ -381,8 +383,12 @@ fn prune(
     }
     if removed_snapshot {
         // Everything this operation knows to be stored counts, even if the destination
-        // does not list it yet.
-        match collect_garbage_with(provider, queue, key, caches, &list) {
+        // does not list it yet; only what it stored itself is still shown if unlisted.
+        let uploaded = view.as_deref().map(RemoteView::uploaded_backups).unwrap_or_default();
+        let at = view.as_deref().map_or_else(Instant::now, |v| v.listed_at);
+        let mut known: Vec<(StoredBackup, Instant)> = list.iter().map(|b| (b.clone(), at)).collect();
+        known.extend(view.as_deref().map(|v| v.kept.clone()).unwrap_or_default());
+        match collect_garbage_with(provider, queue, key, caches, &uploaded, &known) {
             Ok((_, fresh)) => {
                 if let Some(v) = view {
                     *v = fresh;
@@ -437,15 +443,17 @@ fn old_enough(blob: &StoredBlob, now: SystemTime) -> bool {
 /// of files cannot be read (or anything there that looks like one), nothing is deleted.
 /// Blobs stored in the last [`BLOB_GRACE`] are kept. Returns how many were deleted.
 pub fn collect_garbage(provider: &dyn BackupProvider, queue: Option<&PendingQueue>, key: &str) -> Result<usize> {
-    collect_garbage_with(provider, queue, key, None, &[]).map(|(removed, _)| removed)
+    collect_garbage_with(provider, queue, key, None, &[], &[]).map(|(removed, _)| removed)
 }
 
 /// How long after a clean-up stopped by an unreadable backup file it is tried again.
 const BLOCKED_RETRY: Duration = Duration::from_secs(60 * 60);
 
-/// [`collect_garbage`], taking manifests from `caches` where it has them, and counting
-/// `also` (backups the caller knows are stored, listed or not) as needed too. Also
-/// returns what the destination holds afterwards. Always lists the destination afresh:
+/// [`collect_garbage`], taking manifests from `caches` where it has them. `uploaded`
+/// (backups this process has just stored, listed yet or not) and `known` (backups
+/// listed lately, perhaps gone since) count as needing their blobs too. Also returns what
+/// the destination holds afterwards: what it lists, plus `uploaded`; never `known`, so a
+/// backup deleted elsewhere does not come back. Always lists the destination afresh:
 /// deciding on an older listing could delete a blob a backup stored since needs.
 ///
 /// Whatever is left for later (blobs too new to collect, or the whole clean-up when it
@@ -456,9 +464,10 @@ fn collect_garbage_with(
     queue: Option<&PendingQueue>,
     key: &str,
     caches: Option<&Caches>,
-    also: &[StoredBackup],
+    uploaded: &[StoredBackup],
+    known: &[(StoredBackup, Instant)],
 ) -> Result<(usize, RemoteView)> {
-    let result = collect_garbage_inner(provider, queue, key, caches.map(|c| &c.manifests), also);
+    let result = collect_garbage_inner(provider, queue, key, caches.map(|c| &c.manifests), uploaded, known);
     if let Some(caches) = caches {
         let now = SystemTime::now();
         match &result {
@@ -474,19 +483,19 @@ fn collect_garbage_with(
 /// come (see [`CleanupMarks`]). Returns how many blobs were deleted; `None` when nothing
 /// was due. Same rules as every clean-up: the grace period and the strict listing.
 ///
-/// `also`: backups the caller knows are stored (what it has just uploaded), counted as
-/// needing their blobs even if the destination does not list them yet; so are the
-/// backups of the game's remembered listing. A listing that lags behind (Drive's can)
-/// must never get a blob deleted that a backup just stored counts on.
-pub fn collect_garbage_if_due(ctx: &BackupContext, key: &str, now: SystemTime, also: &[StoredBackup]) -> Result<Option<usize>> {
+/// `uploaded`: backups this process has just stored, counted as needing their blobs
+/// even if the destination does not list them yet; so are the backups of the game's
+/// remembered listing, though those are shown again only if still listed. A listing
+/// that lags behind (Drive's can) must never get a blob deleted that a backup just
+/// stored counts on.
+pub fn collect_garbage_if_due(ctx: &BackupContext, key: &str, now: SystemTime, uploaded: &[StoredBackup]) -> Result<Option<usize>> {
     let Some(caches) = ctx.caches else { return Ok(None) };
     if !caches.cleanup.due(key, now) {
         return Ok(None);
     }
-    let mut known = ctx.views.map(|v| v.backups_of(key)).unwrap_or_default();
-    known.extend(also.iter().cloned());
+    let known = ctx.views.map(|v| v.backups_of(key)).unwrap_or_default();
     ctx.forget(key);
-    let (removed, view) = collect_garbage_with(ctx.provider, ctx.queue, key, Some(caches), &known)?;
+    let (removed, view) = collect_garbage_with(ctx.provider, ctx.queue, key, Some(caches), uploaded, &known)?;
     ctx.remember(key, &view);
     Ok(Some(removed))
 }
@@ -498,7 +507,8 @@ fn collect_garbage_inner(
     queue: Option<&PendingQueue>,
     key: &str,
     manifests: Option<&ManifestCache>,
-    also: &[StoredBackup],
+    uploaded: &[StoredBackup],
+    known: &[(StoredBackup, Instant)],
 ) -> Result<(usize, RemoteView, Option<SystemTime>)> {
     let _lock = lock_game(key);
     let mut needed = match queue {
@@ -508,14 +518,26 @@ fn collect_garbage_inner(
     let listed_at = Instant::now();
     let (mut backups, unlisted) = provider.list_for_cleanup(key)?;
     needed.extend(unlisted);
-    for b in also {
-        if !b.id.starts_with(PENDING_PREFIX) && !backups.iter().any(|x| x.id == b.id) {
+    let mut shown_uploaded = Vec::new();
+    for b in uploaded.iter().filter(|b| !b.id.starts_with(PENDING_PREFIX)) {
+        if !backups.iter().any(|x| x.id == b.id) {
             backups.push(b.clone());
         }
+        shown_uploaded.push(b.id.clone());
     }
+    // Listed lately but not now: perhaps not listed yet, perhaps deleted since. Their
+    // blobs are kept (and they are remembered as kept), but they are not shown.
+    let mut unlisted: Vec<(&StoredBackup, Instant)> = Vec::new();
+    for (b, at) in known {
+        if !b.id.starts_with(PENDING_PREFIX) && b.is_snapshot() && !backups.iter().any(|x| x.id == b.id) && !unlisted.iter().any(|(x, _)| x.id == b.id) {
+            unlisted.push((b, *at));
+        }
+    }
+    let mut kept = Vec::new();
     let snapshots: Vec<&StoredBackup> = backups.iter().filter(|b| b.is_snapshot()).collect();
     let mut scratch: Option<TempDir> = None;
-    for b in &snapshots {
+    for (b, seen) in snapshots.iter().map(|b| (*b, None)).chain(unlisted.iter().map(|(b, at)| (*b, Some(*at)))) {
+        let listed = seen.is_none();
         let manifest = match manifests.and_then(|c| c.get(key, &b.id, &b.file_name, &b.meta.hash)) {
             Some(m) => m,
             None => {
@@ -529,7 +551,12 @@ fn collect_garbage_inner(
                     }
                 };
                 let path = dir.join("manifest.json");
-                provider.download(key, &b.id, &path)?;
+                match provider.download(key, &b.id, &path) {
+                    Ok(()) => {}
+                    // Deleted since it was listed: none of its blobs need keeping for it.
+                    Err(e) if !listed && e.is_not_found() => continue,
+                    Err(e) => return Err(e),
+                }
                 // A list of files that cannot be read might need any blob: name it, so it can be dealt with.
                 let m = snapshot::read_snapshot(&path).map_err(|_| Error::UnreadableBackup(format!("{key}/{}", b.file_name)))?;
                 if let Some(c) = manifests {
@@ -539,9 +566,13 @@ fn collect_garbage_inner(
             }
         };
         needed.extend(manifest.blob_hashes());
+        if let Some(at) = seen {
+            kept.push((b.clone(), at));
+        }
     }
     if let Some(c) = manifests {
-        c.keep_only(key, &snapshots.iter().map(|b| (b.id.clone(), b.file_name.clone())).collect::<Vec<_>>());
+        let all = snapshots.iter().copied().chain(unlisted.iter().map(|(b, _)| *b));
+        c.keep_only(key, &all.map(|b| (b.id.clone(), b.file_name.clone())).collect::<Vec<_>>());
     }
     let mut blobs: BTreeMap<String, StoredBlob> = BTreeMap::new();
     let mut unneeded = Vec::new();
@@ -575,7 +606,7 @@ fn collect_garbage_inner(
             }
         }
     }
-    Ok((removed, RemoteView { backups, blobs, generation: snapshot::gc_generation(key), listed_at }, next))
+    Ok((removed, RemoteView { backups, blobs, generation: snapshot::gc_generation(key), listed_at, uploaded: shown_uploaded, kept }, next))
 }
 
 /// The local queue is held to the same retention, so it cannot grow without limit
@@ -637,11 +668,18 @@ pub struct RemoteView {
     /// [`snapshot::gc_generation`] when the listing began.
     generation: u64,
     listed_at: Instant,
+    /// The ids of backups this process stored into this view (see [`Self::stored`]): the
+    /// only backups a listing may show that the destination did not list itself.
+    uploaded: Vec<String>,
+    /// Backups listed lately (when, with each) that this listing does not show: perhaps
+    /// not listed yet, perhaps deleted elsewhere. A clean-up keeps their blobs for a few
+    /// minutes more ([`LISTING_MAX_AGE`]); they are never shown.
+    kept: Vec<(StoredBackup, Instant)>,
 }
 
 impl Default for RemoteView {
     fn default() -> Self {
-        RemoteView { backups: Vec::new(), blobs: BTreeMap::new(), generation: 0, listed_at: Instant::now() }
+        RemoteView { backups: Vec::new(), blobs: BTreeMap::new(), generation: 0, listed_at: Instant::now(), uploaded: Vec::new(), kept: Vec::new() }
     }
 }
 
@@ -664,6 +702,14 @@ impl RemoteView {
     fn stored(&mut self, backup: &StoredBackup) {
         self.backups.retain(|b| b.id != backup.id);
         self.backups.push(backup.clone());
+        if !self.uploaded.contains(&backup.id) {
+            self.uploaded.push(backup.id.clone());
+        }
+    }
+
+    /// The backups this process stored into this view.
+    fn uploaded_backups(&self) -> Vec<StoredBackup> {
+        self.backups.iter().filter(|b| self.uploaded.contains(&b.id)).cloned().collect()
     }
 }
 
@@ -673,7 +719,7 @@ pub fn remote_view(provider: &dyn BackupProvider, key: &str) -> Result<RemoteVie
     let listed_at = Instant::now();
     let backups = provider.list(key)?;
     let blobs = provider.list_blobs(key)?.into_iter().map(|b| (b.hash.clone(), b)).collect();
-    Ok(RemoteView { backups, blobs, generation, listed_at })
+    Ok(RemoteView { backups, blobs, generation, listed_at, uploaded: Vec::new(), kept: Vec::new() })
 }
 
 /// The blobs a new backup may count on being at the destination. Call with the game
@@ -1326,17 +1372,17 @@ pub fn send_queued(ctx: &BackupContext, game_key: &str, queued: QueuedBackup) ->
     send_queued_known(ctx, game_key, queued).map(|(outcome, _)| outcome)
 }
 
-/// [`send_queued`], also returning the backups this operation knows to be stored at the
-/// destination afterwards (the one just sent among them, when it went up), for a
-/// clean-up run right after: see [`collect_garbage_if_due`].
+/// [`send_queued`], also returning the backups this operation stored at the destination
+/// (the one just sent, when it went up), for a clean-up run right after: see
+/// [`collect_garbage_if_due`].
 pub fn send_queued_known(ctx: &BackupContext, game_key: &str, queued: QueuedBackup) -> Result<(BackupOutcome, Vec<StoredBackup>)> {
     ctx.forget(game_key);
     let (outcome, view) = send_queued_inner(ctx, game_key, queued, true)?;
-    let known = view.as_ref().map(|v| v.backups.clone()).unwrap_or_default();
+    let uploaded = view.as_ref().map(RemoteView::uploaded_backups).unwrap_or_default();
     if let Some(view) = view {
         ctx.remember(game_key, &view);
     }
-    Ok((outcome, known))
+    Ok((outcome, uploaded))
 }
 
 /// [`send_queued`], optionally without pruning. Also returns the listing as it stands
@@ -1648,7 +1694,12 @@ fn restore_backup_with(ctx: &BackupContext, game: &Game, backup_id: &str, picks:
             .filter(|f| targets.contains_key(&f.source) && picks.is_none_or(|p| p.iter().any(|p| p.covers(f.source, &f.path))))
             .filter(|f| !on_hand.contains(&f.sha256) && !stored_blobs.contains_key(&f.sha256))
             .count();
+        // Not on this PC, and the destination could not be asked: whether they are there
+        // is unknown, so that is what is said, not that they are gone.
         if gone > 0 {
+            if let Err(e) = remote {
+                return Err(e);
+            }
             let s = if gone == 1 { "" } else { "s" };
             return Err(Error::Archive(match picks {
                 None => format!("This backup is incomplete: {gone} of its file{s} are missing everywhere, so it cannot be restored whole. Use Browse files to restore the files it still has. Nothing was changed."),
@@ -1917,7 +1968,7 @@ pub fn delete_backup(ctx: &BackupContext, game: &Game, backup_id: &str) -> Resul
     // What this app knows to be stored, besides what the destination lists: a backup just
     // sent may not be listed yet, and its blobs must survive the clean-up below.
     let mut known = ctx.views.map(|v| v.backups_of(key)).unwrap_or_default();
-    known.retain(|b| b.id != backup_id);
+    known.retain(|(b, _)| b.id != backup_id);
     ctx.forget(key);
     if let Some(name) = backup_id.strip_prefix(PENDING_PREFIX) {
         let queue = ctx.queue.ok_or_else(not_found)?;
@@ -1935,7 +1986,7 @@ pub fn delete_backup(ctx: &BackupContext, game: &Game, backup_id: &str) -> Resul
     ctx.provider.remove(key, backup_id)?;
     if listed.is_snapshot() {
         // The backup is gone either way; blobs left behind are collected next time.
-        if let Ok((_, view)) = collect_garbage_with(ctx.provider, ctx.queue, key, ctx.caches, &known) {
+        if let Ok((_, view)) = collect_garbage_with(ctx.provider, ctx.queue, key, ctx.caches, &[], &known) {
             ctx.remember(key, &view);
         }
     }
@@ -2197,7 +2248,7 @@ pub fn flush_queue_cached<G>(
             report.uploaded_keys.push(key.clone());
             let keep: Vec<&str> = last_stored.as_deref().into_iter().collect();
             prune(provider, Some(queue), caches, &key, retention, &keep, Some(&mut view));
-            report.stored.extend(view.backups.iter().map(|b| (key.clone(), b.clone())));
+            report.stored.extend(view.uploaded_backups().into_iter().map(|b| (key.clone(), b)));
         }
         if let (Some(views), false) = (views, failed_here) {
             views.put(&key, view);
