@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fireplace — a home for the games without a launcher</title>
+<meta name="description" content="Fireplace is a small Windows app for the PC games that live outside your launchers. It gathers them into one library, plays them, counts your hours and backs up their saves every time you close a game.">
+<meta name="theme-color" content="#0e0d0d">
+<meta name="color-scheme" content="dark">
+
+<!-- Open Graph. og:url and an absolute og:image URL need the real address once the site has one. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Fireplace">
+<meta property="og:title" content="Fireplace — bring your games in from the cold">
+<meta property="og:description" content="A small Windows app for the PC games that live outside your launchers: one library, one click to play, and save backups every time you close a game.">
+<meta property="og:image" content="img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Fireplace: bring your games in from the cold. A pixel-art room lit by its fireplace, with a knight, a wizard, a farmer, an astronaut and a robot sitting round the fire.">
+<meta name="twitter:card" content="summary_large_image">
+
+<link rel="icon" href="img/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="img/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+
+<link rel="preload" href="fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script>document.documentElement.className = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'js' : 'js motion'</script>
+</head>
+<body>
+
+<a class="skip" href="#try">Skip to the content</a>
+
+<!-- The fire. One canvas behind the whole page (js/scene.js): first the pixel room with its
+     fireplace; scrolling flies the camera into the hearth until the fire fills the window; the fire
+     then burns behind everything; at the end the camera pulls back out to the room.
+     Decorative. Without JavaScript or with reduced motion, a still of the lit room (.still) shows. -->
+<canvas id="fire" class="fire" aria-hidden="true" data-src="img/room.png" data-mantel="144,336,71" data-floor="230"></canvas>
+<div class="still" aria-hidden="true"></div>
+<div class="fuse" aria-hidden="true"><i></i></div>
+
+<header class="top">
+  <a class="brand" href="#top" aria-label="Fireplace, back to the top">
+    <picture>
+      <source type="image/webp" srcset="img/icon-96.webp">
+      <img src="img/icon-192.png" width="32" height="32" alt="">
+    </picture>
+    <span>Fireplace</span>
+  </a>
+  <nav class="nav" aria-label="Sections">
+    <a href="#try">Try it</a>
+    <a href="#faq">Good to know</a>
+  </nav>
+  <button type="button" class="snd" data-sound aria-pressed="false" hidden>
+    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 8h3l4-3.5v11L6 12H3z" fill="currentColor"/><path class="snd-w" d="M13 7.2a4 4 0 0 1 0 5.6M15.2 5a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    <span class="snd-t" data-sound-label>Sound off</span>
+  </button>
+  <a class="btn btn-small" href="#download">Download</a>
+</header>
+
+<main id="top">
+
+  <!-- 1 + 2. The room, then into the fire (pinned while the camera flies in) -->
+  <section class="intro" data-into data-heat="1.35" aria-labelledby="hero-title">
+    <div class="intro-pin">
+      <div class="hero">
+        <h1 id="hero-title">Bring your games in from the cold.</h1>
+        <p class="lede">A home for the games outside your launchers, saves kept safe.</p>
+        <div class="cta">
+          <!-- DOWNLOAD LINK: placeholder. There is no public download yet; replace href="#download" with the installer URL. -->
+          <a class="btn btn-fire" href="#download">Download for Windows</a>
+          <p class="cta-note">Windows 11, early access.</p>
+        </div>
+      </div>
+      <p class="step-in" aria-hidden="true">Step in.</p>
+    </div>
+  </section>
+
+  <!-- 2b. The promise, cut out of the dark: scene.js paints the words with the fire showing through
+       their letters, then flies the camera through one of them, back into the flames. -->
+  <section class="kept" data-kept data-heat="1.2" aria-labelledby="kept-title">
+    <div class="kept-pin">
+      <h2 id="kept-title">Every save, kept.</h2>
+      <p>Backed up every time you quit.</p>
+    </div>
+  </section>
+
+  <!-- 3. In the fire: Fireplace itself, working. js/demo.js runs it; the fire answers what you do
+       (the section's data-heat changes as you play, lose a save and restore it). -->
+  <section class="try" id="try" data-rise data-heat="0.6" aria-labelledby="try-title">
+    <div class="try-head">
+      <h2 id="try-title">Go on, try it.</h2>
+      <p>Play a game, lose the save, get it back.</p>
+    </div>
+
+    <div class="try-body">
+      <ol class="guide" aria-label="Things to try">
+        <li data-guide="open"><span class="guide-n">1</span><span class="guide-t"><b>Open Baldur’s Gate 3.</b></span></li>
+        <li data-guide="play"><span class="guide-n">2</span><span class="guide-t"><b>Press Play.</b></span></li>
+        <li data-guide="stop"><span class="guide-n">3</span><span class="guide-t"><b>Quit.</b> It backs up.</span></li>
+        <li data-guide="break"><span class="guide-n">4</span><span class="guide-t"><b>Lose the save.</b><br><button type="button" class="guide-btn" data-break disabled>Break the save</button></span></li>
+        <li data-guide="restore"><span class="guide-n">5</span><span class="guide-t"><b>Restore it.</b></span></li>
+      </ol>
+
+      <div class="demo" role="application" aria-roledescription="demo" aria-label="Fireplace demo">
+        <div class="demo-bar">
+          <span class="demo-title" aria-hidden="true"><img src="img/icon-96.webp" width="16" height="16" alt="">Fireplace</span>
+          <span class="demo-search"><input type="search" data-search placeholder="Search 13 games" aria-label="Search games" tabindex="-1"></span>
+          <span class="demo-win" aria-hidden="true"><i></i><i></i><i></i></span>
+        </div>
+        <div class="demo-main">
+          <nav class="demo-side" aria-label="Demo navigation">
+            <button type="button" class="side-item on" data-nav="library">Library <span data-count>13</span></button>
+            <p class="side-label">Recently played</p>
+            <div data-recent></div>
+            <p class="side-drive"><span class="dot"></span>Google Drive connected</p>
+          </nav>
+          <div class="demo-view" data-view>
+            <noscript><p class="demo-off">The demo needs JavaScript.</p></noscript>
+          </div>
+        </div>
+        <p class="demo-live" aria-live="polite" data-live></p>
+      </div>
+    </div>
+    <p class="try-note">Game art belongs to its publishers.</p>
+  </section>
+
+  <!-- 4. Out of the fire and along the wall (pinned): the flames burn away into the trophy mantel, the
+       camera pans to the bookcase, and the room glows back in from its fire. scene.js draws the
+       pictures in the fire's canvas and sets --tp (0..1) here; without it they are plain scenes. -->
+  <section class="tour" data-tour data-heat="0.95" aria-label="Achievements and play history">
+    <div class="tour-pin">
+  <div class="scene scene-trophies" id="achievements" role="group" aria-labelledby="ach-title">
+    <img class="scene-art" src="img/scene-trophies.png" width="480" height="270" alt="" loading="lazy" decoding="async">
+    <div class="scene-copy">
+      <h2 id="ach-title">Every trophy, on the mantel.</h2>
+      <p>How rare each is, and new unlocks as they happen.</p>
+      <ul class="trophy-row" data-trophies aria-label="Some of Baldur’s Gate 3’s achievements"></ul>
+    </div>
+  </div>
+
+  <div class="scene scene-shelf" id="history" role="group" aria-labelledby="hist-title">
+    <img class="scene-art" src="img/scene-bookcase.png" width="480" height="270" alt="" loading="lazy" decoding="async">
+    <div class="scene-copy">
+      <h2 id="hist-title">Every evening, written down.</h2>
+      <p>Every session, when and for how long.</p>
+      <figure class="logbook">
+        <figcaption>This week <b>9 h 15 min</b></figcaption>
+        <ol>
+        <li><span class="log-day">Fri <small>21:40</small></span><img src="img/games/baldurs-gate-3-cover.webp" width="28" height="42" alt="" loading="lazy"><span class="log-game">Baldur’s Gate 3</span><i style="--f:0.83"></i><b>2 h 40 min</b></li>
+        <li><span class="log-day">Thu <small>20:15</small></span><img src="img/games/stardew-valley-cover.webp" width="28" height="42" alt="" loading="lazy"><span class="log-game">Stardew Valley</span><i style="--f:0.34"></i><b>1 h 05 min</b></li>
+        <li><span class="log-day">Wed <small>19:30</small></span><img src="img/games/elden-ring-cover.webp" width="28" height="42" alt="" loading="lazy"><span class="log-game">ELDEN RING</span><i style="--f:1.00"></i><b>3 h 12 min</b></li>
+        <li><span class="log-day">Tue <small>22:05</small></span><img src="img/games/baldurs-gate-3-cover.webp" width="28" height="42" alt="" loading="lazy"><span class="log-game">Baldur’s Gate 3</span><i style="--f:0.25"></i><b>48 min</b></li>
+        <li><span class="log-day">Mon <small>18:50</small></span><img src="img/games/peak-cover.webp" width="28" height="42" alt="" loading="lazy"><span class="log-game">PEAK</span><i style="--f:0.47"></i><b>1 h 30 min</b></li>
+        </ol>
+      </figure>
+    </div>
+  </div>
+    </div>
+  </section>
+
+  <section class="know" id="faq" data-heat="0.55" aria-labelledby="know-title">
+    <h2 id="know-title">Good to know.</h2>
+    <dl class="faq">
+      <div>
+        <dt>Is it ready?</dt>
+        <dd>Early access on Windows 11. It updates itself.</dd>
+      </div>
+      <div>
+        <dt>Which games?</dt>
+        <dd>Any game with an .exe, from any store or none.</dd>
+      </div>
+      <div>
+        <dt>Where do backups go?</dt>
+        <dd>Your own Google Drive (a five-minute setup, once) or any folder.</dd>
+      </div>
+      <div>
+        <dt>What does it send?</dt>
+        <dd>A game’s title for artwork, its Steam id for achievements, and an update check, each optional. It only sees Drive files it made.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <!-- 4. Back out to the room -->
+  <!-- 4. The fire burns low; the reader is asked to step outside, which leads into the ending. -->
+  <section class="outro" data-out aria-label="Step outside">
+    <div class="outro-pin">
+      <div class="door">
+        <p class="step-out">Step outside.</p>
+        <span class="scroll-cue" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- The end: as the footer comes up, the fire in the room burns down to embers and goes out. -->
+<footer class="foot" data-goodnight>
+  <!-- As the fire goes out, its last smoke writes the name across the sky (drawn as you scroll). -->
+  <div class="night" aria-hidden="true">
+    <svg class="sign" viewBox="0 0 1000 240" focusable="false">
+      <text x="500" y="178" text-anchor="middle">fireplace</text>
+    </svg>
+    <p>The fire’s out. Your saves aren’t going anywhere.</p>
+  </div>
+  <div class="foot-inner" id="download">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <p class="foot-name"><img src="img/icon-96.webp" width="28" height="28" alt="" loading="lazy">Fireplace <span class="foot-ver">v0.2.0</span></p>
+        <p>Early access, for Windows 11.</p>
+        <!-- DOWNLOAD LINK: placeholder. Replace href="#download" with the installer URL. -->
+        <a class="btn btn-small" href="#download">Download for Windows</a>
+      </div>
+      <div>
+        <h2 class="foot-h">What it does</h2>
+        <ul>
+          <li>One library for games in folders</li>
+          <li>Play, playtime and achievements</li>
+          <li>A backup every time you quit</li>
+          <li>Restore, with undo</li>
+        </ul>
+      </div>
+      <div>
+        <h2 class="foot-h">Under the hood</h2>
+        <ul>
+          <li>Native Windows app, in Rust</li>
+          <li>Backups to Drive or a folder</li>
+          <li>Sign-in kept in Credential Manager</li>
+          <li>No account, ads or tracking</li>
+        </ul>
+      </div>
+    </div>
+    <div class="foot-legal">
+      <p>Fireplace is independent, not affiliated with or endorsed by Valve, Steam, Google or any store, launcher or publisher. Game names and art belong to their publishers. Google Drive is a trademark of Google LLC.</p>
+      <p>No cookies, analytics or outside requests on this page.</p>
+      <a class="relight" href="#top"><svg viewBox="0 0 12 14" width="12" height="14" aria-hidden="true"><path d="M5 0h2v2h2v2h1v2h1v5h-1v1H9v1H3v-1H2v-1H1V6h1V5h1V3h1V1h1z" fill="currentColor"/><path d="M5 7h2v1h1v3H4V8h1z" fill="#ffe2a8"/></svg>Relight the fire</a>
+    </div>
+  </div>
+</footer>
+
+<script src="js/scene.js" defer></script>
+<script src="js/achievements.js" defer></script>
+<script src="js/demo.js" defer></script>
+<script src="js/sound.js" defer></script>
+</body>
+</html>

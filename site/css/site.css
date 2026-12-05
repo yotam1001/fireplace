@@ -1,0 +1,2574 @@
+/* Fireplace — the site.
+   A pixel-art room with a fire in it. Scrolling flies into the fireplace until the fire fills the
+   window; the features rise out of the fire one at a time; at the end the camera pulls back out
+   to the room. Palette and typefaces are the app's own (src/styles.css).
+   Sections: fonts, tokens, base, fire, header, buttons, intro, features, good to know, outro,
+   footer, motion, sizes. */
+
+/* ---- fonts (self-hosted, Latin) ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(../fonts/fraunces-latin.woff2) format('woff2');
+}
+
+@font-face {
+  font-family: 'Hanken Grotesk';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(../fonts/hanken-grotesk-latin.woff2) format('woff2');
+}
+
+/* ---- tokens -------------------------------------------------------------------------------------- */
+
+:root {
+  --ink-0: #0e0d0d;
+  --ink-1: #141313;
+  --line: rgb(255 240 225 / 0.12);
+  --line-2: rgb(255 240 225 / 0.22);
+
+  --paper: #f1e6da;
+  --text: #f4eee8;
+  --text-2: #d9cfc5;
+
+  --ember: #f26a2e;
+  --amber: #f5a64a;
+  --glow: #ffd9a3;
+  --on-fire: #1d0c04;
+
+  --display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
+  --ui: 'Hanken Grotesk', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+
+  --gutter: clamp(20px, 5vw, 72px);
+  --edge: max(var(--gutter), calc((100vw - 1240px) / 2));
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ---- base ---------------------------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--ink-0);
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ink-0);
+  color: var(--text-2);
+  font-family: var(--ui);
+  font-size: 1.125rem;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+h1,
+h2,
+p,
+dl,
+dd,
+figure {
+  margin: 0;
+  padding: 0;
+}
+
+h1,
+h2 {
+  font-family: var(--display);
+  font-weight: 600;
+  font-variation-settings: 'opsz' 144, 'SOFT' 100, 'WONK' 0;
+  color: var(--paper);
+  letter-spacing: -0.035em;
+  line-height: 0.95;
+  text-wrap: balance;
+}
+
+p,
+dd {
+  text-wrap: pretty;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+::selection {
+  background: var(--ember);
+  color: var(--on-fire);
+}
+
+main,
+.foot {
+  position: relative;
+  z-index: 1;
+}
+
+/* words over the fire keep a little of the dark behind them */
+main {
+  text-shadow: 0 1px 2px rgb(6 5 5 / 0.9), 0 0 26px rgb(6 5 5 / 0.9);
+}
+
+.skip {
+  position: absolute;
+  left: 16px;
+  top: -80px;
+  z-index: 10;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--on-fire);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.skip:focus {
+  top: 16px;
+}
+
+/* ---- the fire ------------------------------------------------------------------------------------ */
+
+.fire {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.live .fire {
+  display: block;
+}
+
+/* the still room, for no JavaScript and reduced motion */
+.still {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: var(--ink-0) url(../img/room-lit.png) 50% 100% / cover no-repeat;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.still::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgb(14 13 13 / 0.72), rgb(14 13 13 / 0.3) 55%, rgb(14 13 13 / 0.2));
+}
+
+.live .still {
+  display: none;
+}
+
+/* the fuse: a thin ember line along the top that burns across as the page is read (scene.js) */
+.fuse {
+  display: none;
+}
+
+.live .fuse {
+  display: block;
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 7;
+  height: 2px;
+  pointer-events: none;
+}
+
+.fuse i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, rgb(154 52 18 / 0.5), #f26a2e 85%, #ffe2a8);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  box-shadow: 0 0 8px rgb(242 106 46 / 0.6);
+}
+
+/* as the fire goes out at the end, the fuse cools to the night's colour */
+.live .fuse i {
+  filter: saturate(calc(1 - var(--night, 0))) brightness(calc(1 + var(--night, 0) * 0.4));
+}
+
+/* ---- header: a floating bar ---------------------------------------------------------------------- */
+
+.top {
+  position: fixed;
+  left: 50%;
+  top: clamp(10px, 1.6vw, 18px);
+  z-index: 5;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 2vw, 28px);
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgb(20 17 16 / 0.72);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: 0 10px 30px -10px rgb(0 0 0 / 0.6);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  font-variation-settings: 'opsz' 36, 'SOFT' 100;
+  color: var(--paper);
+  text-decoration: none;
+}
+
+.brand img {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.nav {
+  display: flex;
+  gap: clamp(10px, 1.6vw, 22px);
+  font-size: 0.9375rem;
+  font-weight: 550;
+}
+
+.nav a {
+  color: var(--text-2);
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--text);
+}
+
+/* the fire's sound: off until pressed; the sound waves show when it is on */
+.snd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  margin-right: -6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-2);
+  font: 550 0.9375rem/1 var(--ui);
+  cursor: pointer;
+}
+
+.snd[hidden] {
+  display: none;
+}
+
+.snd:hover {
+  color: var(--text);
+  background: rgb(255 255 255 / 0.06);
+}
+
+.snd .snd-w {
+  opacity: 0.25;
+  transition: opacity 200ms var(--ease);
+}
+
+.snd[aria-pressed='true'] {
+  color: var(--amber);
+}
+
+.snd[aria-pressed='true'] .snd-w {
+  opacity: 1;
+}
+
+@media (max-width: 720px) {
+  .snd-t {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* the one-time offer of the sound, low in the corner */
+.snd-card {
+  position: fixed;
+  right: clamp(12px, 2vw, 24px);
+  bottom: clamp(12px, 2vw, 24px);
+  z-index: 6;
+  max-width: 300px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgb(20 17 16 / 0.9);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.7);
+  color: var(--text);
+  font-size: 0.9375rem;
+  opacity: 0;
+  translate: 0 16px;
+  transition: opacity 300ms var(--ease), translate 400ms var(--ease);
+}
+
+.snd-card.in {
+  opacity: 1;
+  translate: 0 0;
+}
+
+.snd-card p {
+  margin: 0 0 12px;
+  color: var(--text-2);
+}
+
+.snd-card b {
+  color: var(--text);
+}
+
+.snd-card div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.snd-no {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: 550 0.9375rem/1 var(--ui);
+  cursor: pointer;
+}
+
+.snd-no:hover {
+  color: var(--text);
+}
+
+/* ---- buttons ------------------------------------------------------------------------------------ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: 999px;
+  font: 650 1rem/1 var(--ui);
+  text-decoration: none;
+  text-shadow: none;
+  white-space: nowrap;
+  transition: transform 160ms var(--ease), box-shadow 160ms var(--ease);
+}
+
+.btn-small {
+  min-height: 36px;
+  padding: 0 16px;
+  background: var(--paper);
+  color: var(--on-fire);
+  font-size: 0.9375rem;
+}
+
+.btn-small:hover {
+  background: #fff;
+}
+
+.btn-fire {
+  min-height: 56px;
+  padding: 0 30px;
+  background: linear-gradient(180deg, #ffb45c 0%, var(--ember) 100%);
+  color: var(--on-fire);
+  font-size: 1.125rem;
+  box-shadow:
+    inset 0 1px 0 rgb(255 240 215 / 0.55),
+    0 1px 2px rgb(0 0 0 / 0.5),
+    0 12px 44px -8px rgb(242 106 46 / 0.75);
+}
+
+/* with motion, the fire's buttons flicker softly in its light */
+@keyframes firelit {
+  0%, 100% { box-shadow: inset 0 1px 0 rgb(255 240 215 / 0.55), 0 1px 2px rgb(0 0 0 / 0.5), 0 12px 44px -8px rgb(242 106 46 / 0.75); }
+  23% { box-shadow: inset 0 1px 0 rgb(255 240 215 / 0.6), 0 1px 2px rgb(0 0 0 / 0.5), 0 14px 54px -8px rgb(255 140 60 / 0.9); }
+  41% { box-shadow: inset 0 1px 0 rgb(255 240 215 / 0.5), 0 1px 2px rgb(0 0 0 / 0.5), 0 10px 36px -8px rgb(230 90 40 / 0.6); }
+  67% { box-shadow: inset 0 1px 0 rgb(255 240 215 / 0.58), 0 1px 2px rgb(0 0 0 / 0.5), 0 13px 48px -8px rgb(250 120 50 / 0.82); }
+}
+
+.motion .btn-fire:not(:hover) {
+  animation: firelit 2.6s ease-in-out infinite;
+}
+
+.btn-fire:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 240 215 / 0.7),
+    0 2px 4px rgb(0 0 0 / 0.5),
+    0 18px 60px -8px rgb(245 166 74 / 0.95);
+}
+
+.btn-big {
+  min-height: 64px;
+  padding: 0 40px;
+  font-size: 1.25rem;
+}
+
+.cta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.cta-note {
+  font-size: 0.9375rem;
+  color: var(--text-2);
+}
+
+/* ---- 1 + 2. the room, then into the fire ---------------------------------------------------------- */
+
+.intro {
+  position: relative;
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(78px, 10svh, 140px) var(--gutter) clamp(48px, 8vh, 96px);
+  text-align: center;
+}
+
+.hero h1 {
+  max-width: 12em;
+  font-size: clamp(2.8rem, min(8vw, 10.6svh), 8.25rem);
+}
+
+.lede {
+  max-width: 30em;
+  margin-top: clamp(8px, 1.4svh, 20px);
+  font-size: clamp(1.0625rem, 1.3vw, 1.25rem);
+  color: var(--text);
+}
+
+.hero .cta {
+  margin-top: clamp(14px, 2.2svh, 28px);
+}
+
+.step-in {
+  display: none;
+}
+
+/* With motion allowed, the scroll layout is set before the first paint (so nothing shifts when the
+   fire starts): the intro is pinned while the camera flies into the fireplace. scene.js sets --z
+   (0 = the room, 1 = inside the fire) on the section. */
+.motion .intro {
+  --z: 0;
+  height: 300vh;
+}
+
+.motion .intro-pin {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  overflow: hidden;
+}
+
+/* the first second: the words are in the dark until the fire catches, then the light reaches them */
+@keyframes catch-light {
+  from { color: rgb(90 70 60); text-shadow: none; }
+  60% { color: #ffe2c2; text-shadow: 0 0 34px rgb(255 150 70 / 0.55); }
+  to { color: var(--paper); text-shadow: 0 0 28px rgb(255 140 60 / 0.18); }
+}
+
+@keyframes rise-in {
+  from { opacity: 0; translate: 0 14px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+.motion .hero h1 {
+  animation: catch-light 1.9s 0.5s both cubic-bezier(0.3, 0.6, 0.3, 1);
+}
+
+.motion .hero .lede {
+  animation: rise-in 0.8s 1.5s both var(--ease);
+}
+
+.motion .hero .cta {
+  animation: rise-in 0.8s 1.8s both var(--ease);
+}
+
+.motion .hero {
+  opacity: clamp(0, calc(1 - var(--z) * 4), 1);
+  transform: translateY(calc(var(--z) * -120px)) scale(calc(1 - var(--z) * 0.15));
+  transform-origin: 50% 0;
+}
+
+.motion .step-in {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  translate: 0 -50%;
+  font-family: var(--display);
+  font-weight: 600;
+  font-variation-settings: 'opsz' 144, 'SOFT' 100;
+  font-size: clamp(3rem, 11vw, 11rem);
+  letter-spacing: -0.04em;
+  line-height: 1;
+  text-align: center;
+  color: var(--paper);
+  opacity: clamp(0, min(calc((var(--z) - 0.45) * 6), calc((1 - var(--z)) * 6)), 1);
+  transform: scale(calc(0.8 + var(--z) * 0.35));
+}
+
+/* ---- 2b. the promise, cut out of the dark ------------------------------------------------------------- */
+
+.kept {
+  position: relative;
+  padding: clamp(140px, 26vh, 280px) var(--gutter) clamp(60px, 10vh, 120px);
+  text-align: center;
+}
+
+.kept h2 {
+  font-size: clamp(3rem, 10vw, 10rem);
+}
+
+.kept p {
+  margin-top: clamp(12px, 2vh, 22px);
+  font-size: clamp(1.0625rem, 1.4vw, 1.375rem);
+  color: var(--text);
+}
+
+/* With the live fire the words are painted by the canvas (fire inside the letters); the heading stays
+   in the page for screen readers and the line under it fades with the beat. scene.js sets --kp. */
+.motion .kept {
+  --kp: 0;
+  height: 260vh;
+  padding: 0;
+}
+
+.motion .kept-pin {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  height: 100svh;
+  padding: 0 var(--gutter);
+}
+
+.motion.live .kept h2 {
+  opacity: 0;
+}
+
+.motion.live .kept p {
+  position: absolute;
+  top: var(--kb, 64%);
+  left: 0;
+  right: 0;
+  margin: 0;
+  letter-spacing: 0.01em;
+  opacity: clamp(0, min(calc((var(--kp) - 0.16) * 8), calc((0.5 - var(--kp)) * 8)), 1);
+}
+
+/* ---- 3. the demo, in the fire ------------------------------------------------------------------------ */
+
+.try {
+  position: relative;
+  padding: clamp(110px, 18vh, 200px) var(--gutter) clamp(60px, 10vh, 120px);
+}
+
+.try-head {
+  max-width: 900px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.try-head h2 {
+  font-size: clamp(2.6rem, 6.6vw, 6.25rem);
+}
+
+.try-head p {
+  max-width: 32em;
+  margin: clamp(14px, 2vw, 24px) auto 0;
+  font-size: clamp(1.0625rem, 1.35vw, 1.3125rem);
+  color: var(--text);
+}
+
+.try-body {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 44px);
+  align-items: start;
+  max-width: 1240px;
+  margin: clamp(32px, 5vw, 64px) auto 0;
+}
+
+.try-note {
+  width: fit-content;
+  max-width: min(1240px, 100%);
+  margin: 18px auto 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgb(14 13 13 / 0.78);
+  font-size: 0.875rem;
+  color: var(--text-2);
+  text-align: center;
+}
+
+/* with motion, the demo rises out of the flames as it comes into view (scene.js sets --rise) */
+.motion.live .try-head,
+.motion.live .try-body {
+  opacity: clamp(0, calc(var(--rise, 1) * 1.4 - 0.2), 1);
+  transform: translateY(calc((1 - var(--rise, 1)) * 140px)) scale(calc(0.94 + var(--rise, 1) * 0.06));
+  transform-origin: 50% 100%;
+}
+
+.motion.live .try-body {
+  filter: drop-shadow(0 calc((1 - var(--rise, 1)) * -30px) 40px rgb(242 106 46 / calc((1 - var(--rise, 1)) * 0.8)));
+}
+
+/* firelight from below, on the window's lower edge */
+.demo::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 40%;
+  background: linear-gradient(to top, rgb(242 106 46 / calc(0.04 + var(--fl) * 0.06)), transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* the guide: five things to try, ticked off as you do them */
+.guide {
+  margin: 0;
+  padding: 6px 18px;
+  list-style: none;
+  position: sticky;
+  top: 96px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgb(14 13 13 / 0.78);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.guide li:first-child {
+  border-top: 0;
+}
+
+.guide li {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 1rem;
+  line-height: 1.45;
+  transition: color 300ms;
+}
+
+
+
+.guide b {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.guide-n {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--text-2);
+  background: rgb(14 13 13 / 0.6);
+  transition: background-color 300ms, border-color 300ms, color 300ms;
+}
+
+.guide li.now .guide-n {
+  border-color: var(--amber);
+  color: var(--amber);
+  box-shadow: 0 0 0 4px rgb(245 166 74 / 0.18);
+}
+
+.guide li.done .guide-n {
+  border-color: var(--ember);
+  background: var(--ember);
+  color: var(--on-fire);
+}
+
+.guide li.done .guide-t {
+  opacity: 0.7;
+}
+
+.guide-btn {
+  display: inline-flex;
+  margin-top: 8px;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid rgb(255 139 122 / 0.6);
+  border-radius: 999px;
+  background: rgb(185 58 42 / 0.25);
+  color: #ffd3cb;
+  font: 650 0.875rem/1 var(--ui);
+  cursor: pointer;
+}
+
+.guide-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.guide-btn:not(:disabled):hover {
+  background: rgb(185 58 42 / 0.45);
+}
+
+/* the window */
+.demo {
+  --fl: 0.6;
+  box-shadow:
+    0 -1px 0 rgb(255 200 150 / 0.08) inset,
+    0 40px 120px -40px rgb(242 106 46 / calc(0.2 + var(--fl) * 0.3)),
+    0 0 80px -30px rgb(245 166 74 / calc(var(--fl) * 0.25));
+  --d-bg: #141313;
+  --d-panel: #1b1a19;
+  --d-card: #242221;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: clamp(520px, 74svh, 720px);
+  border: 1px solid rgb(255 240 225 / 0.14);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--d-bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+  text-shadow: none;
+  box-shadow:
+    0 40px 90px -20px rgb(0 0 0 / 0.9),
+    0 0 140px -30px rgb(242 106 46 / 0.6);
+  transition: box-shadow 600ms;
+}
+
+.try.cold .demo {
+  box-shadow:
+    0 40px 90px -20px rgb(0 0 0 / 0.9),
+    0 0 140px -30px rgb(120 150 200 / 0.35);
+}
+
+.demo button {
+  font: inherit;
+  color: inherit;
+}
+
+.demo-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 0 0 14px;
+  border-bottom: 1px solid rgb(255 240 225 / 0.07);
+  background: #0e0d0d;
+}
+
+.demo-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--paper);
+  flex: none;
+}
+
+.demo-title img {
+  border-radius: 4px;
+}
+
+.demo-search {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+}
+
+.demo-search input {
+  width: min(320px, 100%);
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid rgb(255 240 225 / 0.1);
+  border-radius: 8px;
+  background: #1b1a19;
+  color: var(--text);
+  font: 13px var(--ui);
+}
+
+.demo-search input::placeholder {
+  color: #9d9288;
+}
+
+.demo-win {
+  display: flex;
+  flex: none;
+}
+
+.demo-win i {
+  width: 44px;
+  height: 40px;
+  position: relative;
+}
+
+.demo-win i::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 1px;
+  translate: -50% -50%;
+  background: #9d9288;
+}
+
+.demo-main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.demo-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 8px;
+  border-right: 1px solid rgb(255 240 225 / 0.07);
+  background: #141313;
+  overflow: hidden;
+}
+
+.side-item,
+.side-game {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-item {
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.side-item span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #312e2c;
+  font-size: 12px;
+  color: #cbc1b7;
+}
+
+.side-item:hover,
+.side-game:hover {
+  background: #242221;
+}
+
+.side-item.on,
+.side-game.on {
+  background: rgb(242 106 46 / 0.14);
+  box-shadow: inset 2px 0 0 var(--ember);
+}
+
+.side-label {
+  margin: 14px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #9d9288;
+}
+
+.side-game span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #cbc1b7;
+}
+
+.side-game img {
+  width: 20px;
+  height: 30px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.side-run {
+  font-style: normal;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--amber);
+}
+
+.side-drive {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  font-size: 12px;
+  color: #cbc1b7;
+}
+
+.side-drive .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8fce8a;
+}
+
+.demo-view {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #423d3a transparent;
+}
+
+.demo-off {
+  padding: 24px;
+}
+
+.demo-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* library */
+.lib-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 22px 24px 6px;
+}
+
+.lib-title {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--paper);
+}
+
+.lib-count {
+  color: #9d9288;
+  font-size: 13px;
+}
+
+.lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 18px 14px;
+  padding: 14px 24px 28px;
+}
+
+.lib-none {
+  grid-column: 1 / -1;
+  color: #9d9288;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card img {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px rgb(255 240 225 / 0.08), 0 10px 22px -10px rgb(0 0 0 / 0.8);
+  transition: transform 220ms var(--ease), box-shadow 220ms var(--ease);
+}
+
+.card:hover img,
+.card:focus-visible img {
+  transform: translateY(-3px);
+  box-shadow: 0 0 0 2px var(--amber), 0 16px 30px -12px rgb(242 106 46 / 0.6);
+}
+
+.card-meta {
+  display: flex;
+  flex-direction: column;
+}
+
+.card-name {
+  font-weight: 600;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-sub {
+  font-size: 12px;
+  color: #9d9288;
+}
+
+.card-star {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  color: var(--amber);
+  font-size: 13px;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 0.8);
+}
+
+.card-run {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ember);
+  color: var(--on-fire);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* a game */
+.gm-hero {
+  position: relative;
+  height: clamp(170px, 28svh, 250px);
+  background: #0e0d0d center 30% / cover no-repeat;
+}
+
+.gm-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgb(20 19 19 / 0.1), rgb(20 19 19 / 0.15) 50%, #141313);
+}
+
+.gm-back {
+  position: absolute;
+  left: 16px;
+  top: 14px;
+  z-index: 1;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgb(255 240 225 / 0.2);
+  border-radius: 999px;
+  background: rgb(14 13 13 / 0.6);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gm-logo {
+  position: absolute;
+  left: 24px;
+  bottom: 14px;
+  z-index: 1;
+  max-width: min(46%, 300px);
+  max-height: 58%;
+  width: auto;
+  filter: drop-shadow(0 4px 14px rgb(0 0 0 / 0.7));
+}
+
+.gm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 22px;
+  padding: 12px 24px 16px;
+}
+
+.gm-play,
+.gm-btn {
+  min-height: 38px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-weight: 650 !important;
+  cursor: pointer;
+}
+
+.gm-play {
+  min-width: 120px;
+  border: 0;
+  background: linear-gradient(180deg, #ffb45c, var(--ember));
+  color: var(--on-fire) !important;
+  box-shadow: inset 0 1px 0 rgb(255 240 215 / 0.5), 0 8px 24px -8px rgb(242 106 46 / 0.8);
+}
+
+.gm-play:disabled,
+.gm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: none;
+}
+
+.gm-btn {
+  border: 1px solid rgb(255 240 225 / 0.16);
+  background: #242221;
+}
+
+.gm-btn:not(:disabled):hover {
+  background: #312e2c;
+}
+
+.gm-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid rgb(245 166 74 / 0.6);
+  border-radius: 10px;
+  background: rgb(242 106 46 / 0.12);
+  color: var(--amber);
+  font-weight: 650;
+}
+
+.gm-running b {
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ember);
+  box-shadow: 0 0 0 0 rgb(242 106 46 / 0.7);
+  animation: pulse 1.4s infinite;
+}
+
+@keyframes pulse {
+  to {
+    box-shadow: 0 0 0 9px rgb(242 106 46 / 0);
+  }
+}
+
+.gm-stats {
+  display: flex;
+  gap: 22px;
+  margin: 0 0 0 auto;
+}
+
+.gm-stats dt {
+  font-size: 12px;
+  color: #9d9288;
+}
+
+.gm-stats dd {
+  margin: 0;
+  font-weight: 650;
+}
+
+.gm-warn,
+.gm-ok {
+  margin: 0 24px 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.gm-warn {
+  border: 1px solid rgb(255 139 122 / 0.5);
+  background: rgb(185 58 42 / 0.18);
+  color: #ffd3cb;
+}
+
+.gm-ok {
+  border: 1px solid rgb(143 206 138 / 0.45);
+  background: rgb(143 206 138 / 0.1);
+  color: #cfeccb;
+}
+
+.gm-backups {
+  margin: 0 24px 24px;
+  padding: 14px 16px 10px;
+  border: 1px solid rgb(255 240 225 / 0.08);
+  border-radius: 12px;
+  background: #1b1a19;
+}
+
+.gm-backups-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.gm-backups h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.gm-path {
+  font-size: 12px;
+  color: #9d9288;
+}
+
+.gm-backups ul {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gm-backups li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 8px;
+  border-top: 1px solid rgb(255 240 225 / 0.06);
+  border-radius: 8px;
+}
+
+.gm-backups li.fresh {
+  background: rgb(242 106 46 / 0.12);
+  animation: fresh 1.2s var(--ease);
+}
+
+@keyframes fresh {
+  from {
+    background: rgb(245 166 74 / 0.4);
+  }
+}
+
+.bk-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.bk-when {
+  font-weight: 600;
+}
+
+.bk-tag {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgb(242 106 46 / 0.2);
+  color: var(--amber);
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.bk-sub {
+  font-size: 12px;
+  color: #9d9288;
+}
+
+.bk-restore {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.gm-folder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding-top: 10px;
+  border-top: 1px solid rgb(255 240 225 / 0.06);
+  font-size: 12px;
+  color: #9d9288;
+}
+
+.gm-folder code {
+  font: 12px 'Cascadia Mono', Consolas, monospace;
+  color: #cbc1b7;
+  word-break: break-all;
+}
+
+/* achievements and play history, side by side under the backups */
+.gm-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+  margin: 0 24px 24px;
+}
+
+.gm-panel {
+  padding: 14px 16px 12px;
+  border: 1px solid rgb(255 240 225 / 0.08);
+  border-radius: 12px;
+  background: #1b1a19;
+}
+
+.gm-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #9d9288;
+}
+
+.ach-bar {
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 999px;
+  background: #312e2c;
+  overflow: hidden;
+}
+
+.ach-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--ember), var(--amber));
+  transition: width 600ms var(--ease);
+}
+
+.ach-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ach-grid li {
+  position: relative;
+  outline-offset: 2px;
+}
+
+.ach-grid img {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  filter: grayscale(1) brightness(0.45);
+  box-shadow: 0 0 0 1px rgb(255 240 225 / 0.08);
+}
+
+.ach-grid li.on img {
+  filter: none;
+  box-shadow: 0 0 0 1px rgb(245 166 74 / 0.5);
+}
+
+.ach-grid li.fresh img {
+  animation: unlock 1.4s var(--ease);
+  box-shadow: 0 0 0 2px var(--amber), 0 0 18px rgb(245 166 74 / 0.7);
+}
+
+@keyframes unlock {
+  0% {
+    transform: scale(1.6);
+    filter: brightness(2);
+  }
+}
+
+.ach-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 2;
+  width: 200px;
+  translate: -50% 4px;
+  padding: 8px 10px;
+  border: 1px solid rgb(255 240 225 / 0.14);
+  border-radius: 8px;
+  background: #0e0d0d;
+  font-size: 12px;
+  color: #cbc1b7;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms, translate 150ms;
+}
+
+.ach-tip b {
+  display: block;
+  color: var(--text);
+}
+
+.ach-grid li:hover .ach-tip,
+.ach-grid li:focus-visible .ach-tip {
+  opacity: 1;
+  translate: -50% 0;
+}
+
+.hist-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 64px;
+  margin-top: 12px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgb(255 240 225 / 0.08);
+}
+
+.hist-chart i {
+  flex: 1;
+  max-width: 26px;
+  border-radius: 4px 4px 1px 1px;
+  background: #423d3a;
+}
+
+.hist-chart i.fresh {
+  background: var(--amber);
+}
+
+.hist-chart i.now {
+  height: 12%;
+  background: var(--ember);
+  animation: grow 2s ease-in-out infinite alternate;
+}
+
+@keyframes grow {
+  to {
+    height: 30%;
+  }
+}
+
+.hist-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hist-list li {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 0;
+  font-size: 13px;
+  color: #cbc1b7;
+}
+
+.hist-list li.fresh {
+  color: var(--amber);
+}
+
+.hist-list b {
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* an achievement unlocking while you play */
+.toast {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 260px;
+  padding: 10px 16px 10px 10px;
+  border: 1px solid rgb(245 166 74 / 0.55);
+  border-radius: 12px;
+  background: #1b1a19;
+  box-shadow: 0 20px 50px -10px rgb(0 0 0 / 0.85), 0 0 40px -6px rgb(242 106 46 / 0.6);
+  animation: toast-in 500ms var(--ease);
+  transition: opacity 500ms, translate 500ms;
+}
+
+.toast.out {
+  opacity: 0;
+  translate: 0 12px;
+}
+
+.toast img {
+  border-radius: 8px;
+}
+
+.toast small {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--amber);
+}
+
+.toast b {
+  font-size: 14px;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    translate: 0 20px;
+  }
+}
+
+/* the restore question */
+.dlg-wrap {
+  position: absolute;
+  inset: 40px 0 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(8 7 7 / 0.66);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+.dlg {
+  width: min(400px, 100%);
+  padding: 20px 22px;
+  border: 1px solid rgb(255 240 225 / 0.14);
+  border-radius: 14px;
+  background: #1b1a19;
+  box-shadow: 0 30px 70px -10px rgb(0 0 0 / 0.8);
+}
+
+.dlg h4 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--paper);
+}
+
+.dlg p {
+  margin: 8px 0 18px;
+  color: #cbc1b7;
+}
+
+.dlg-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* the window goes cold with the room when the save is lost */
+.try.cold .demo-view {
+  filter: saturate(0.55) brightness(0.92);
+  transition: filter 600ms;
+}
+
+.try.all-done .guide::after {
+  content: 'That’s Fireplace.';
+  display: block;
+  margin: 6px 0 12px;
+  font-family: var(--display);
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: var(--paper);
+}
+
+/* ---- 4. scenes from the house ------------------------------------------------------------------------- */
+
+.scene {
+  position: relative;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  align-items: center;
+  padding: clamp(96px, 14vh, 150px) var(--edge) clamp(56px, 9vh, 100px);
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--ink-0);
+}
+
+.scene-art {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.scene::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* the trophies sit low; the words go in the dark wall above them */
+.scene-trophies {
+  align-items: flex-start;
+  text-align: center;
+  justify-content: center;
+}
+
+.scene-trophies::before {
+  background:
+    linear-gradient(to bottom, var(--ink-0), rgb(14 13 13 / 0.55) 22%, transparent 52%),
+    linear-gradient(to top, rgb(14 13 13 / 0.6), transparent 30%);
+}
+
+.scene-trophies .scene-copy {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+/* the bookcase stands on the right; the words go in the dark on the left */
+.scene-shelf::before {
+  background:
+    linear-gradient(90deg, rgb(14 13 13 / 0.92), rgb(14 13 13 / 0.65) 38%, transparent 62%),
+    linear-gradient(to bottom, var(--ink-0), transparent 18%, transparent 82%, var(--ink-0));
+}
+
+.scene-shelf .scene-copy {
+  max-width: 34rem;
+}
+
+.scene h2 {
+  font-size: clamp(2.4rem, 5.6vw, 5.25rem);
+}
+
+.scene-copy > p {
+  max-width: 34em;
+  margin: clamp(14px, 2vw, 22px) auto 0;
+  font-size: clamp(1.0625rem, 1.3vw, 1.25rem);
+  color: var(--text);
+}
+
+.scene-shelf .scene-copy > p {
+  margin-left: 0;
+}
+
+.scene-small {
+  font-size: 0.875rem !important;
+  color: var(--text-2) !important;
+}
+
+.trophy-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin: clamp(22px, 3vw, 36px) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trophy-row li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 6px;
+  border: 1px solid rgb(245 166 74 / 0.35);
+  border-radius: 12px;
+  background: rgb(14 13 13 / 0.82);
+  text-align: left;
+  text-shadow: none;
+}
+
+.trophy-row img {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+}
+
+.trophy-row b {
+  display: block;
+  font-size: 0.9375rem;
+  color: var(--text);
+}
+
+.trophy-row small {
+  font-size: 0.8125rem;
+  color: var(--amber);
+}
+
+.shelf-facts {
+  display: grid;
+  gap: 14px;
+  margin: clamp(24px, 3vw, 36px) 0 0;
+}
+
+.shelf-facts div {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-2);
+}
+
+.shelf-facts dt {
+  min-width: 4.2em;
+  font-family: var(--display);
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.shelf-facts dd {
+  margin: 0;
+  color: var(--text);
+}
+
+/* the play log, kept like a ledger on the shelf: one line per evening */
+.logbook {
+  margin: clamp(22px, 3vw, 34px) 0 0;
+  padding: 14px 16px 10px;
+  max-width: 30rem;
+  border: 1px solid rgb(245 166 74 / 0.28);
+  border-radius: 14px;
+  background: rgb(14 13 13 / 0.84);
+  text-shadow: none;
+}
+
+.logbook figcaption {
+  display: flex;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-2);
+  font-size: 0.8125rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.logbook figcaption b {
+  font-weight: 650;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--amber);
+}
+
+.logbook ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.logbook li {
+  display: grid;
+  grid-template-columns: 4.6em 22px minmax(0, 1fr) 5.6em;
+  grid-template-areas: 'day img game time' 'day img bar time';
+  align-items: center;
+  column-gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgb(255 255 255 / 0.05);
+  font-size: 0.9375rem;
+}
+
+.logbook li:last-child {
+  border-bottom: 0;
+}
+
+.log-day {
+  grid-area: day;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.log-day small {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.logbook img {
+  grid-area: img;
+  width: 22px;
+  height: 33px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.log-game {
+  grid-area: game;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.logbook i {
+  grid-area: bar;
+  display: block;
+  height: 4px;
+  margin-top: 4px;
+  width: calc(var(--f) * 100% * var(--grow, 1));
+  border-radius: 2px;
+  background: linear-gradient(90deg, #c2410c, var(--amber));
+}
+
+.logbook b {
+  grid-area: time;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+/* the evenings are written in one after another as the shelf comes into view, oldest last; each
+   line's bar grows once its words are down */
+.motion .scene-shelf .logbook li {
+  --at: 0.6;
+  --grow: clamp(0, calc((var(--tp) - var(--at) - 0.02) * 30), 1);
+  opacity: clamp(0, calc((var(--tp) - var(--at)) * 40), 1);
+  translate: calc((1 - clamp(0, calc((var(--tp) - var(--at)) * 40), 1)) * -14px) 0;
+}
+
+.motion .scene-shelf .logbook li:nth-child(2) { --at: 0.615; }
+.motion .scene-shelf .logbook li:nth-child(3) { --at: 0.63; }
+.motion .scene-shelf .logbook li:nth-child(4) { --at: 0.645; }
+.motion .scene-shelf .logbook li:nth-child(5) { --at: 0.66; }
+
+/* the week's total counts up last */
+.motion .scene-shelf .logbook figcaption b {
+  opacity: clamp(0, calc((var(--tp) - 0.68) * 30), 1);
+}
+
+/* With motion: the two scenes share one pinned window; the canvas draws the pictures and the
+   transitions between them, and the words take turns as --tp moves. */
+.motion .tour {
+  --tp: 0;
+  height: 520vh;
+}
+
+.motion .tour-pin {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  overflow: hidden;
+}
+
+.motion .tour .scene {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  background: none;
+  will-change: opacity, transform;
+}
+
+.motion .tour .scene-art {
+  display: none;
+}
+
+.motion .scene-trophies {
+  opacity: clamp(0, min(calc((var(--tp) - 0.15) * 14), calc((0.42 - var(--tp)) * 14)), 1);
+  transform: translateY(calc((0.28 - var(--tp)) * 60px));
+}
+
+.motion .scene-shelf {
+  opacity: clamp(0, min(calc((var(--tp) - 0.6) * 14), calc((0.81 - var(--tp)) * 14)), 1);
+  transform: translateX(calc((0.7 - var(--tp)) * 80px));
+}
+
+/* the row unlocks one by one as the reader scrolls (the canvas sparks from the mantel at the same
+   moments: 0.2, 0.25, 0.3, 0.35 of the tour) */
+.motion .trophy-row li {
+  --at: 0.2;
+  position: relative;
+  overflow: hidden;
+  opacity: clamp(0.18, calc((var(--tp) - var(--at)) * 30 + 0.18), 1);
+  filter: grayscale(clamp(0, calc((var(--at) - var(--tp)) * 40 + 1), 1));
+  transform: scale(clamp(0.94, calc(0.94 + (var(--tp) - var(--at)) * 3), 1));
+}
+
+.motion .trophy-row li:nth-child(2) { --at: 0.25; }
+.motion .trophy-row li:nth-child(3) { --at: 0.3; }
+.motion .trophy-row li:nth-child(4) { --at: 0.35; }
+
+/* a shine passes over each one as it unlocks */
+.motion .trophy-row li::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 30%, rgb(255 220 150 / 0.45) 50%, transparent 70%);
+  translate: calc((clamp(0, (var(--tp) - var(--at)) * 22, 1) * 260% - 130%)) 0;
+  pointer-events: none;
+}
+
+/* the words read on the room: a quiet panel behind "Good to know" */
+.know .faq,
+.know h2 {
+  position: relative;
+}
+
+.motion .know::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(50% - 50vw);
+  background: linear-gradient(to bottom, rgb(14 13 13 / 0) 0, rgb(14 13 13 / 0.88) 16%, rgb(14 13 13 / 0.88) 62%, rgb(14 13 13 / 0) 100%);
+  pointer-events: none;
+}
+
+/* ---- good to know ---------------------------------------------------------------------------------- */
+
+.know {
+  position: relative;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: clamp(100px, 18vh, 200px) var(--gutter) clamp(140px, 30vh, 320px);
+}
+
+.know h2 {
+  font-size: clamp(2.4rem, 5.4vw, 5rem);
+}
+
+.faq {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(24px, 3vw, 40px) clamp(32px, 5vw, 80px);
+  margin-top: clamp(32px, 4vw, 56px);
+}
+
+.faq div {
+  padding-top: 18px;
+  border-top: 1px solid var(--line-2);
+}
+
+.faq dt {
+  font-size: 1.1875rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.faq dd {
+  margin-top: 6px;
+  max-width: 34em;
+  color: var(--text);
+}
+
+/* with the live fire, the answers rise in one after another (scene.js adds .rv, then .in) */
+.motion .rv {
+  opacity: 0;
+  translate: 0 28px;
+  transition: opacity 700ms var(--ease) calc(var(--i, 0) * 110ms), translate 900ms var(--ease) calc(var(--i, 0) * 110ms);
+}
+
+.motion .rv.in {
+  opacity: 1;
+  translate: 0 0;
+}
+
+/* each answer's top rule burns in from the left, like a fuse */
+.motion .faq .rv {
+  border-top-color: transparent;
+  background: linear-gradient(90deg, var(--amber), rgb(255 240 225 / 0.22) 40%) top left / 0 1px no-repeat;
+  transition: opacity 700ms var(--ease) calc(var(--i, 0) * 110ms), translate 900ms var(--ease) calc(var(--i, 0) * 110ms), background-size 1100ms var(--ease) calc(var(--i, 0) * 110ms + 150ms);
+}
+
+.motion .faq .rv.in {
+  background-size: 100% 1px;
+}
+
+/* ---- 4. back out to the room ------------------------------------------------------------------------- */
+
+.outro {
+  position: relative;
+}
+
+/* the room gets a whole screen to itself before the camera leaves it */
+.motion .outro {
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+.motion .door {
+  opacity: clamp(0, calc(1 - var(--pull, 0) * 3), 1);
+  transform: translateY(calc(var(--pull, 0) * -40px));
+}
+
+.door {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(110px, 16svh, 170px) var(--gutter) clamp(60px, 10vh, 120px);
+  text-align: center;
+}
+
+.door h2 {
+  font-size: clamp(3rem, min(8vw, 11svh), 8rem);
+}
+
+.door .cta {
+  margin-top: clamp(22px, 3.4svh, 36px);
+}
+
+
+
+
+/* ---- footer: the fire goes out ---------------------------------------------------------------------- */
+
+.foot {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+  padding: 0 var(--gutter);
+  color: var(--text-2);
+  font-size: 0.9375rem;
+  line-height: 1.55;
+}
+
+/* without the live fire, the footer simply sits on the cabin */
+html:not(.live) .foot {
+  background: #0a0c12 url(../img/scene-village.png) 50% 40% / cover no-repeat;
+  image-rendering: pixelated;
+}
+
+.foot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(to bottom, transparent 0, transparent 52%, rgb(10 12 18 / 0.6) 66%, rgb(10 12 18 / 0.9) 82%);
+  pointer-events: none;
+}
+
+.night {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 2vh, 20px);
+  min-height: 92vh;
+  min-height: 92svh;
+  padding-top: clamp(40px, 7vh, 90px);
+  font-family: var(--display);
+  font-size: clamp(1.6rem, 3.6vw, 3rem);
+  font-weight: 500;
+  font-variation-settings: 'opsz' 144, 'SOFT' 100;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--paper);
+  text-align: center;
+  text-wrap: balance;
+  text-shadow: 0 1px 2px rgb(6 5 5 / 0.9), 0 0 26px rgb(6 5 5 / 0.9);
+}
+
+/* the name, written in the chimney's smoke: outlines draw left to right, then fill in softly */
+.sign {
+  width: min(92vw, 980px);
+  height: auto;
+  overflow: visible;
+}
+
+/* with the live fire, on wider screens, the name and the line under it hang in the sky above the
+   cabin while they appear, and stay there as the footer rises */
+@media (min-width: 721px) {
+  /* the name hangs alone in the sky above the cabin; the line under it stays with the footer */
+  .live .sign {
+    position: fixed;
+    left: 50%;
+    top: clamp(60px, 8vh, 100px);
+    z-index: -1;
+    width: min(70vw, 15vh * 3.6, 500px);
+    margin-left: calc(min(70vw, 15vh * 3.6, 500px) / -2);
+    pointer-events: none;
+  }
+
+  /* the village gets a whole screen to itself (just the name in the sky) before the footer rises */
+  .live .night {
+    justify-content: flex-end;
+    min-height: 165svh;
+    padding-bottom: clamp(24px, 4vh, 48px);
+  }
+
+  .live .night p {
+    font-family: var(--ui);
+    font-size: 1rem;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: rgb(226 232 240 / 0.85);
+    text-shadow: 0 1px 10px rgb(6 8 14 / 0.95);
+  }
+}
+
+.sign text {
+  font-family: var(--display);
+  font-size: 200px;
+  font-weight: 560;
+  font-variation-settings: 'opsz' 144, 'SOFT' 100, 'WONK' 1;
+  letter-spacing: -6px;
+  fill: rgb(226 232 240 / 0.9);
+  stroke: rgb(236 240 246 / 0.95);
+  stroke-width: 2.5px;
+  paint-order: stroke;
+}
+
+.live .sign {
+  --w: clamp(0, calc((var(--night, 0) - 0.15) / 0.65), 1);
+  clip-path: inset(-20% calc((1 - var(--w)) * 100%) -20% 0);
+  filter: drop-shadow(0 2px 6px rgb(10 12 18 / 0.75)) drop-shadow(0 0 12px rgb(220 230 245 / 0.3)) blur(calc((1 - var(--w)) * 3px));
+  opacity: clamp(0, calc(var(--night, 0) * 6), 1);
+  transform: translateY(calc((1 - var(--w)) * 26px));
+}
+
+.live .sign text {
+  fill: rgb(226 232 240 / clamp(0, calc((var(--night, 0) - 0.75) * 3.6), 0.85));
+  stroke-dasharray: 1400;
+  stroke-dashoffset: calc((1 - var(--w)) * 1400);
+}
+
+.live .night p {
+  opacity: clamp(0, calc((var(--night, 0) - 0.7) * 3.4), 1);
+  transform: translateY(calc((1 - var(--night, 0)) * 24px));
+}
+
+.foot-inner {
+  position: relative;
+  max-width: 1240px;
+  margin: 0 auto clamp(16px, 3vw, 32px);
+  padding: clamp(36px, 5vw, 60px) clamp(20px, 4vw, 52px) 28px;
+  border: 1px solid rgb(200 220 255 / 0.12);
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgb(20 26 40 / 0.72), rgb(10 13 22 / 0.86));
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 30px 80px -30px rgb(0 0 0 / 0.7), inset 0 1px 0 rgb(220 235 255 / 0.08);
+}
+
+/* snow lying along the panel's top edge, in pixel bumps */
+.foot-inner::before {
+  content: '';
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: -9px;
+  height: 14px;
+  border-radius: 8px 8px 3px 3px;
+  background:
+    radial-gradient(16px 9px at 50% 100%, #e8eff8 97%, transparent 100%) 0 0 / 30px 14px repeat-x,
+    radial-gradient(22px 11px at 50% 100%, #d5e1ef 97%, transparent 100%) 15px 3px / 46px 14px repeat-x,
+    linear-gradient(#e2eaf5, #c9d7e8) 0 100% / 100% 5px no-repeat;
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.25));
+  pointer-events: none;
+}
+
+/* the version, as a small tag beside the name */
+.foot-ver {
+  padding: 2px 8px;
+  border: 1px solid rgb(245 166 74 / 0.4);
+  border-radius: 999px;
+  font: 600 0.75rem/1.4 var(--ui);
+  color: var(--amber);
+}
+
+/* each line marked with a pixel: embers for what it does, ice for what's under the hood */
+.foot-grid ul li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.foot-grid ul li::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  translate: 0 -2px;
+  background: var(--amber);
+  box-shadow: 0 0 8px rgb(245 166 74 / 0.6);
+}
+
+.foot-grid > div:last-child ul li::before {
+  background: #9cc3ff;
+  box-shadow: 0 0 8px rgb(156 195 255 / 0.5);
+}
+
+/* back to the start, where the fire is lit again */
+.relight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-weight: 600;
+  color: var(--amber);
+  text-decoration: none !important;
+}
+
+.relight svg {
+  color: #f26a2e;
+  filter: drop-shadow(0 0 6px rgb(242 106 46 / 0.7));
+  transition: transform 200ms var(--ease);
+}
+
+.relight:hover svg {
+  transform: translateY(-2px) scale(1.15);
+}
+
+.foot-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr));
+  gap: 32px clamp(24px, 3vw, 48px);
+}
+
+.foot-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--display);
+  font-size: 1.375rem;
+  font-weight: 600;
+  color: var(--paper);
+}
+
+.foot-name img {
+  border-radius: 7px;
+}
+
+.foot-brand p + p {
+  margin-top: 10px;
+  max-width: 24em;
+}
+
+.foot-brand .btn {
+  margin-top: 18px;
+}
+
+.foot-h {
+  margin-bottom: 10px;
+  font-family: var(--ui);
+  font-size: 0.875rem;
+  font-weight: 650;
+  letter-spacing: 0;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.foot-h:not(:first-child) {
+  margin-top: 24px;
+}
+
+.foot ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.foot li + li {
+  margin-top: 6px;
+}
+
+.foot a:not(.btn) {
+  text-decoration-color: rgb(245 166 74 / 0.5);
+  text-underline-offset: 3px;
+}
+
+.foot a:not(.btn):hover {
+  color: var(--text);
+}
+
+.foot-legal {
+  margin-top: clamp(40px, 5vw, 64px);
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  font-size: 0.8125rem;
+}
+
+.foot-legal p + p {
+  margin-top: 6px;
+}
+
+/* ---- motion: the opening words arrive as the fire catches ------------------------------------------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  .live .hero > * {
+    animation: arrive 1200ms var(--ease) both;
+  }
+
+  .live .hero h1 {
+    animation-delay: 700ms;
+  }
+
+  .live .lede {
+    animation-delay: 1000ms;
+  }
+
+  .live .hero .cta {
+    animation-delay: 1250ms;
+  }
+
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+      filter: blur(6px);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn {
+    transition: none;
+  }
+}
+
+/* ---- sizes ------------------------------------------------------------------------------------------- */
+
+@media (max-width: 1000px) {
+  .try-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .guide {
+    position: static;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .guide li,
+  .guide li:last-child {
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 0 0;
+    border-bottom: 0;
+    font-size: 0.8125rem;
+  }
+
+  .foot-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .nav {
+    display: none;
+  }
+
+  .faq {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .demo-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .demo-side,
+  .demo-win,
+  .gm-stats {
+    display: none;
+  }
+
+  .demo-title {
+    font-size: 14px;
+  }
+
+  .demo-search input {
+    width: 100%;
+  }
+
+  .demo-bar {
+    padding-right: 10px;
+  }
+
+  .lib-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px 10px;
+    padding: 10px 14px 20px;
+  }
+
+  .lib-head,
+  .gm-bar {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .gm-backups,
+  .gm-cols,
+  .gm-warn,
+  .gm-ok {
+    margin-left: 14px;
+    margin-right: 14px;
+  }
+
+  .gm-logo {
+    left: 14px;
+    max-width: 60%;
+  }
+
+  .guide {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .guide li {
+    display: none;
+    flex-direction: row;
+    padding: 10px 0;
+    font-size: 0.9375rem;
+  }
+
+  .guide li.now {
+    display: flex;
+  }
+
+  .foot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .trophy-row li:nth-child(n + 5) {
+    display: none;
+  }
+
+  /* on a phone the four unlocks sit as a compact 2 x 2 above the mantel, not over the trophies */
+  .trophy-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    max-width: 26rem;
+    margin-inline: auto;
+  }
+
+  .trophy-row li {
+    gap: 8px;
+    padding: 5px 8px 5px 5px;
+    border-radius: 10px;
+  }
+
+  .trophy-row img {
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+  }
+
+  .trophy-row b {
+    overflow: hidden;
+    font-size: 0.8125rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .trophy-row small {
+    font-size: 0.75rem;
+  }
+
+  .trophy-row span {
+    min-width: 0;
+  }
+
+  body {
+    font-size: 1.0625rem;
+  }
+
+  /* on a phone the sound offer is one compact line */
+  .snd-card {
+    left: 12px;
+    right: 12px;
+    max-width: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 8px 14px;
+    font-size: 0.875rem;
+  }
+
+  .snd-card p {
+    flex: 1;
+    margin: 0;
+  }
+
+  .snd-more {
+    display: none;
+  }
+
+  .snd-card div {
+    gap: 2px;
+  }
+
+  .snd-card .btn-small {
+    padding: 0 12px;
+  }
+
+  /* on a phone the name is written in the sky above the cabin, which the canvas keeps low */
+  .live .night {
+    justify-content: flex-start;
+    min-height: 150svh;
+    padding-top: 15svh;
+  }
+}
+
+/* the outro: not an ending, an invitation to keep going */
+.step-out {
+  font-family: var(--display);
+  font-size: clamp(2.4rem, min(6vw, 9svh), 5.5rem);
+  font-weight: 600;
+  font-variation-settings: 'opsz' 144, 'SOFT' 100;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--paper);
+  text-shadow: 0 2px 24px rgb(6 5 5 / 0.8);
+}
+
+/* three pixel chevrons, lit one after another like embers, pointing down */
+.scroll-cue {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-top: clamp(18px, 3svh, 32px);
+}
+
+.scroll-cue i {
+  width: 14px;
+  height: 14px;
+  border-right: 4px solid var(--amber);
+  border-bottom: 4px solid var(--amber);
+  rotate: 45deg;
+  opacity: 0.25;
+}
+
+@keyframes cue {
+  0%, 100% { opacity: 0.2; }
+  40% { opacity: 1; box-shadow: 4px 4px 10px -2px rgb(242 106 46 / 0.8); }
+}
+
+.motion .scroll-cue i {
+  animation: cue 1.6s ease-in-out infinite;
+}
+
+.motion .scroll-cue i:nth-child(2) { animation-delay: 0.2s; }
+.motion .scroll-cue i:nth-child(3) { animation-delay: 0.4s; }
