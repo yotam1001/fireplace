@@ -4263,9 +4263,11 @@ li:focus-within .row-more,
 }
 ::view-transition-old(game-cover) {
   mix-blend-mode: normal;
-  /* kept at its own proportions while it goes, never cropped up into a giant logo */
+  /* kept at its own proportions while it goes, never cropped up into a giant logo, and centred
+     in the growing box, so the move opens out from the cover that was clicked (pinned to an edge,
+     a cover from the middle of the grid would slide off to the side with that edge) */
   object-fit: contain;
-  object-position: left top;
+  object-position: center;
   animation: vt-cover-out 90ms ease-out both;
 }
 ::view-transition-new(game-cover) {
