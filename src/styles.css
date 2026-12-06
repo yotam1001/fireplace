@@ -152,6 +152,8 @@ input,
 
 .icon {
   flex: none;
+  /* Beside words (outside a flex or grid box), centred on the text rather than sitting on its baseline. */
+  vertical-align: -0.15em;
 }
 
 .row {
@@ -2069,7 +2071,8 @@ kbd {
   place-items: center;
   width: 38px;
   height: 38px;
-  padding: 0 0 0 2px;
+  /* no nudge: the play triangle is drawn optically centred already (its centroid is the middle) */
+  padding: 0;
   border: 0;
   border-radius: 50%;
   background: var(--ember);
@@ -2237,7 +2240,7 @@ kbd {
   place-items: center;
   width: 46px;
   height: 46px;
-  padding: 0 0 0 2px;
+  padding: 0;
   border: 0;
   border-radius: 50%;
   background: var(--ember);
@@ -2261,8 +2264,8 @@ kbd {
 /* Top right under the star, clear of the title that generated covers set along their lower left. */
 .card-alert {
   position: absolute;
-  right: 10px;
-  top: 42px;
+  right: 12px;
+  top: 40px;
   display: grid;
   place-items: center;
   width: 24px;
@@ -2271,34 +2274,46 @@ kbd {
   background: rgb(20 12 8 / 0.85);
   backdrop-filter: blur(8px);
 }
+/* Favourite: a bookmark ribbon hanging from the cover's top edge. Ember for a favourite; a faint
+   dark ribbon on hover for the rest. Pressing it tugs the ribbon down a touch. */
 .card-star {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 0;
+  right: 12px;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
+  width: 24px;
+  height: 32px;
+  padding: 0 0 7px;
   border: 0;
-  border-radius: 50%;
-  background: rgb(20 12 8 / 0.72);
-  color: var(--text);
-  backdrop-filter: blur(8px);
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+  background: rgb(20 12 8 / 0.78);
+  color: var(--text-2);
   opacity: 0;
+  transform: translateY(-4px);
+  transform-origin: top center;
   transition: opacity 140ms, color 140ms, transform 160ms var(--ease-out);
 }
 .card:hover .card-star,
 .card:focus-within .card-star,
 .card.is-favorite .card-star {
   opacity: 1;
+  transform: none;
 }
 .card.is-favorite .card-star {
-  color: var(--amber);
+  background: linear-gradient(180deg, color-mix(in oklab, var(--ember), white 12%), color-mix(in oklab, var(--ember), black 18%));
+  color: var(--on-fire);
 }
 .card-star:hover {
-  transform: scale(1.12);
   color: var(--glow);
+  transform: translateY(2px);
+}
+.card.is-favorite .card-star:hover {
+  color: var(--on-fire);
+}
+.card-star:active {
+  transform: translateY(3px) scaleY(0.96);
 }
 .card-alert-warn {
   color: var(--warn);
@@ -4238,6 +4253,39 @@ li:focus-within .row-more,
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+/* The cover hands over to the page's picture early in the move: a portrait cover stretched over a
+   widening box crops to a giant blur of its logo, so it is gone within the first 90ms, while the
+   box is still close to the cover's own shape. The two never
+   add their light together (the default cross-fade blends them brighter while they overlap). */
+::view-transition-image-pair(game-cover) {
+  isolation: auto;
+}
+::view-transition-old(game-cover) {
+  mix-blend-mode: normal;
+  /* kept at its own proportions while it goes, never cropped up into a giant logo */
+  object-fit: contain;
+  object-position: left top;
+  animation: vt-cover-out 90ms ease-out both;
+}
+::view-transition-new(game-cover) {
+  mix-blend-mode: normal;
+  animation: vt-cover-in 140ms ease-out both;
+}
+@keyframes vt-cover-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes vt-cover-in {
+  from {
+    opacity: 0;
+  }
+}
+/* The page being left steps back quicker than the new one arrives, so the two do not show through
+   each other for long. */
+::view-transition-old(root) {
+  animation-duration: 160ms;
 }
 
 /* Endless animations rest while the window is hidden or not focused (lib/motion.ts installAwayPause). */

@@ -87,11 +87,14 @@ function Shell() {
     const seq = ++moveSeq.current
     heading.current = null
     const from = viewRef.current
-    // Where we came from, for the page's entrance (styles.css: the library does not rise in after a game).
-    if (mainRef.current) mainRef.current.dataset.from = from.kind
     if (from.kind === 'library' && next.kind !== 'library') libraryScroll.current = mainRef.current?.scrollTop ?? 0
     const morph = next.kind === 'game' ? (fromCover ? next.id : null) : undefined
     const apply = () => {
+      // Where we came from, for the new page's entrance (styles.css: no rise-in after a game page).
+      // Set here, as the page is swapped, and never earlier: the page still showing would match the
+      // entrance rule again and restart it from invisible, so a view transition would capture a
+      // blank page and the cover would have nothing to grow from.
+      if (mainRef.current) mainRef.current.dataset.from = from.kind
       if (morph !== undefined) setMorphId(morph)
       setView(next)
     }

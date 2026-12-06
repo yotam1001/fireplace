@@ -31,7 +31,8 @@ const ICONS = {
   more: 'M6 12h.01M12 12h.01M18 12h.01',
   sort: 'M7 5v14M3.500 15.500L7 19l3.500-3.500M13 7h8M13 12h6M13 17h4',
   panel: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM9.500 4v16',
-  star: 'M12 4.200l2.350 4.900 5.350.700-3.900 3.750.950 5.350L12 16.300l-4.750 2.600.950-5.350-3.900-3.750 5.350-.700z',
+  // A star's weight sits in its upper arms: drawn a little low in its box so it looks centred.
+  star: 'M12 4.900l2.350 4.900 5.350.700-3.900 3.750.950 5.350L12 17l-4.750 2.600.950-5.350-3.900-3.750 5.350-.700z',
   stop: 'M7 7h10v10H7z',
   trophy: 'M8 4.500h8v4.500a4 4 0 0 1-8 0zM8 6H5.500v1.500A2.500 2.500 0 0 0 8 10M16 6h2.500v1.500A2.500 2.500 0 0 1 16 10M12 13v3.500M9 19.500h6M10 16.500h4v3h-4z',
   eye: 'M2.500 12s3.500-6.500 9.500-6.500S21.500 12 21.500 12s-3.500 6.500-9.500 6.500S2.500 12 2.500 12zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
@@ -51,6 +52,18 @@ const ICONS = {
 
 export type IconName = keyof typeof ICONS
 
+/** Icons whose drawing sits off the middle of their 24-unit box, moved so they look centred
+ *  (measured: the flame drew 1.5 units high, the back chevron 0.75 left...). The play triangle
+ *  is left alone: it is already drawn with its centroid in the middle, which is what looks centred. */
+const NUDGE: Partial<Record<IconName, string>> = {
+  flame: 'translate(0 1.5)',
+  heart: 'translate(0 -0.6)',
+  cloud: 'translate(0 0.45)',
+  monitor: 'translate(0 -0.5)',
+  back: 'translate(0.75 0)',
+  lock: 'translate(0 0.25)'
+}
+
 export function Icon({ name, size = 16, fill = false }: { name: IconName; size?: number; fill?: boolean }) {
   const filled = name === 'play' || name === 'stop' || fill
   return (
@@ -67,7 +80,7 @@ export function Icon({ name, size = 16, fill = false }: { name: IconName; size?:
       aria-hidden="true"
       focusable="false"
     >
-      <path d={ICONS[name]} />
+      <path d={ICONS[name]} transform={NUDGE[name]} />
     </svg>
   )
 }
