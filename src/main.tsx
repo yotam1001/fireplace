@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary, reportClientError } from './components/ErrorBoundary'
+import { installAppearance } from './lib/appearance'
 import { installGrain } from './lib/grain'
 import { installAwayPause } from './lib/motion'
 import './styles/tokens.css'
@@ -12,6 +13,12 @@ import './styles/saves.css'
 import './styles/badges.css'
 import './styles/achievements.css'
 import './styles/watch.css'
+import './styles/profile.css'
+import './styles/hearth.css'
+import './styles/themes.css'
+
+// The chosen theme goes on <html> before anything renders, so the window never flashes the default.
+installAppearance()
 
 async function start() {
   // In a plain browser during development there is no Rust backend, so a mock one answers instead.

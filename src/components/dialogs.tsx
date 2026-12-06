@@ -106,7 +106,7 @@ function SaveChoice(props: { suggestions: SaveSuggestion[] | null; ticked: boole
   const best = props.suggestions?.[0]
   if (props.suggestions === null) {
     return (
-      <span className="save-choice is-loading">
+      <span className="save-choice is-loading" role="status">
         <Spinner size={11} /> Looking for its saves…
       </span>
     )
@@ -445,6 +445,7 @@ export function ScanDialog(props: {
                         maxLength={200}
                         aria-label="Name"
                         aria-invalid={flagged}
+                        aria-describedby={missingName ? `scan-name-note-${i}` : undefined}
                         placeholder="Name this game to add it"
                       />
                       {row.alreadyInLibrary && (
@@ -474,7 +475,7 @@ export function ScanDialog(props: {
                     )}
                     {row.steamApp && !row.alreadyInLibrary && <SteamMatch app={row.steamApp} preview={preview} />}
                     {!row.alreadyInLibrary && <SaveChoice suggestions={row.suggestions} ticked={row.saveTicked} disabled={busy || !row.selected} onTick={(on) => update(i, { saveTicked: on })} />}
-                    {missingName && <span className={flagged ? 'field-error' : 'field-hint'}>{flagged ? 'This game needs a name before it can be added.' : 'No name could be worked out for this one. Type a name to add it.'}</span>}
+                    {missingName && <span id={`scan-name-note-${i}`} className={flagged ? 'field-error' : 'field-hint'}>{flagged ? 'This game needs a name before it can be added.' : 'No name could be worked out for this one. Type a name to add it.'}</span>}
                   </div>
                 </li>
               )
@@ -573,11 +574,11 @@ export function EditGameDialog(props: { game: Game; onClose: () => void }) {
             <Icon name="chevron" size={14} /> Launch profiles and a program to run first
           </summary>
           <div className="form launch-opts">
-            <div className="field" role="group" aria-label="Launch profiles">
+            <div className="field" role="group" aria-label="Launch profiles" aria-describedby="launch-profiles-hint">
               <span className="field-head">
                 <span className="field-label">Launch profiles</span>
               </span>
-              <span className="field-hint">Other ways to start this game (another executable, other arguments). Pick one from the arrow beside Play.</span>
+              <span className="field-hint" id="launch-profiles-hint">Other ways to start this game (another executable, other arguments). Pick one from the arrow beside Play.</span>
               {profiles.map((p, i) => {
                 const set = (patch: Partial<LaunchProfileInput>) => setProfiles((all) => all.map((x, j) => (j === i ? { ...x, ...patch } : x)))
                 return (

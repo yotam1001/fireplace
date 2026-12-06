@@ -1,0 +1,275 @@
+/* ---- the updater's fireplace (components/Hearth.tsx) -------------------------------------
+   --heat (0..1) sets how high the fire burns; it eases between values, so the fire climbs with
+   the download. */
+
+.hearth {
+  --heat: 0;
+  display: inline-block;
+  flex: none;
+  line-height: 0;
+}
+.hearth svg {
+  overflow: visible;
+}
+/* The fire's size is the progress: it rises far more than it widens, from a lick over the embers
+   at 0 to a full blaze at 1. */
+.hearth-flames {
+  transform: scale(calc(0.55 + var(--heat) * 0.45), calc(0.06 + var(--heat) * 0.94));
+  transition: transform 600ms var(--ease-out);
+}
+.hearth-glow {
+  opacity: calc(0.1 + var(--heat) * 0.9);
+  transition: opacity 700ms var(--ease-out);
+  animation: hearth-glow 2.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+.hearth-embers {
+  opacity: calc(0.35 + var(--heat) * 0.65);
+  animation: hearth-smoulder 3s ease-in-out infinite;
+}
+.hearth-tongue {
+  animation: hearth-flicker 1.1s ease-in-out infinite alternate;
+}
+.hearth-core {
+  opacity: calc(0.4 + var(--heat) * 0.6);
+}
+.hearth-sparks {
+  opacity: calc(var(--heat) * 1.4 - 0.45);
+  transition: opacity 700ms;
+}
+.hearth-spark {
+  animation: hearth-spark 2s ease-out infinite;
+  transform-box: fill-box;
+}
+
+/* checking: barely lit, slow */
+.hearth-checking .hearth-tongue {
+  animation-duration: 1.8s;
+}
+/* installing: the fire roars past the top of its box, fast, sparks everywhere */
+.hearth-installing .hearth-flames {
+  transform: scale(1.18);
+}
+.hearth-installing .hearth-tongue {
+  animation-duration: 0.55s;
+}
+.hearth-installing .hearth-spark {
+  animation-duration: 1.1s !important;
+}
+.hearth-installing .hearth-sparks {
+  opacity: 1;
+}
+
+@keyframes hearth-flicker {
+  0% {
+    transform: scale(1, 1) skewX(0deg);
+  }
+  30% {
+    transform: scale(0.94, 1.08) skewX(-3deg);
+  }
+  60% {
+    transform: scale(1.05, 0.93) skewX(2deg);
+  }
+  100% {
+    transform: scale(0.97, 1.12) skewX(-1deg);
+  }
+}
+@keyframes hearth-glow {
+  50% {
+    transform: scale(1.06, 1.1);
+  }
+}
+@keyframes hearth-smoulder {
+  50% {
+    opacity: calc(0.2 + var(--heat) * 0.5);
+  }
+}
+@keyframes hearth-spark {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(6px, -110px);
+    opacity: 0;
+  }
+}
+
+/* in Settings: the fire beside what it is doing */
+.update-hearth {
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r3);
+  background: radial-gradient(90% 120% at 12% 60%, rgb(var(--ember-rgb) / calc(0.06 + var(--heat, 0) * 0.14)), transparent 70%), rgb(var(--fg-rgb) / 0.03);
+}
+.update-hearth-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-hearth-text strong {
+  font-size: var(--fs-md);
+}
+.update-hearth-text .muted {
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 560px) {
+  .update-hearth {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+/* in the update notice, a small fire where the icon goes */
+.notice .hearth {
+  margin: -6px 0 0 -4px;
+}
+
+/* restarting to install: the whole window becomes the hearth */
+.hearth-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-takeover);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s5);
+  background: radial-gradient(60% 55% at 50% 58%, rgb(var(--ember-rgb) / 0.22), transparent 70%), rgb(var(--ink-0-rgb) / 0.92);
+  color: var(--text);
+  text-align: center;
+  animation: fade 260ms ease-out both;
+}
+.hearth-overlay p {
+  color: var(--text-2);
+}
+.hearth-overlay strong {
+  font: 600 var(--fs-xl) / 1.2 var(--font-display);
+}
+
+.is-away .hearth :is(.hearth-tongue, .hearth-glow, .hearth-embers, .hearth-spark) {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hearth :is(.hearth-tongue, .hearth-glow, .hearth-embers) {
+    animation: none !important;
+  }
+  .hearth-spark {
+    animation: none !important;
+    opacity: 0;
+  }
+}
+
+/* ---- the update button: a small fireplace at the foot of the sidebar, above "Add a game" ---- */
+/* It is always a dark hearth (in the light theme too), so the fire reads the same everywhere. In
+   the folded rail it is centred; in the full sidebar it lines up with the row icons. */
+.update-fab {
+  display: flex;
+  padding: 2px 2px 4px;
+  animation: fab-in 220ms var(--ease-out) backwards;
+}
+.is-collapsed .update-fab {
+  justify-content: center;
+  padding-inline: 0;
+}
+@keyframes fab-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.85);
+  }
+}
+.update-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0 0 3px;
+  border: 1.5px solid rgb(255 240 225 / 0.14);
+  border-radius: 50%;
+  background: radial-gradient(70% 60% at 50% 85%, #2a1d16, #141110 75%);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.45);
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out), border-color 160ms, box-shadow 160ms;
+}
+.update-btn:hover {
+  transform: translateY(-2px);
+}
+.update-btn:active {
+  transform: translateY(0) scale(0.95);
+}
+:root[data-corners='sharp'] .update-btn {
+  border-radius: 50%;
+}
+/* found, not downloaded: a warm rim that asks to be pressed */
+.update-btn.is-available {
+  border-color: rgb(var(--ember-rgb) / 0.55);
+}
+.update-btn.is-available:hover {
+  border-color: rgb(var(--ember-rgb) / 0.9);
+}
+/* downloading: the fire's size is the progress; the rim stays calm */
+.update-btn.is-downloading {
+  border-color: rgb(var(--ember-rgb) / 0.35);
+}
+.update-btn.is-waiting {
+  border-color: rgb(var(--ember-rgb) / 0.6);
+}
+/* ready: an ember rim and a breathing glow, so it is seen from across the room */
+.update-btn.is-ready {
+  border-color: var(--ember);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.45), 0 0 16px rgb(var(--ember-rgb) / 0.45);
+}
+/* The breathing glow is a still shadow on its own layer whose opacity moves: no repaint per frame. */
+.update-btn.is-ready::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  box-shadow: 0 0 28px rgb(var(--ember-rgb) / 0.75);
+  opacity: 0.3;
+  pointer-events: none;
+  animation: update-glow 2.6s ease-in-out infinite;
+}
+@keyframes update-glow {
+  50% {
+    opacity: 1;
+  }
+}
+.is-away .update-btn.is-ready::after {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-btn.is-ready::after {
+    animation: none;
+  }
+}
+
+/* Small fires (the update button): no halo spilling past the button, and sparks that stay close. */
+.hearth-compact .hearth-glow {
+  display: none;
+}
+.hearth-compact .hearth-spark {
+  animation-name: hearth-spark-short;
+}
+@keyframes hearth-spark-short {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(4px, -60px);
+    opacity: 0;
+  }
+}

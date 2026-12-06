@@ -1,6 +1,6 @@
 [package]
 name = "fireplace-core"
-version = "0.2.0"
+version = "0.2.1"
 description = "Library, scanning, backup and Drive logic for Fireplace. No UI or Tauri dependencies."
 edition = "2021"
 publish = false

@@ -64,7 +64,7 @@ function Card({ popup, leaving }: { popup: AchievementPopup; leaving: boolean })
         <strong className={`pop-title${progress ? ' is-one-line' : ''}`}>{title}</strong>
         {progress && (
           <span className="pop-foot">
-            <span className="pop-bar">
+            <span className="pop-bar" aria-hidden="true">
               <span style={{ width: `${Math.max(2, Math.min(100, (progress.current / progress.max) * 100))}%` }} />
             </span>
             <span className="pop-count">

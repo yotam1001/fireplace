@@ -73,7 +73,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: rgb(255 214 170 / 0.1);
+  background: rgb(var(--glow-rgb) / 0.1);
   pointer-events: none;
   animation: leave 1200ms 200ms ease-out both;
 }
@@ -104,8 +104,8 @@
 }
 /* Earned, but its icon is not to be had: a gold trophy, so it never reads as locked. */
 .ach-icon.is-unlocked:not(:has(img)) {
-  background: rgb(226 176 79 / 0.16);
-  color: #e2b04f;
+  background: rgb(var(--gold-rgb) / 0.16);
+  color: var(--gold);
 }
 .ach-icon img {
   width: 100%;
@@ -156,6 +156,7 @@
   color: var(--text-3);
   font-size: var(--fs-xs);
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .ach-when {
   color: var(--text-2);

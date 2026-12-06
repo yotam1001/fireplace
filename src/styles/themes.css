@@ -1,0 +1,700 @@
+/* Themes and looks, chosen under Settings > Appearance and set as attributes on <html> before the
+   first paint (lib/appearance.ts):
+     data-theme    hearth (tokens.css, no rule here) | midnight | forest | oled | paper
+     data-accent   ember (tokens.css) | brass | garnet | moss | lake | heather
+     data-density  comfortable (tokens.css) | compact
+     data-corners  rounded (tokens.css) | sharp
+   A theme swaps surfaces, text, hairlines and the meaning colours; an accent swaps the fire. Every
+   theme keeps body text (--text, --text-2, --text-3) at 4.5:1 or better on every surface, hover
+   tiles (--ink-4) included. The pop-up window never gets these attributes and stays Hearth. */
+
+/* ---- themes ------------------------------------------------------------------------ */
+
+/* Midnight: blue slate, cool and quiet. */
+:root[data-theme='midnight'],
+[data-preview-theme='midnight'] {
+  --ink-0: #090d14;
+  --ink-1: #0e141e;
+  --ink-2: #141c29;
+  --ink-3: #1b2537;
+  --ink-4: #26324a;
+  --ink-5: #364762;
+  --ink-0-rgb: 9 13 20;
+  --ink-1-rgb: 14 20 30;
+  --ink-3-rgb: 27 37 55;
+  --fg-rgb: 214 228 255;
+  --line: rgb(186 212 255 / 0.08);
+  --line-2: rgb(186 212 255 / 0.16);
+  --line-3: rgb(214 228 255 / 0.26);
+  --text: #edf1f7;
+  --text-2: #c2c9d5;
+  --text-3: #98a3b4;
+  --primary-fill: #e3e9f2;
+  --primary-fill-hover: #f6f8fc;
+  --on-primary: #111722;
+  --chart-1: #7d8797;
+}
+
+/* Forest: deep green, like a room lit by a fire in the woods. */
+:root[data-theme='forest'],
+[data-preview-theme='forest'] {
+  --ink-0: #080e0a;
+  --ink-1: #0d1610;
+  --ink-2: #132017;
+  --ink-3: #1b2c20;
+  --ink-4: #263b2d;
+  --ink-5: #365240;
+  --ink-0-rgb: 8 14 10;
+  --ink-1-rgb: 13 22 16;
+  --ink-3-rgb: 27 44 32;
+  --fg-rgb: 222 242 222;
+  --line: rgb(190 236 198 / 0.08);
+  --line-2: rgb(190 236 198 / 0.16);
+  --line-3: rgb(222 242 222 / 0.26);
+  --text: #eef2ea;
+  --text-2: #c5cec1;
+  --text-3: #9dab9a;
+  --primary-fill: #e4ebdf;
+  --primary-fill-hover: #f4f8f1;
+  --on-primary: #131a14;
+  --chart-1: #85907f;
+}
+
+/* Ember OLED: true black chrome, the art and the fire do all the colour. */
+:root[data-theme='oled'],
+[data-preview-theme='oled'] {
+  --ink-0: #000;
+  --ink-1: #000;
+  --ink-2: #0d0c0c;
+  --ink-3: #171615;
+  --ink-4: #24211f;
+  --ink-5: #36322f;
+  --ink-0-rgb: 0 0 0;
+  --ink-1-rgb: 0 0 0;
+  --ink-3-rgb: 23 22 21;
+  --text: #f4eee8;
+  --text-2: #cbc1b7;
+  --text-3: #a89d93;
+  --line: rgb(255 240 225 / 0.11);
+  --line-2: rgb(255 240 225 / 0.18);
+  --line-3: rgb(255 240 225 / 0.3);
+}
+
+/* Paper: a warm light theme. Surfaces get lighter as they rise (page, then cards), hover tiles get
+   darker; washes and hairlines are brown ink instead of firelight. */
+:root[data-theme='paper'],
+[data-preview-theme='paper'] {
+  color-scheme: light;
+  --ink-0: #ede7dd;
+  --ink-1: #f6f2eb;
+  --ink-2: #fffdf9;
+  --ink-3: #e8e1d6;
+  --ink-4: #ddd4c7;
+  --ink-5: #c6bbb0;
+  --ink-0-rgb: 237 231 221;
+  --ink-1-rgb: 246 242 235;
+  --ink-3-rgb: 232 225 214;
+  --on-warn: #fffdf9;
+  --fg-rgb: 70 48 28;
+  --line: rgb(70 48 28 / 0.11);
+  --line-2: rgb(70 48 28 / 0.19);
+  --line-3: rgb(70 48 28 / 0.34);
+  --text: #1e1915;
+  --text-2: #463e37;
+  --text-3: #655a51;
+  --amber: #9a420a;
+  --glow: #7f3306;
+  --amber-rgb: 154 66 10;
+  --glow-rgb: 127 51 6;
+  --ok: #2c6e32;
+  --warn: #7f5300;
+  --err: #b0281c;
+  --info: #1c5a97;
+  --ok-rgb: 44 110 50;
+  --warn-rgb: 127 83 0;
+  --err-rgb: 176 40 28;
+  --info-rgb: 28 90 151;
+  --gold: #7a560f;
+  --gold-rgb: 122 86 15;
+  --gold-text: #7a560f;
+  --ring-hover: rgb(70 48 28 / 0.4);
+  --primary-fill: #2a231e;
+  --primary-fill-hover: #3d342d;
+  --on-primary: #f8f3ec;
+  --chart-1: #8a8076;
+  --chart-1-active: #d2581f;
+  --e1: 0 1px 2px rgb(60 40 20 / 0.1), 0 2px 8px rgb(60 40 20 / 0.06);
+  --e2: 0 2px 4px rgb(60 40 20 / 0.1), 0 10px 28px -6px rgb(60 40 20 / 0.18);
+  --e3: 0 4px 10px rgb(60 40 20 / 0.12), 0 30px 70px -10px rgb(60 40 20 / 0.28);
+}
+/* Fills of the fire, deep enough to hold 3:1 against the page, with white on them. Only the window
+   itself: the Paper preview card takes the deep shade of whichever accent is chosen (below). */
+:root[data-theme='paper'] {
+  --ember: #c2481a;
+  --ember-rgb: 194 72 26;
+  --on-fire: #fff;
+  --on-fire-rgb: 255 255 255;
+}
+/* Things that sit on artwork (a cover, a banner) keep the dark look in the light theme: their
+   scrims stay dark, so their words must stay light. */
+:root[data-theme='paper'] :is(.game-hero, .cover-poster, .card-flag, .card-alert, .card-star, .tile-shade, .hero-cover-hint, .match-busy, .cover-seal, .thumb, .backdrop, .tile-open) {
+  --text: #f4eee8;
+  --text-2: #cbc1b7;
+  --text-3: #b5aaa0;
+  --amber: #f5a64a;
+  --glow: #ffd9a3;
+  --amber-rgb: 245 166 74;
+  --glow-rgb: 255 217 163;
+  --fg-rgb: 255 240 225;
+  --line: rgb(255 240 225 / 0.07);
+  --line-2: rgb(255 240 225 / 0.14);
+  --line-3: rgb(255 240 225 / 0.26);
+  --gold-text: #f6d68a;
+  --warn: #f2bf5e;
+  --err: #ff8b7a;
+  --ink-0-rgb: 14 13 13;
+  --ink-1-rgb: 20 19 19;
+  --ink-3-rgb: 36 34 33;
+}
+/* Redefining --text does not recolour words that inherit `color`, so the containers set it again. */
+:root[data-theme='paper'] :is(.tile-open, .game-hero) {
+  color: var(--text);
+}
+/* The banner behind a game page is a dark photographic plate down to its edge (a fade from dark
+   into paper leaves a grey fog behind the title); the plate is dark before the art arrives too. */
+:root[data-theme='paper'] .game-hero {
+  background: #141313;
+}
+:root[data-theme='paper'] .game .backdrop-grade {
+  background:
+    linear-gradient(180deg, rgb(14 13 13 / 0.34) 0%, transparent 24%, transparent 46%, rgb(14 13 13 / 0.84) 100%),
+    linear-gradient(90deg, rgb(14 13 13 / 0.76) 0%, rgb(14 13 13 / 0.32) 38%, transparent 66%);
+}
+/* ...but the game page's controls under the banner are page surfaces again. */
+:root[data-theme='paper'] .game-hero :is(.actionbar, .menu, .popover) {
+  --text: #1e1915;
+  --text-2: #463e37;
+  --text-3: #655a51;
+  --amber: #9a420a;
+  --glow: #7f3306;
+  --amber-rgb: 154 66 10;
+  --glow-rgb: 127 51 6;
+  --fg-rgb: 70 48 28;
+  --line: rgb(70 48 28 / 0.11);
+  --line-2: rgb(70 48 28 / 0.19);
+  --line-3: rgb(70 48 28 / 0.34);
+  --gold-text: #7a560f;
+  --ink-0-rgb: 233 227 217;
+  --ink-1-rgb: 245 241 234;
+  --ink-3-rgb: 238 232 223;
+}
+
+/* The Appearance cards preview every theme at once, whatever the window's own theme is; Hearth's
+   values (tokens.css) are repeated here for its card. */
+[data-preview-theme='hearth'] {
+  --ink-0: #0e0d0d;
+  --ink-1: #141313;
+  --ink-2: #1b1a19;
+  --ink-3: #242221;
+  --ink-4: #312e2c;
+  --line: rgb(255 240 225 / 0.07);
+  --line-2: rgb(255 240 225 / 0.14);
+  --text: #f4eee8;
+  --text-2: #cbc1b7;
+  --text-3: #a89d93;
+}
+
+/* ---- accents ----------------------------------------------------------------------- */
+/* --ember fills (Play, switches, progress) with --on-fire on it; --amber and --glow are words. */
+
+:root[data-accent='brass'],
+[data-preview-accent='brass'] {
+  --ember: #d9a441;
+  --amber: #e8c06a;
+  --glow: #f6e0a8;
+  --on-fire: #1f1604;
+  --ember-rgb: 217 164 65;
+  --amber-rgb: 232 192 106;
+  --glow-rgb: 246 224 168;
+  --on-fire-rgb: 31 22 4;
+  --chart-1-active: #e8b65a;
+  --tint: 217 164 65;
+}
+:root[data-accent='garnet'],
+[data-preview-accent='garnet'] {
+  --ember: #e0556a;
+  --amber: #f08a98;
+  --glow: #ffd0d6;
+  --on-fire: #22070c;
+  --ember-rgb: 224 85 106;
+  --amber-rgb: 240 138 152;
+  --glow-rgb: 255 208 214;
+  --on-fire-rgb: 34 7 12;
+  --chart-1-active: #ea7385;
+  --tint: 224 85 106;
+}
+:root[data-accent='moss'],
+[data-preview-accent='moss'] {
+  --ember: #7fb37a;
+  --amber: #a6cf9a;
+  --glow: #d6ecc9;
+  --on-fire: #0c1a0b;
+  --ember-rgb: 127 179 122;
+  --amber-rgb: 166 207 154;
+  --glow-rgb: 214 236 201;
+  --on-fire-rgb: 12 26 11;
+  --chart-1-active: #93c48c;
+  --tint: 127 179 122;
+}
+:root[data-accent='lake'],
+[data-preview-accent='lake'] {
+  --ember: #5b9bd8;
+  --amber: #8fbbe6;
+  --glow: #cfe3f6;
+  --on-fire: #06121f;
+  --ember-rgb: 91 155 216;
+  --amber-rgb: 143 187 230;
+  --glow-rgb: 207 227 246;
+  --on-fire-rgb: 6 18 31;
+  --chart-1-active: #74ade2;
+  --tint: 91 155 216;
+}
+:root[data-accent='heather'],
+[data-preview-accent='heather'] {
+  --ember: #9b83d9;
+  --amber: #b9a6ea;
+  --glow: #e1d8f8;
+  --on-fire: #110a22;
+  --ember-rgb: 155 131 217;
+  --amber-rgb: 185 166 234;
+  --glow-rgb: 225 216 248;
+  --on-fire-rgb: 17 10 34;
+  --chart-1-active: #ad98e3;
+  --tint: 155 131 217;
+}
+
+[data-preview-accent='ember'] {
+  --ember: #f26a2e;
+  --amber: #f5a64a;
+  --glow: #ffd9a3;
+  --on-fire: #1d0c04;
+}
+
+/* On paper the words of each accent darken to read on light surfaces. */
+:root[data-theme='paper'][data-accent='brass'] {
+  --on-fire: #fff;
+  --on-fire-rgb: 255 255 255;
+  --ember: #8a6512;
+  --ember-rgb: 138 101 18;
+  --tint: 138 101 18;
+  --amber: #76560b;
+  --glow: #5e4407;
+  --amber-rgb: 118 86 11;
+  --glow-rgb: 94 68 7;
+  --chart-1-active: #b98a26;
+}
+:root[data-theme='paper'][data-accent='garnet'] {
+  --on-fire: #fff;
+  --on-fire-rgb: 255 255 255;
+  --ember: #b8344b;
+  --ember-rgb: 184 52 75;
+  --tint: 184 52 75;
+  --amber: #a8283c;
+  --glow: #7f1a2b;
+  --amber-rgb: 168 40 60;
+  --glow-rgb: 127 26 43;
+  --chart-1-active: #c9405a;
+}
+:root[data-theme='paper'][data-accent='moss'] {
+  --on-fire: #fff;
+  --on-fire-rgb: 255 255 255;
+  --ember: #3f7a39;
+  --ember-rgb: 63 122 57;
+  --tint: 63 122 57;
+  --amber: #386932;
+  --glow: #2b5326;
+  --amber-rgb: 56 105 50;
+  --glow-rgb: 43 83 38;
+  --chart-1-active: #4f8a48;
+}
+:root[data-theme='paper'][data-accent='lake'] {
+  --on-fire: #fff;
+  --on-fire-rgb: 255 255 255;
+  --ember: #2f6faa;
+  --ember-rgb: 47 111 170;
+  --tint: 47 111 170;
+  --amber: #1f5b94;
+  --glow: #154372;
+  --amber-rgb: 31 91 148;
+  --glow-rgb: 21 67 114;
+  --chart-1-active: #3a7dc0;
+}
+:root[data-theme='paper'][data-accent='heather'] {
+  --on-fire: #fff;
+  --on-fire-rgb: 255 255 255;
+  --ember: #6f52b8;
+  --ember-rgb: 111 82 184;
+  --tint: 111 82 184;
+  --amber: #5b3fa6;
+  --glow: #452d84;
+  --amber-rgb: 91 63 166;
+  --glow-rgb: 69 45 132;
+  --chart-1-active: #7a5fc6;
+}
+/* Words on artwork in the light theme use the accent's dark-theme shades. */
+:root[data-theme='paper'][data-accent='brass'] :is(.game-hero, .cover-poster, .card-flag, .card-alert, .card-star, .tile-shade, .hero-cover-hint, .match-busy, .cover-seal, .thumb, .backdrop, .tile-open) {
+  --amber: #e8c06a;
+  --glow: #f6e0a8;
+}
+:root[data-theme='paper'][data-accent='garnet'] :is(.game-hero, .cover-poster, .card-flag, .card-alert, .card-star, .tile-shade, .hero-cover-hint, .match-busy, .cover-seal, .thumb, .backdrop, .tile-open) {
+  --amber: #f08a98;
+  --glow: #ffd0d6;
+}
+:root[data-theme='paper'][data-accent='moss'] :is(.game-hero, .cover-poster, .card-flag, .card-alert, .card-star, .tile-shade, .hero-cover-hint, .match-busy, .cover-seal, .thumb, .backdrop, .tile-open) {
+  --amber: #a6cf9a;
+  --glow: #d6ecc9;
+}
+:root[data-theme='paper'][data-accent='lake'] :is(.game-hero, .cover-poster, .card-flag, .card-alert, .card-star, .tile-shade, .hero-cover-hint, .match-busy, .cover-seal, .thumb, .backdrop, .tile-open) {
+  --amber: #8fbbe6;
+  --glow: #cfe3f6;
+}
+:root[data-theme='paper'][data-accent='heather'] :is(.game-hero, .cover-poster, .card-flag, .card-alert, .card-star, .tile-shade, .hero-cover-hint, .match-busy, .cover-seal, .thumb, .backdrop, .tile-open) {
+  --amber: #b9a6ea;
+  --glow: #e1d8f8;
+}
+
+/* ---- density ----------------------------------------------------------------------- */
+/* Compact: tighter spacing, slightly smaller words and controls, a narrower sidebar. Covers keep
+   their own size control in the library. */
+:root[data-density='compact'] {
+  --s3: 10px;
+  --s4: 12px;
+  --s5: 18px;
+  --s6: 24px;
+  --s7: 36px;
+  --s8: 52px;
+  --pad: clamp(12px, 2cqi, 32px);
+  --fs-base: 13px;
+  --fs-md: 15px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+  --fs-2xl: 34px;
+  --rail-w: 236px;
+}
+:root[data-density='compact'] :is(.btn, .btn-quiet) {
+  min-height: 28px;
+  padding-inline: 12px;
+}
+:root[data-density='compact'] .btn-large {
+  min-height: 34px;
+}
+
+/* ---- corners ----------------------------------------------------------------------- */
+/* Sharp: a printed, squared-off look. Round things (avatars, switches, dots) stay round. */
+:root[data-corners='sharp'] {
+  --r1: 2px;
+  --r2: 3px;
+  --r3: 4px;
+  --r4: 6px;
+}
+:root[data-corners='sharp'] :is(.btn-play, .actionbar .btn-play, .toast, .icon-btn-small) {
+  border-radius: var(--r2);
+}
+
+/* ---- Settings > Appearance --------------------------------------------------------- */
+
+.theme-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--s3);
+}
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s2) var(--s2) var(--s3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r3);
+  background: var(--ink-1);
+  text-align: left;
+  transition: border-color 140ms, background-color 140ms, transform 90ms var(--ease-out);
+}
+.theme-card:hover:not([aria-checked='true']) {
+  border-color: var(--line-3);
+}
+.theme-card[aria-checked='true'] {
+  border-color: var(--ember);
+  box-shadow: 0 0 0 1px var(--ember);
+  background: var(--ink-3);
+}
+.theme-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-inline: var(--s1) 28px;
+}
+.theme-card-text small {
+  color: var(--text-3);
+  line-height: 1.4;
+}
+.theme-card > .choice-mark {
+  position: absolute;
+  right: var(--s3);
+  bottom: var(--s3);
+}
+.theme-card[aria-checked='true'] .choice-mark {
+  border: 5px solid var(--ember);
+  background: var(--ink-0);
+}
+
+/* The little window: a sidebar, a heading, three covers and an action bar with Play, drawn in the
+   theme's own tokens (data-preview-theme above). */
+.theme-preview {
+  display: flex;
+  height: 96px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r2);
+  background: var(--ink-1);
+}
+.tp-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 30%;
+  padding: 10px 8px;
+  background: var(--ink-0);
+  border-right: 1px solid var(--line);
+}
+.tp-line {
+  display: block;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--text-3);
+  opacity: 0.55;
+}
+.tp-line:nth-child(2) {
+  width: 80%;
+}
+.tp-line:nth-child(3) {
+  width: 64%;
+}
+.tp-line-on {
+  background: var(--text);
+  opacity: 1;
+}
+.tp-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+}
+.tp-title {
+  display: block;
+  width: 46%;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--text);
+}
+.tp-cards {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+}
+.tp-card {
+  flex: 1;
+  border-radius: 3px;
+  background: var(--ink-3);
+  border: 1px solid var(--line);
+}
+.tp-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 4px;
+  background: var(--ink-2);
+  border: 1px solid var(--line-2);
+}
+.tp-bar .tp-line {
+  flex: 1;
+  width: auto;
+}
+.tp-play {
+  width: 26px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--ember);
+}
+
+.look-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+}
+.look-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.look-row small {
+  color: var(--text-3);
+  line-height: 1.4;
+}
+.accent-swatches {
+  display: flex;
+  gap: 10px;
+}
+.accent-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--ember) padding-box;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.18);
+  transition: transform 120ms var(--ease-out), border-color 120ms;
+}
+.accent-swatch:hover {
+  transform: scale(1.08);
+}
+.accent-swatch[aria-checked='true'] {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.seg-choice {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--r2);
+  background: var(--ink-1);
+  border: 1px solid var(--line-2);
+}
+.seg-choice > button {
+  min-height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: calc(var(--r2) - 2px);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 600;
+  transition: background-color 120ms, color 120ms;
+}
+.seg-choice > button:hover:not([aria-checked='true']) {
+  color: var(--text);
+}
+.seg-choice > button[aria-checked='true'] {
+  background: var(--ink-4);
+  color: var(--text);
+  box-shadow: var(--e1);
+}
+
+/* ---- council refinements ------------------------------------------------------------ */
+
+/* Paper: the selected row is a raised sheet, inputs are writing paper, the switch knob is light. */
+:root[data-theme='paper'] :is(.nav-item.is-active, .game-row.is-active) {
+  background: var(--ink-2);
+  box-shadow: var(--e1);
+}
+:root[data-theme='paper'] :is(input[type='text'], input[type='password'], input[type='number'], select) {
+  background: var(--ink-2);
+}
+:root[data-theme='paper'] .switch::after {
+  background: #fffdf9;
+  box-shadow: 0 1px 2px rgb(60 40 20 / 0.28);
+}
+:root[data-theme='paper'] input[type='checkbox']:not(.switch):checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.3l2.700 2.700L10 3.500' fill='none' stroke='%23fffdf9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+:root[data-theme='paper'] .steps > li.is-done::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.3l2.700 2.700L10 3.500' fill='none' stroke='%232c6e32' stroke-width='1.800' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+/* Midnight and Forest hover rings take the theme's own light. */
+:root[data-theme='midnight'] {
+  --ring-hover: rgb(214 228 255 / 0.45);
+}
+:root[data-theme='forest'] {
+  --ring-hover: rgb(222 242 222 / 0.45);
+}
+
+/* Sharp corners reach the small chrome too (round things such as avatars and dots stay round). */
+:root[data-corners='sharp'] :is(.chip, .count, .bg-activity-btn, .perfect-badge, .search, .menu-item, .game-row, .filter) {
+  border-radius: var(--r1);
+}
+
+/* Paper's fills (the deep shade of each accent) reach its preview card and, under Paper, the
+   accent swatches, so what is shown in Settings is what is applied. */
+[data-preview-theme='paper'] {
+  --ember: #c2481a;
+  --on-fire: #fff;
+}
+:root[data-theme='paper'] [data-preview-accent='ember'] {
+  --ember: #c2481a;
+  --on-fire: #fff;
+}
+:root[data-accent='brass'] [data-preview-theme='paper'] {
+  --ember: #8a6512;
+}
+:root[data-theme='paper'] [data-preview-accent='brass'] {
+  --ember: #8a6512;
+  --on-fire: #fff;
+}
+:root[data-accent='garnet'] [data-preview-theme='paper'] {
+  --ember: #b8344b;
+}
+:root[data-theme='paper'] [data-preview-accent='garnet'] {
+  --ember: #b8344b;
+  --on-fire: #fff;
+}
+:root[data-accent='moss'] [data-preview-theme='paper'] {
+  --ember: #3f7a39;
+}
+:root[data-theme='paper'] [data-preview-accent='moss'] {
+  --ember: #3f7a39;
+  --on-fire: #fff;
+}
+:root[data-accent='lake'] [data-preview-theme='paper'] {
+  --ember: #2f6faa;
+}
+:root[data-theme='paper'] [data-preview-accent='lake'] {
+  --ember: #2f6faa;
+  --on-fire: #fff;
+}
+:root[data-accent='heather'] [data-preview-theme='paper'] {
+  --ember: #6f52b8;
+}
+:root[data-theme='paper'] [data-preview-accent='heather'] {
+  --ember: #6f52b8;
+  --on-fire: #fff;
+}
+
+/* ...and the other themes' preview cards keep their own (bright) fills while the window is Paper. */
+:root[data-theme='paper'] [data-preview-theme]:not([data-preview-theme='paper']) {
+  --ember: #f26a2e;
+  --on-fire: #1d0c04;
+}
+:root[data-theme='paper'][data-accent='brass'] [data-preview-theme]:not([data-preview-theme='paper']) {
+  --ember: #d9a441;
+  --on-fire: #1f1604;
+}
+:root[data-theme='paper'][data-accent='garnet'] [data-preview-theme]:not([data-preview-theme='paper']) {
+  --ember: #e0556a;
+  --on-fire: #22070c;
+}
+:root[data-theme='paper'][data-accent='moss'] [data-preview-theme]:not([data-preview-theme='paper']) {
+  --ember: #7fb37a;
+  --on-fire: #0c1a0b;
+}
+:root[data-theme='paper'][data-accent='lake'] [data-preview-theme]:not([data-preview-theme='paper']) {
+  --ember: #5b9bd8;
+  --on-fire: #06121f;
+}
+:root[data-theme='paper'][data-accent='heather'] [data-preview-theme]:not([data-preview-theme='paper']) {
+  --ember: #9b83d9;
+  --on-fire: #110a22;
+}

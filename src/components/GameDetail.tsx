@@ -256,7 +256,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           {!hasBanner && (
             <button className="hero-cover" onClick={() => actions.artwork(game)} aria-label="Change the artwork" title="Change the artwork">
               {/* The name is set in type beside the cover, so the generated cover goes without it here. */}
-              <Cover game={game} plain style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
+              <Cover game={game} plain eager style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
               <span className="hero-cover-hint" aria-hidden="true">
                 <Icon name="image" /> Change artwork
               </span>
@@ -287,7 +287,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
             <div>
               <dt>Achievements</dt>
               <dd>
-                <button className="fact-link" onClick={() => setTab('achievements')} title={shownAchievements.earnedBefore ? EARNED_BEFORE : 'Show the achievements'}>
+                <button className="fact-link" onClick={() => setTab('achievements')} title={shownAchievements.earnedBefore ? EARNED_BEFORE : 'Show the achievements'} aria-label={`${shownAchievements.unlocked} of ${shownAchievements.total} achievements: show them`}>
                   {shownAchievements.unlocked}/{shownAchievements.total}
                   <span className="fact-meter" aria-hidden="true">
                     <span style={{ width: `${shownAchievements.percent}%` }} />
@@ -364,7 +364,7 @@ export function GameDetail({ game, state, morph, onBack, onOpenSettings, restore
           <button key={key} role="tab" id={`tab-${key}`} className="tab" aria-selected={tab === key} aria-controls={`panel-${key}`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}>
             {label}
             {/* A dot only when the saves need something; the achievement count is already in the action bar. */}
-            {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} />}
+            {key === 'saves' && (health.tone === 'warn' || health.tone === 'error') && <span className={`tab-dot tab-dot-${health.tone}`} title={health.label} role="img" aria-label={health.label} />}
           </button>
         ))}
         <TabIndicator selected={tab} line inset={10} />

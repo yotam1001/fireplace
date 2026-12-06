@@ -37,7 +37,7 @@
   margin-top: var(--s2);
   padding: 4px 12px 4px 5px;
   border-radius: 999px;
-  background: rgb(20 19 19 / 0.72);
+  background: rgb(var(--ink-1-rgb) / 0.72);
   border: 1px solid var(--line-2);
   color: var(--text);
   width: fit-content;
@@ -49,7 +49,7 @@
   font-size: var(--fs-sm);
 }
 .perfect-badge-text strong {
-  color: #f6d68a;
+  color: var(--gold-text);
   letter-spacing: 0.02em;
 }
 .perfect-badge-text span {

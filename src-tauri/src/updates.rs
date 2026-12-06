@@ -116,6 +116,9 @@ pub struct Updates {
     ctx: Arc<AppCtx>,
     endpoint: Option<Url>,
     inner: Mutex<Inner>,
+    /// A newer version that was found but not downloaded yet: it is downloaded only when the
+    /// user asks (`download`).
+    found: Mutex<Option<Update>>,
     /// The verified installer, kept in memory until it is installed.
     ready: Mutex<Option<(Update, Vec<u8>)>>,
     /// A check (and the download that may follow) is under way.
@@ -126,7 +129,7 @@ pub struct Updates {
 impl Updates {
     pub fn new(app: AppHandle, ctx: Arc<AppCtx>, endpoint: Option<Url>) -> Arc<Self> {
         let log_file = ctx.data_dir().join("updates.log");
-        let updates = Arc::new(Updates { app, ctx, endpoint, inner: Mutex::default(), ready: Mutex::new(None), working: AtomicBool::new(false), log_file });
+        let updates = Arc::new(Updates { app, ctx, endpoint, inner: Mutex::default(), found: Mutex::new(None), ready: Mutex::new(None), working: AtomicBool::new(false), log_file });
         if let Some(url) = &updates.endpoint {
             updates.log(&format!("using the test update endpoint {url}"));
         }
@@ -200,8 +203,8 @@ impl Updates {
         self.ctx.snapshot_settings().auto_update_check
     }
 
-    /// Ask the endpoint for a newer version; if there is one, download and verify it.
-    /// Returns once both are done (or failed). Never installs anything.
+    /// Ask the endpoint for a newer version and remember it. Nothing is downloaded: the user
+    /// starts that (`download`). Never installs anything.
     pub async fn check(self: Arc<Self>) -> UpdateStatus {
         if self.working.swap(true, Ordering::SeqCst) {
             return self.status();
@@ -211,7 +214,7 @@ impl Updates {
             inner.checking = true;
         }
         self.emit();
-        let outcome = self.check_and_download().await;
+        let outcome = self.check_only().await;
         {
             let mut inner = self.inner.lock().unwrap();
             inner.checking = false;
@@ -223,7 +226,22 @@ impl Updates {
         self.status()
     }
 
-    async fn check_and_download(&self) -> Result<(), String> {
+    /// Download and verify the update that was found, when the user asks for it. Returns once
+    /// that is done (or failed). Never installs anything.
+    pub async fn download(self: Arc<Self>) -> UpdateStatus {
+        if self.working.swap(true, Ordering::SeqCst) {
+            return self.status();
+        }
+        let outcome = self.download_found().await;
+        if let Err(why) = outcome {
+            self.inner.lock().unwrap().error = Some(why);
+        }
+        self.working.store(false, Ordering::SeqCst);
+        self.emit();
+        self.status()
+    }
+
+    async fn check_only(&self) -> Result<(), String> {
         let mut builder = self.app.updater_builder().timeout(REQUEST_TIMEOUT);
         if let Some(url) = &self.endpoint {
             builder = builder.endpoints(vec![url.clone()]).map_err(|e| self.failed("check", &e))?;
@@ -234,6 +252,7 @@ impl Updates {
             Ok(None) => {
                 // Up to date. Anything found earlier has been withdrawn, or was installed.
                 self.ready.lock().unwrap().take();
+                self.found.lock().unwrap().take();
                 let mut inner = self.inner.lock().unwrap();
                 inner.available = None;
                 inner.download = DownloadState::None;
@@ -253,15 +272,36 @@ impl Updates {
             notes: update.body.clone().unwrap_or_default().trim().to_string(),
             date: update.raw_json.get("pub_date").and_then(|d| d.as_str()).map(str::to_string),
         };
-        self.log(&format!("found {} (running {}), downloading", available.version, self.current_version()));
+        // Already found and waiting for the user: keep it as it is.
+        if self.found.lock().unwrap().as_ref().is_some_and(|found| found.version == update.version) {
+            return Ok(());
+        }
+        self.log(&format!("found {} (running {}), waiting for the user to download it", available.version, self.current_version()));
         {
             let mut inner = self.inner.lock().unwrap();
             inner.available = Some(available);
+            inner.download = DownloadState::None;
+            inner.downloaded = 0;
+            inner.total = 0;
+            inner.install_when_idle = false;
+        }
+        self.ready.lock().unwrap().take();
+        *self.found.lock().unwrap() = Some(update);
+        Ok(())
+    }
+
+    async fn download_found(&self) -> Result<(), String> {
+        let Some(update) = self.found.lock().unwrap().clone() else {
+            return Err("There is no update to download. Check for updates first.".into());
+        };
+        self.log(&format!("downloading {}", update.version));
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.error = None;
             inner.download = DownloadState::Downloading;
             inner.downloaded = 0;
             inner.total = 0;
         }
-        self.ready.lock().unwrap().take();
         self.emit();
 
         let mut last_emit: Option<Instant> = None;
@@ -286,14 +326,17 @@ impl Updates {
         match downloaded {
             Ok(bytes) => {
                 self.log(&format!("downloaded {} ({} bytes), signature verified", update.version, bytes.len()));
+                self.found.lock().unwrap().take();
                 *self.ready.lock().unwrap() = Some((update, bytes));
                 self.inner.lock().unwrap().download = DownloadState::Ready;
                 Ok(())
             }
             Err(e) => {
+                // The update stays found, so the user can try the download again.
                 let mut inner = self.inner.lock().unwrap();
                 inner.download = DownloadState::None;
-                inner.available = None;
+                inner.downloaded = 0;
+                inner.total = 0;
                 inner.install_when_idle = false;
                 drop(inner);
                 Err(self.failed("download", &e))

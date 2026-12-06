@@ -282,10 +282,17 @@ pub fn get_update_status(app: AppHandle) -> UpdateStatus {
     updates(&app).status()
 }
 
-/// Look for a newer version now (and download it if there is one). Never installs.
+/// Look for a newer version now. Nothing is downloaded until the user asks (`download_update`); never installs.
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle) -> UpdateStatus {
     updates(&app).check().await
+}
+
+/// Download the update a check found (the user starts it). Resolves when the download has
+/// finished or failed; progress arrives as `update-changed` events meanwhile.
+#[tauri::command]
+pub async fn download_update(app: AppHandle) -> UpdateStatus {
+    updates(&app).download().await
 }
 
 /// Install the downloaded update, which restarts Fireplace. Refused with the reason while

@@ -55,6 +55,7 @@ export function updateSummary(status: UpdateStatus): { tone: 'ok' | 'info' | 'wa
   if (status.checking && status.download !== 'downloading') return { tone: 'info', text: 'Checking…' }
   if (status.download === 'downloading' && status.available) return { tone: 'info', text: `Downloading ${status.available.version}` }
   if (status.download === 'ready' && status.available) return { tone: 'quiet', text: `${status.available.version} ready to install` }
+  if (status.available) return { tone: 'info', text: `${status.available.version} available` }
   if (status.error) return { tone: 'quiet', text: 'Could not check' }
   if (status.lastChecked) return { tone: 'ok', text: 'Up to date' }
   return { tone: 'quiet', text: 'Not checked yet' }

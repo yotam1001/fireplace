@@ -90,6 +90,8 @@ export const api = {
   onUpdateChanged: (handler: (status: UpdateStatus) => void) => listen<UpdateStatus>('update-changed', (e) => handler(e.payload)),
   /** Look for a newer version now, and download it if there is one. Never installs. Failures are in `error`, not a rejection. */
   checkForUpdates: () => invoke<UpdateStatus>('check_for_updates'),
+  /** Download the update a check found. Only ever started by the user. */
+  downloadUpdate: () => invoke<UpdateStatus>('download_update'),
   /**
    * Install the downloaded update; Fireplace closes and the new version starts. Rejects with the reason while a game
    * runs or a backup, restore or upload is in flight, unless `whenIdle`: then it installs by itself once that is done.

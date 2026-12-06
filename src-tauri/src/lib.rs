@@ -237,6 +237,7 @@ pub fn run() {
             commands::disconnect_drive,
             commands::get_update_status,
             commands::check_for_updates,
+            commands::download_update,
             commands::install_update,
             commands::cancel_update_when_idle,
             commands::get_diagnostics,

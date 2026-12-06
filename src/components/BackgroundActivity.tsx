@@ -177,7 +177,7 @@ function ActiveRow({ game, state, where, onOpen }: { game: Game; state: AppState
           <span className="bg-activity-name">{game.name}</span>
           <span className="bg-activity-meta">{label}</span>
           <span className={`bg-activity-bar${fraction === null ? ' is-indeterminate' : ''}`} aria-hidden="true">
-            <span style={fraction === null ? undefined : { width: `${Math.round(fraction * 100)}%` }} />
+            <span style={fraction === null ? undefined : { transform: `scaleX(${fraction})` }} />
           </span>
         </span>
         {fraction !== null ? <span className="bg-activity-pct">{Math.round(fraction * 100)}%</span> : <Spinner size={13} />}

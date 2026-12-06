@@ -36,6 +36,8 @@ describe('update summary', () => {
   it('describes each state in a few words', () => {
     expect(updateSummary(base).text).toBe('Not checked yet')
     expect(updateSummary({ ...base, lastChecked: '2026-12-04T10:00:00Z' })).toEqual({ tone: 'ok', text: 'Up to date' })
+    // Found but not downloaded: waits for the player.
+    expect(updateSummary({ ...base, available: { version: '0.3.0', notes: '', date: null } })).toEqual({ tone: 'info', text: '0.3.0 available' })
     expect(updateSummary({ ...base, lastChecked: '2026-12-04T10:00:00Z', error: 'offline' }).text).toBe('Could not check')
     expect(updateSummary({ ...base, checking: true }).tone).toBe('info')
     expect(updateSummary({ ...ready, download: 'downloading' }).text).toBe('Downloading 0.1.2')

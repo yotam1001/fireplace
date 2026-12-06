@@ -68,6 +68,55 @@ export function pruneCoverCache(games: readonly Game[]): void {
   }
 }
 
+/**
+ * True when `src` had already loaded when the component first showed it. Such an image is drawn at
+ * once, with no fade: it is in the cache, and a fade from nothing would make a cover (or a game
+ * page's banner) blink, which is worst in the middle of the cover-to-page morph.
+ */
+function useInstant(src: string | null): boolean {
+  const first = useRef(isLoaded(src) ? src : null)
+  return src !== null && src === first.current
+}
+
+/** The class an image arrives with: developing in (late art), fading in, or none (already loaded). */
+function arrival(late: boolean, instant: boolean): string {
+  return late ? 'art-reveal' : instant ? '' : 'art-in'
+}
+
+/** Loads and decodes `src` (once), and remembers that it loaded. */
+const warming = new Map<string, Promise<void>>()
+function warm(src: string): Promise<void> {
+  if (isLoaded(src) || isBroken(src)) return Promise.resolve()
+  let p = warming.get(src)
+  if (!p) {
+    const img = new Image()
+    img.src = src
+    p = img.decode().then(
+      () => note(src, 'ok'),
+      () => undefined // A failure is left for the real <img> to find and report.
+    )
+    p.finally(() => warming.delete(src))
+    warming.set(src, p)
+  }
+  return p
+}
+
+/**
+ * Gets the art at the top of a game's page ready before the page is shown: its banner (or its cover
+ * and the cover's wash) and its logo. The page then opens with them already there, so the
+ * cover-to-page morph has the real picture at both ends and nothing fades in under it.
+ */
+export function warmGamePage(game: Game): Promise<void> {
+  const own = ownCoverUrl(game)
+  const steamCover = steamArtUrl(game, 'cover')
+  const cover = own && !isBroken(own) ? own : steamCover && !isBroken(steamCover) ? steamCover : null
+  const hero = game.artwork?.hero ? steamArtUrl(game, 'hero') : null
+  const wash = own && cover === own ? own : steamArtUrl(game, 'cover', true)
+  const logo = steamArtUrl(game, 'logo')
+  const wanted = hero ? [hero, logo] : [cover, cover ? wash : null, logo]
+  return Promise.all(wanted.filter((s): s is string => s !== null).map(warm)).then(() => undefined)
+}
+
 /** True when `key` is not what the component first showed: art that arrived after it mounted. */
 function useLate(key: string | null): boolean {
   const first = useRef(key)
@@ -134,6 +183,12 @@ interface CoverProps {
   plain?: boolean
   className?: string
   style?: CSSProperties
+  /**
+   * Draw the picture in the very first frame: asked for at once and decoded before that frame is
+   * painted. For a cover that the library-to-game-page morph captures (at either end); a lazy or
+   * async picture can be blank in the captured frame even when it is cached, and blink mid-morph.
+   */
+  eager?: boolean
 }
 
 /**
@@ -141,7 +196,7 @@ interface CoverProps {
  * title set on it and the game's icon as a small seal. When artwork arrives for a game that was
  * showing generated art, it develops into view over the generated piece.
  */
-export const Cover = memo(function Cover({ game, plain = false, className = '', style }: CoverProps) {
+export const Cover = memo(function Cover({ game, plain = false, className = '', style, eager = false }: CoverProps) {
   const poster = usePoster(game)
   const { palette } = artFor(game.name)
   const vars = { ...style, '--cover-deep': palette.deep, '--cover-light': palette.light } as CSSProperties
@@ -149,6 +204,7 @@ export const Cover = memo(function Cover({ game, plain = false, className = '', 
   // Generated art is drawn when it is the cover, and kept underneath while late artwork develops.
   const generated = !real
   const under = real && poster.late
+  const instant = useInstant(poster.image)
   return (
     <div className={`cover cover-poster ${real ? `cover-image${poster.pending && !under ? ' cover-pending' : ''}` : 'cover-generated'} ${className}`} style={vars}>
       {(generated || under) && <GeneratedArt name={game.name} />}
@@ -170,12 +226,12 @@ export const Cover = memo(function Cover({ game, plain = false, className = '', 
       )}
       {real && (
         <img
-          className={`cover-img ${poster.late ? 'art-reveal' : 'art-in'}`}
-          {...responsive(poster.srcSet, '200px')}
+          className={`cover-img ${arrival(poster.late, instant)}`}
+          {...(eager ? (poster.srcSet ? { srcSet: poster.srcSet, sizes: '200px' } : {}) : responsive(poster.srcSet, '200px'))}
           src={poster.image as string}
           alt=""
           draggable={false}
-          decoding="async"
+          decoding={eager ? 'sync' : 'async'}
           {...track(poster.image as string)}
         />
       )}
@@ -256,13 +312,14 @@ export const WideArt = memo(function WideArt({ game, className = '' }: { game: G
   const waiting = !src && expectsHero
   const late = hero.src ? hero.late : poster.late
   const pending = (src !== null && !isLoaded(src) && !late) || waiting
+  const instant = useInstant(src)
   return (
     <div className={`cover cover-wide ${src ? `cover-image${pending ? ' cover-pending' : ''}` : waiting ? 'cover-pending' : 'cover-generated'} ${className}`}>
       {((!src && !waiting) || (src && late)) && <GeneratedArt name={game.name} wide />}
       {!src && !waiting && <span className="cover-grain" aria-hidden="true" />}
       {src && (
         <img
-          className={`cover-img${hero.src ? '' : ' is-crop'} ${late ? 'art-reveal' : 'art-in'}`}
+          className={`cover-img${hero.src ? '' : ' is-crop'} ${arrival(late, instant)}`}
           {...responsive(srcSet, '320px')}
           src={src}
           alt=""
@@ -288,13 +345,19 @@ export function Backdrop({ game, soft = false, style }: { game: Game; soft?: boo
   const late = mode === 'hero' ? hero.late : poster.late
   // The blurred wash needs no more than the smallest copy of the cover.
   const src = mode === 'hero' ? hero.src : mode === 'blur' ? poster.small : null
+  const instant = useInstant(src)
   return (
     <div className={`backdrop backdrop-${mode}${soft ? ' backdrop-soft' : ''}`} aria-hidden="true" style={style}>
       {(mode === 'generated' || late) && <GeneratedArt name={game.name} wide />}
       {src && (
         <img
-          className={`backdrop-img ${late ? 'art-reveal' : 'art-in'}`}
-          {...responsive(mode === 'hero' ? hero.srcSet : null, '100vw')}
+          className={`backdrop-img ${arrival(late, instant)}`}
+          // The banner is always at the top of the page, full width: the full image, asked for at
+          // once (not lazily), so it is there when the page is first drawn.
+          fetchPriority={mode === 'hero' ? 'high' : undefined}
+          // decoded before the first paint (it was warmed before the page opened), so the morph
+          // never captures an empty banner
+          decoding="sync"
           src={src}
           alt=""
           draggable={false}
@@ -314,12 +377,14 @@ export function Backdrop({ game, soft = false, style }: { game: Game; soft?: boo
 /** The game's name, or its logo once that has loaded. With `onOpen`, the title is also the link to the game's page. */
 export function GameTitle({ game, id, className = '', onOpen }: { game: Game; id?: string; className?: string; onOpen?: () => void }) {
   const logo = useSteamArt(game, 'logo')
-  const [loaded, setLoaded] = useState<string | null>(null)
+  // A logo already loaded (the game page warms it before it opens) shows at once, with no fade.
+  const [loaded, setLoaded] = useState<string | null>(() => (isLoaded(logo.src) ? logo.src : null))
+  const instant = useInstant(logo.src)
   const shown = logo.src !== null && loaded === logo.src
   const body = (
     <>
       <span className="title-text">{game.name}</span>
-      {logo.src && <img className={`title-logo${logo.late ? ' art-reveal' : ''}`} src={logo.src} alt="" draggable={false} {...track(logo.src, () => setLoaded(logo.src))} />}
+      {logo.src && <img className={`title-logo${logo.late ? ' art-reveal' : instant ? ' is-instant' : ''}`} src={logo.src} alt="" draggable={false} {...track(logo.src, () => setLoaded(logo.src))} />}
     </>
   )
   return (

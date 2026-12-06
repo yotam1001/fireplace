@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { api, errorText } from './api'
-import { pruneCoverCache } from './components/Cover'
+import { pruneCoverCache, warmGamePage } from './components/Cover'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { AddGameDialog, ScanDialog } from './components/dialogs'
 import { GameActionsProvider, useGameActions } from './components/GameActions'
@@ -10,12 +10,11 @@ import { Library } from './components/Library'
 import { LibraryFindings } from './components/LibraryFindings'
 import { SpottedNoticeActions } from './components/Spotted'
 import { Onboarding } from './components/Onboarding'
+import { ProfilePage } from './components/ProfilePage'
 import { SavesPage } from './components/SavesPage'
 import { SettingsPage } from './components/SettingsPage'
 import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
-import { UpdateNotice } from './components/Updates'
-import { showUpdateNotice, useUpdateStatus } from './lib/updates'
 import { Icon, ToastProvider, useAction, useGuard, useToast, withPicker } from './components/ui'
 import { attentionCount, searchGames, sortGames, uploadingIds, visibleGames } from './lib/library'
 import { useAppState } from './lib/appState'
@@ -24,7 +23,7 @@ import { noticeMessage, noticeTone, shownNotices } from './lib/notices'
 import { retainProgress } from './lib/progress'
 import type { AppState, Game, ScanCandidate } from './types'
 
-export type View = { kind: 'library' } | { kind: 'game'; id: string } | { kind: 'saves' } | { kind: 'settings' } | { kind: 'welcome' }
+export type View = { kind: 'library' } | { kind: 'game'; id: string } | { kind: 'saves' } | { kind: 'settings' } | { kind: 'profile' } | { kind: 'welcome' }
 
 /** Development only: `?view=game:<name>&modal=edit&q=…&scroll=<id>&layout=list` opens the app in a given place. */
 function devLink(): { view?: string; modal?: string; q?: string; scroll?: string; layout?: string; tab?: string } {
@@ -46,6 +45,8 @@ function useNarrowWindow(): boolean {
 }
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+/** The longest a game page waits for its art before it opens anyway, in ms. */
+const WARM_WAIT_MS = 200
 
 function Shell() {
   const { state, error } = useAppState()
@@ -72,13 +73,22 @@ function Shell() {
   const selected = view.kind === 'game' ? games.find((g) => g.id === view.id) : undefined
   const viewRef = useRef(view)
   viewRef.current = view
+  const gamesRef = useRef(games)
+  gamesRef.current = games
+  // The latest move asked for. A move still waiting for its art is dropped when another is asked for.
+  const moveSeq = useRef(0)
+  const heading = useRef<View | null>(null)
 
   // Moving between places. Covers morph between the grid and the game page where the engine supports it.
   // `fromCover`: the game was opened by pressing its cover in the grid. Only then does a cover
   // travel into the page (and back out again); opening from the shelf, the sidebar or a menu
   // cross-fades, because no cover was under the pointer.
   const show = useCallback((next: View, fromCover = false) => {
+    const seq = ++moveSeq.current
+    heading.current = null
     const from = viewRef.current
+    // Where we came from, for the page's entrance (styles.css: the library does not rise in after a game).
+    if (mainRef.current) mainRef.current.dataset.from = from.kind
     if (from.kind === 'library' && next.kind !== 'library') libraryScroll.current = mainRef.current?.scrollTop ?? 0
     const morph = next.kind === 'game' ? (fromCover ? next.id : null) : undefined
     const apply = () => {
@@ -90,14 +100,34 @@ function Shell() {
       apply()
       return
     }
-    if (morph !== undefined) flushSync(() => setMorphId(morph))
-    document.startViewTransition(() => flushSync(apply))
+    const start = () => {
+      if (seq !== moveSeq.current) return
+      heading.current = null
+      if (morph !== undefined) flushSync(() => setMorphId(morph))
+      document.startViewTransition(() => flushSync(apply))
+    }
+    // Opening a game: get the art at the top of its page loaded and decoded first (briefly, at most),
+    // so the transition captures the page with its banner or cover already drawn. Otherwise the
+    // picture the cover morphs into is blank, or fades in while it moves, and the morph stutters.
+    const game = next.kind === 'game' ? gamesRef.current.find((g) => g.id === next.id) : undefined
+    if (!game) {
+      start()
+      return
+    }
+    heading.current = next
+    let waited: number | undefined
+    Promise.race([warmGamePage(game), new Promise<void>((done) => (waited = window.setTimeout(done, WARM_WAIT_MS)))]).then(() => {
+      window.clearTimeout(waited)
+      start()
+    })
   }, [])
 
   const go = useCallback(
     (next: View, fromCover = false) => {
       const from = viewRef.current
-      if (from.kind === next.kind && (from.kind !== 'game' || (next.kind === 'game' && from.id === next.id))) return
+      const same = (a: View) => a.kind === next.kind && (a.kind !== 'game' || (next.kind === 'game' && a.id === next.id))
+      // Already there, or already on the way there (a second click while the page's art loads).
+      if (same(from) || (heading.current && same(heading.current))) return
       if (from.kind !== 'welcome') trail.current = [...trail.current.slice(-20), from]
       show(next, fromCover)
     },
@@ -142,7 +172,7 @@ function Shell() {
         if (link.modal === 'cover') setStartDialog({ kind: 'artwork', id: target.id })
         if (link.modal === 'restore') setRestoreOnOpen(true)
         if (link.tab === 'saves' || link.tab === 'achievements' || link.tab === 'activity') setTabRequest({ tab: link.tab, n: 1 })
-      } else if (kind === 'saves' || kind === 'settings' || kind === 'welcome' || kind === 'library') setView({ kind })
+      } else if (kind === 'saves' || kind === 'settings' || kind === 'profile' || kind === 'welcome' || kind === 'library') setView({ kind })
     } else if (!prefs.welcomed && state.games.length === 0) {
       setView({ kind: 'welcome' })
     }
@@ -270,11 +300,15 @@ function Shell() {
         <TitleBar
           search={welcome ? undefined : { query, onQuery: setQuery, onSubmit: openFirstMatch, inputRef: searchRef, gameCount: games.length, results: searchResults, onPick: pickResult }}
           rail={welcome ? undefined : { collapsed, locked: narrow, onToggle: () => setPrefs({ railCollapsed: !prefs.railCollapsed }) }}
-          activity={welcome ? undefined : <BackgroundActivity state={state} onOpen={openGame} />}
+          activity={
+            welcome ? undefined : (
+              <BackgroundActivity state={state} onOpen={openGame} />
+            )
+          }
         />
         {!welcome && <Sidebar games={games} state={state} view={view} query={view.kind === 'library' ? query : ''} collapsed={collapsed} attentionCount={attention} onNavigate={(v) => go(v)} onAddExe={addByExe} onScan={addByScan} />}
         <main className="main" ref={mainRef} tabIndex={-1}>
-          <Notices state={state} onOpen={openGame} welcome={welcome} viewing={view.kind === 'game' ? view.id : null} />
+          <Notices state={state} onOpen={openGame} viewing={view.kind === 'game' ? view.id : null} />
           {view.kind === 'library' && <LibraryFindings state={state} onReview={reviewFolder} />}
           {view.kind === 'welcome' && (
             <Onboarding
@@ -291,6 +325,7 @@ function Shell() {
           {view.kind === 'game' && selected && <GameDetail key={selected.id} game={selected} state={state} morph={morphId === selected.id} onBack={back} onOpenSettings={() => go({ kind: 'settings' })} restoreOnOpen={restoreOnOpen} tabRequest={tabRequest} />}
           {view.kind === 'saves' && <SavesPage games={state.games} state={state} onOpenSettings={() => go({ kind: 'settings' })} />}
           {view.kind === 'settings' && <SettingsPage state={state} />}
+          {view.kind === 'profile' && <ProfilePage games={state.games} state={state} />}
         </main>
         <Adding exePath={adding} folder={scanning} preset={scanPreset} watched={state.settings.watchedFolders} welcome={welcome} onDoneAdding={() => setAdding(null)} onDoneScanning={() => setScanning(null)} onOpen={openGame} />
       </div>
@@ -327,12 +362,9 @@ function Adding(props: { exePath: string | null; folder: string | null; preset?:
 }
 
 /** Things the app did by itself that the user should be told once (a restore it recovered, a session it closed out). */
-function Notices({ state, onOpen, welcome, viewing }: { state: AppState; onOpen: (id: string) => void; welcome: boolean; viewing: string | null }) {
+function Notices({ state, onOpen, viewing }: { state: AppState; onOpen: (id: string) => void; viewing: string | null }) {
   const notify = useToast()
-  const [prefs] = usePrefs()
-  // A new version of Fireplace, downloaded and verified. Not during first run, and never more than this one calm line.
-  const updateStatus = useUpdateStatus()
-  const update = !welcome && showUpdateNotice(updateStatus, prefs.updateDismissed)
+  // A ready update is announced by the title bar's update button alone (one call to action, not two).
   // A shortcut start held back for a newer save on another PC: open the game and ask about that save, as
   // Play does. Asked straight from what the backend found: looking again could fail and start the game unasked.
   const actions = useGameActions()
@@ -346,10 +378,9 @@ function Notices({ state, onOpen, welcome, viewing }: { state: AppState; onOpen:
     return () => void stop.then((f) => f())
   }, [])
   const notices = shownNotices(state.notices ?? [], viewing)
-  if (notices.length === 0 && !update) return null
+  if (notices.length === 0) return null
   return (
     <div className="app-notices">
-      {update && <UpdateNotice />}
       {notices.map((n) => {
         const game = n.gameId ? state.games.find((g) => g.id === n.gameId) : undefined
         const tone = noticeTone(n.kind)
@@ -412,7 +443,10 @@ function AbandonRestore({ gameId }: { gameId: string }) {
 /** The window's shape while the first state loads, so nothing jumps when it arrives. */
 function BootSkeleton() {
   return (
-    <div className="app app-boot" aria-busy="true" aria-label="Loading your library">
+    <div className="app app-boot" aria-busy="true">
+      <span className="sr-only" role="status">
+        Loading your library
+      </span>
       <TitleBar />
       <aside className="sidebar">
         <div className="boot-rows">

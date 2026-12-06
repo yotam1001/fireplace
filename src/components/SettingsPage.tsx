@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { checkClientId, CLOUD_LINKS } from '../lib/drive'
+import { usePrefs, type Accent, type CornerStyle, type Density, type Theme } from '../lib/prefs'
 import { destinationUsable } from '../lib/library'
 import { api, errorText } from '../api'
 import { artworkApi, autoArtworkOf, setAutoArtwork } from '../lib/artwork'
@@ -503,19 +504,188 @@ function AboutSection() {
   )
 }
 
+// ---- appearance ----------------------------------------------------------------------------
+
+const THEME_CHOICES: [Theme, string, string][] = [
+  ['hearth', 'Hearth', 'Warm charcoal and firelight. The original.'],
+  ['midnight', 'Midnight', 'Cool blue slate.'],
+  ['forest', 'Forest', 'Deep green, low and calm.'],
+  ['oled', 'Ember OLED', 'True black, for OLED screens and dark rooms.'],
+  ['paper', 'Paper', 'Light and warm, for daytime.']
+]
+const ACCENT_CHOICES: [Accent, string][] = [
+  ['ember', 'Ember'],
+  ['brass', 'Brass'],
+  ['garnet', 'Garnet'],
+  ['moss', 'Moss'],
+  ['lake', 'Lake'],
+  ['heather', 'Heather']
+]
+
+/** A radio group that is one tab stop; the arrow keys move between its options and choose them. */
+function useRadioKeys<T extends string>(values: readonly T[], current: T, choose: (value: T) => void) {
+  const group = useRef<HTMLDivElement>(null)
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const at = values.indexOf(current)
+    let next = at
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (at + 1) % values.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (at - 1 + values.length) % values.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = values.length - 1
+    else return
+    e.preventDefault()
+    const value = values[next] as T
+    choose(value)
+    group.current?.querySelector<HTMLElement>(`[data-value="${value}"]`)?.focus()
+  }
+  return { ref: group, onKeyDown }
+}
+
+/** Two or three words to pick between, as a row of segments. */
+function Segmented<T extends string>(props: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
+  const keys = useRadioKeys(
+    props.options.map(([v]) => v),
+    props.value,
+    props.onChange
+  )
+  return (
+    <div className="seg-choice" role="radiogroup" aria-label={props.label} {...keys}>
+      {props.options.map(([value, text]) => (
+        <button key={value} role="radio" data-value={value} aria-checked={props.value === value} tabIndex={props.value === value ? 0 : -1} onClick={() => props.onChange(value)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function AppearanceSection() {
+  const [prefs, setPrefs] = usePrefs()
+  const themeKeys = useRadioKeys(
+    THEME_CHOICES.map(([v]) => v),
+    prefs.theme,
+    (theme) => setPrefs({ theme })
+  )
+  const accentKeys = useRadioKeys(
+    ACCENT_CHOICES.map(([v]) => v),
+    prefs.accent,
+    (accent) => setPrefs({ accent })
+  )
+  return (
+    <>
+      <Panel id="set-theme" title="Theme" sub={<p className="muted">How the whole window looks. Artwork keeps its own colours in every theme.</p>}>
+        <div className="theme-cards" role="radiogroup" aria-label="Theme" {...themeKeys}>
+          {THEME_CHOICES.map(([value, name, note]) => (
+            <button
+              key={value}
+              role="radio"
+              data-value={value}
+              aria-checked={prefs.theme === value}
+              tabIndex={prefs.theme === value ? 0 : -1}
+              className="theme-card"
+              onClick={() => setPrefs({ theme: value })}
+            >
+              <span className="theme-preview" data-preview-theme={value} aria-hidden="true">
+                <span className="tp-rail">
+                  <span className="tp-line tp-line-on" />
+                  <span className="tp-line" />
+                  <span className="tp-line" />
+                </span>
+                <span className="tp-main">
+                  <span className="tp-title" />
+                  <span className="tp-cards">
+                    <span className="tp-card" />
+                    <span className="tp-card" />
+                    <span className="tp-card" />
+                  </span>
+                  <span className="tp-bar">
+                    <span className="tp-play" />
+                    <span className="tp-line" />
+                  </span>
+                </span>
+              </span>
+              <span className="theme-card-text">
+                <strong>{name}</strong>
+                <small>{note}</small>
+              </span>
+              <span className="choice-mark" aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      </Panel>
+
+      <Panel id="set-look" title="Look">
+        <div className="look-row">
+          <span>
+            <strong>Accent</strong>
+            <small>The colour of Play, switches and links.</small>
+          </span>
+          <div className="accent-swatches" role="radiogroup" aria-label="Accent colour" {...accentKeys}>
+            {ACCENT_CHOICES.map(([value, name]) => (
+              <button
+                key={value}
+                role="radio"
+                data-value={value}
+                data-preview-accent={value}
+                aria-checked={prefs.accent === value}
+                aria-label={name}
+                title={name}
+                tabIndex={prefs.accent === value ? 0 : -1}
+                className="accent-swatch"
+                onClick={() => setPrefs({ accent: value })}
+              />
+            ))}
+          </div>
+        </div>
+        <div className="look-row">
+          <span>
+            <strong>Density</strong>
+            <small>Compact fits more on screen with tighter spacing and smaller words.</small>
+          </span>
+          <Segmented<Density>
+            label="Density"
+            options={[
+              ['comfortable', 'Comfortable'],
+              ['compact', 'Compact']
+            ]}
+            value={prefs.density}
+            onChange={(density) => setPrefs({ density })}
+          />
+        </div>
+        <div className="look-row">
+          <span>
+            <strong>Corners</strong>
+            <small>Rounded is soft; sharp is squared-off, like print.</small>
+          </span>
+          <Segmented<CornerStyle>
+            label="Corners"
+            options={[
+              ['rounded', 'Rounded'],
+              ['sharp', 'Sharp']
+            ]}
+            value={prefs.corners}
+            onChange={(corners) => setPrefs({ corners })}
+          />
+        </div>
+      </Panel>
+    </>
+  )
+}
+
 // ---- page ---------------------------------------------------------------------------------
 
-type SectionKey = 'backups' | 'drive' | 'library' | 'achievements' | 'updates' | 'about'
+type SectionKey = 'backups' | 'drive' | 'library' | 'appearance' | 'achievements' | 'updates' | 'about'
 const SECTIONS: [SectionKey, string, IconName][] = [
   ['backups', 'Backups', 'shield'],
   ['drive', 'Google Drive', 'cloud'],
   ['library', 'Library & artwork', 'image'],
+  ['appearance', 'Appearance', 'palette'],
   ['achievements', 'Achievements', 'trophy'],
   ['updates', 'Updates', 'refresh'],
   ['about', 'About & diagnostics', 'info']
 ]
 /** The label in the narrow layout, where the sections are a row of words above the section. */
-const SHORT: Partial<Record<SectionKey, string>> = { library: 'Library', about: 'About' }
+const SHORT: Partial<Record<SectionKey, string>> = { library: 'Library', appearance: 'Look', about: 'About' }
 const CORNERS: [PopupCorner, string][] = [
   ['bottomRight', 'Bottom right'],
   ['bottomLeft', 'Bottom left'],
@@ -524,6 +694,13 @@ const CORNERS: [PopupCorner, string][] = [
 ]
 /** The section last open, for coming back to Settings in the same session. */
 let lastSection: SectionKey = 'backups'
+const SECTION_EVENT = 'fireplace:settings-section'
+
+/** Opens Settings at a section next time it shows, or now if it is showing (the title bar's update button uses it). */
+export function requestSettingsSection(key: SectionKey): void {
+  lastSection = key
+  window.dispatchEvent(new CustomEvent(SECTION_EVENT, { detail: key }))
+}
 
 /** True while the section list is laid out as a row above the section (see the 1000px rule in styles.css). */
 function useNarrowSettings(): boolean {
@@ -543,6 +720,11 @@ export function SettingsPage({ state }: { state: AppState }) {
   const notify = useToast()
   const guard = useGuard()
   const [section, setSectionState] = useState<SectionKey>(lastSection)
+  useEffect(() => {
+    const on = (e: Event) => setSectionState((e as CustomEvent<SectionKey>).detail)
+    window.addEventListener(SECTION_EVENT, on)
+    return () => window.removeEventListener(SECTION_EVENT, on)
+  }, [])
   const setSection = (key: SectionKey) => {
     lastSection = key
     setSectionState(key)
@@ -630,7 +812,7 @@ export function SettingsPage({ state }: { state: AppState }) {
                   </span>
                 )}
               </span>
-              {flags[key] && <span className={`tab-dot tab-dot-${flags[key]}`} aria-label={flags[key] === 'error' ? 'Needs attention' : 'Not finished'} />}
+              {flags[key] && <span className={`tab-dot tab-dot-${flags[key]}`} role="img" aria-label={flags[key] === 'error' ? 'Needs attention' : 'Not finished'} />}
             </button>
           ))}
           <TabIndicator selected={section} />
@@ -785,6 +967,8 @@ export function SettingsPage({ state }: { state: AppState }) {
               )}
             </Panel>
           )}
+
+          {section === 'appearance' && <AppearanceSection />}
 
           {section === 'updates' && <UpdatesSection state={state} />}
 

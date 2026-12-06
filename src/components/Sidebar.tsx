@@ -5,8 +5,12 @@ import { cleanName, destinationUsable, matchesQuery, rowAlert, saveHealth, type 
 import { railLook, useRailMotion } from '../lib/motion'
 import { useNow, useVirtualRows } from '../lib/virtual'
 import type { AppState, Game } from '../types'
+import { useProfile } from '../lib/profile'
 import { Thumb } from './Cover'
+import { ProfileAvatar } from './ProfilePage'
 import { useGameActions } from './GameActions'
+import { requestSettingsSection } from './SettingsPage'
+import { UpdateButton } from './Updates'
 import { Ember, Icon, Menu, usePickerOpen, type IconName } from './ui'
 
 interface Props {
@@ -142,6 +146,7 @@ export function Sidebar({ games, state, view, query, collapsed: wanted, attentio
     setWantFocus(next)
   }
 
+  const [profile] = useProfile()
   const usesDrive = state.settings.destination === 'gdrive'
   const { drive } = state
   const ready = destinationUsable(state)
@@ -177,6 +182,11 @@ export function Sidebar({ games, state, view, query, collapsed: wanted, attentio
     <div className={`sidebar-slot${look.slot === 'narrow' ? ' is-narrow' : ''}${motion.phase ? ' is-moving' : ''}`}>
     <aside className={`sidebar${collapsed ? ' is-collapsed' : ''}${look.panel === 'narrow' ? ' is-narrow' : ''}${look.quiet ? ' is-quiet' : ''}`}>
       <nav className="nav" aria-label="Sections">
+        {/* The player's profile heads the sidebar, as their name heads Steam's. */}
+        <button className={`nav-item nav-profile${view.kind === 'profile' ? ' is-active' : ''}`} aria-current={view.kind === 'profile' ? 'page' : undefined} onClick={() => onNavigate({ kind: 'profile' })} title={collapsed ? profile.name || 'Profile' : undefined}>
+          {profile.name ? <ProfileAvatar profile={profile} games={games} size={collapsed ? 26 : 24} frame="none" /> : <Icon name="user" size={18} />}
+          <span className="nav-label">{profile.name || 'Make a profile'}</span>
+        </button>
         {/* Only a number that asks for something is shown: the library's size is in the search box already. */}
         {nav({ kind: 'library' }, 'grid', 'Library')}
         {nav(
@@ -225,6 +235,27 @@ export function Sidebar({ games, state, view, query, collapsed: wanted, attentio
       {/* Adding a game is a quiet row, like the rest of the sidebar. The backup destination is only
           mentioned here when it needs something; when all is well the Saves page says so. */}
       <div className="sidebar-foot">
+        {/* A small fireplace, there only while an update is coming, above "Add a game". */}
+        <UpdateButton
+          onDetails={() => {
+            requestSettingsSection('updates')
+            onNavigate({ kind: 'settings' })
+          }}
+        />
+        {driveLine.tone !== 'ok' && (
+        <button className={`dest dest-${driveLine.tone}`} onClick={() => onNavigate({ kind: usesDrive && (!drive.connected || drive.needsReconnect) ? 'settings' : 'saves' })} title={`${driveLine.title}. ${driveLine.sub}`}>
+          <span className="dest-icon">
+            <Icon name={driveLine.icon} size={16} />
+          </span>
+          <span className="dest-text">
+            <span className="dest-title">{driveLine.title}</span>
+            <span className="dest-sub">{driveLine.sub}</span>
+          </span>
+        </button>
+        )}
+        {/* "Add a game" is always the last row, set off from whatever stands above it. Hidden when
+            nothing does (the footer's own top border already separates it from the game list). */}
+        <hr className="sidebar-foot-rule" aria-hidden="true" />
         <Menu
           className="nav-item add-btn"
           place="above-start"
@@ -241,17 +272,6 @@ export function Sidebar({ games, state, view, query, collapsed: wanted, attentio
             { key: 'scan', label: 'Scan a folder of games…', onSelect: onScan }
           ]}
         />
-        {driveLine.tone !== 'ok' && (
-        <button className={`dest dest-${driveLine.tone}`} onClick={() => onNavigate({ kind: usesDrive && (!drive.connected || drive.needsReconnect) ? 'settings' : 'saves' })} title={`${driveLine.title}. ${driveLine.sub}`}>
-          <span className="dest-icon">
-            <Icon name={driveLine.icon} size={16} />
-          </span>
-          <span className="dest-text">
-            <span className="dest-title">{driveLine.title}</span>
-            <span className="dest-sub">{driveLine.sub}</span>
-          </span>
-        </button>
-        )}
       </div>
     </aside>
     </div>

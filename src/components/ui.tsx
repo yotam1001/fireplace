@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { errorText } from '../api'
 import { EXIT_MS, useExitRef } from '../lib/motion'
@@ -42,7 +42,11 @@ const ICONS = {
   info: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8v.01',
   pin: 'M9.500 4h5l-.800 5.200 3.300 3.100V14H7v-1.700l3.300-3.100zM12 14v6',
   download: 'M12 5v11M7.500 11.500L12 16l4.500-4.500M5 19h14',
-  monitor: 'M4 5.500h16v10.500H4zM9 19.500h6M12 16v3.500'
+  monitor: 'M4 5.500h16v10.500H4zM9 19.500h6M12 16v3.500',
+  user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.500 20c.800-3.600 3.800-6 7.500-6s6.700 2.400 7.500 6',
+  flame: 'M12 3c1 3.500 5 5.500 5 10a5 5 0 0 1-10 0c0-2.200 1-3.700 2.200-4.800.300 1.800 1.300 2.800 2.300 3.300C11 9 11.500 6 12 3z',
+  heart: 'M12 19.500s-7-4.300-7-9.500a4 4 0 0 1 7-2.600A4 4 0 0 1 19 10c0 5.200-7 9.500-7 9.500z',
+  palette: 'M12 3.500a8.500 8.500 0 1 0 0 17c1.200 0 1.800-.900 1.400-1.900-.500-1.100.300-2.100 1.400-2.100h2.200a3.500 3.500 0 0 0 3.500-3.500c0-5-3.900-9.500-8.500-9.500zM7.500 12.500h.01M9 8.500h.01M13.500 7h.01M17 10h.01'
 } as const
 
 export type IconName = keyof typeof ICONS
@@ -176,20 +180,28 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {createPortal(
       <div className="toasts" aria-live="polite" aria-relevant="additions text">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
-            <span className="toast-mark" aria-hidden="true">
-              <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'ok' ? 'check' : 'cloud'} size={14} />
-            </span>
-            <span className="toast-text">{t.text}</span>
-            <button className="icon-btn icon-btn-small" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
-              <Icon name="x" size={13} />
-            </button>
-          </div>
+          <ToastItem key={t.id} toast={t} onDismiss={dismiss} />
         ))}
       </div>,
         document.body
       )}
     </ToastContext.Provider>
+  )
+}
+
+/** One toast. However it goes (timed out or dismissed), a picture of it fades and sinks for a moment. */
+function ToastItem({ toast: t, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  const exit = useExitRef<HTMLDivElement>(160)
+  return (
+    <div ref={exit} className={`toast toast-${t.kind}`} role={t.kind === 'error' ? 'alert' : undefined}>
+      <span className="toast-mark" aria-hidden="true">
+        <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'ok' ? 'check' : 'cloud'} size={14} />
+      </span>
+      <span className="toast-text">{t.text}</span>
+      <button className="icon-btn icon-btn-small" aria-label="Dismiss" onClick={() => onDismiss(t.id)}>
+        <Icon name="x" size={13} />
+      </button>
+    </div>
   )
 }
 
@@ -653,6 +665,27 @@ export function useSwitched(key: string): boolean {
 /** A labelled single control. For a row of controls under one label, pass `group`. */
 export function Field(props: { label: string; hint?: ReactNode; error?: string | null; status?: ReactNode; group?: boolean; children: ReactNode }) {
   const labelId = useId()
+  const footId = useId()
+  const root = useRef<HTMLElement>(null)
+  const markedInvalid = useRef(false)
+  const hasFoot = Boolean(props.error || props.hint)
+  // The control is whatever the caller passed in, so it is wired to the label, hint and error here:
+  // named by the label alone (not the hint and error the <label> also wraps), described by the hint
+  // or error, and marked invalid while there is an error.
+  useLayoutEffect(() => {
+    const control = root.current?.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea')
+    if (!control) return
+    if (!props.group && !control.hasAttribute('aria-label') && !control.hasAttribute('aria-labelledby')) control.setAttribute('aria-labelledby', labelId)
+    if (hasFoot) control.setAttribute('aria-describedby', footId)
+    else if (control.getAttribute('aria-describedby') === footId) control.removeAttribute('aria-describedby')
+    if (props.error) {
+      control.setAttribute('aria-invalid', 'true')
+      markedInvalid.current = true
+    } else if (markedInvalid.current) {
+      control.setAttribute('aria-invalid', 'false')
+      markedInvalid.current = false
+    }
+  })
   const head = (
     <span className="field-head">
       <span className="field-label" id={labelId}>
@@ -662,15 +695,17 @@ export function Field(props: { label: string; hint?: ReactNode; error?: string |
     </span>
   )
   const foot = props.error ? (
-    <span className="field-error" role="alert">
+    <span className="field-error" id={footId} role="alert">
       {props.error}
     </span>
   ) : props.hint ? (
-    <span className="field-hint">{props.hint}</span>
+    <span className="field-hint" id={footId}>
+      {props.hint}
+    </span>
   ) : null
   if (props.group) {
     return (
-      <div className="field" role="group" aria-labelledby={labelId}>
+      <div ref={root as RefObject<HTMLDivElement>} className="field" role="group" aria-labelledby={labelId}>
         {head}
         {props.children}
         {foot}
@@ -678,7 +713,7 @@ export function Field(props: { label: string; hint?: ReactNode; error?: string |
     )
   }
   return (
-    <label className="field">
+    <label ref={root as RefObject<HTMLLabelElement>} className="field">
       {head}
       {props.children}
       {foot}

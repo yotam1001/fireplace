@@ -14,7 +14,9 @@
 //   watch=1                                         a watched folder with new games, and a game whose .exe is gone
 //   pending=<n>                                     backups waiting to upload (default: 2)
 //   chrome=native                                   pretend Windows still draws its own title bar
-//   update=ready | downloading | error | none       an update downloaded and ready (shows the notice), one being
+//   running=none                                    start with no game running
+//   update=available | ready | downloading | error | none   (available: found, waiting for the player to download)
+//        an update downloaded and ready (shows the notice), one being
 //                                                   downloaded, a failed check, or up to date (default)
 //   version=<x.y.z>                                 the version the mock reports as running (default 0.1.1)
 //   view=game:<part of name> | saves | settings | welcome,  modal=add|scan|edit|remove|cover|restore,
@@ -180,8 +182,10 @@ export function installMockBackend(): void {
     sessionBackupMinutes: 30,
     ...(params.get('watch') ? { watchedFolders: ['D:\\Games', 'E:\\More games'] } : {})
   }
-  let running: string[] = empty ? [] : ['g1']
-  const runningSince: Record<string, string> = empty ? {} : { g1: ago(0.31) }
+  // running=none: start with no game running (so "Restart to update" can go ahead at once).
+  const idle = empty || params.get('running') === 'none'
+  let running: string[] = idle ? [] : ['g1']
+  const runningSince: Record<string, string> = idle ? {} : { g1: ago(0.31) }
   let notices: Notice[] = params.get('notice') ? [{ id: 'n1', kind: 'sessionRecovered', gameId: 'g2', message: 'Fireplace closed while this game was running. The session was recorded as 1 h 12 min and its saves were backed up.' }] : []
   // Saves spotted after play, and what the last look through the watched folders found.
   const spottedSaves: Record<string, SaveSuggestion[]> = {}
@@ -441,7 +445,7 @@ export function installMockBackend(): void {
     checking: false,
     lastChecked: ago(1.2),
     error: updateMode === 'error' ? 'Could not reach the update server. Fireplace will try again later.' : null,
-    available: updateMode === 'ready' || updateMode === 'downloading' ? { ...NEXT } : null,
+    available: updateMode === 'ready' || updateMode === 'downloading' || updateMode === 'available' ? { ...NEXT } : null,
     download: updateMode === 'ready' ? 'ready' : updateMode === 'downloading' ? 'downloading' : 'none',
     downloaded: 0,
     total: 0,
@@ -458,9 +462,10 @@ export function installMockBackend(): void {
   /** Simulates the background download of `NEXT`, with progress, ending ready to install. */
   const downloadUpdate = async () => {
     Object.assign(update, { available: { ...NEXT }, download: 'downloading', downloaded: 0, total: 9_400_000 })
-    for (let i = 1; i <= 20; i++) {
-      await wait(300)
-      update.downloaded = Math.round((update.total * i) / 20)
+    // About ten seconds, so the fire can be seen burning up.
+    for (let i = 1; i <= 40; i++) {
+      await wait(250)
+      update.downloaded = Math.round((update.total * i) / 40)
       updateChanged()
     }
     update.download = 'ready'
@@ -475,7 +480,8 @@ export function installMockBackend(): void {
     const next = new URLSearchParams(window.location.search)
     next.set('update', 'none')
     next.set('version', NEXT.version)
-    window.setTimeout(() => (window.location.search = next.toString()), 600)
+    // Long enough to watch the fire roar, as the real restart takes a few seconds.
+    window.setTimeout(() => (window.location.search = next.toString()), 4000)
   }
 
   const catalogue = (): string[] => [...SEEDS.map((s) => s.name), 'Lanternwake II: Ashfall', 'Saltmarsh Cartographer: Low Tide', 'Vesper Circuit Turbo', 'Gate of Nine', 'Harbor Lights', 'Quiet Roads', 'Owl Hours: Night Shift']
@@ -850,12 +856,19 @@ export function installMockBackend(): void {
       update.lastChecked = new Date().toISOString()
       // Asking by hand finds 0.1.2 (unless it is already the running version), as the first check after a release would.
       if (update.currentVersion !== NEXT.version && update.download === 'none') {
+        // Found, as the app does: nothing is downloaded until the player asks.
         update.error = null
-        void downloadUpdate()
+        update.available = { ...NEXT }
+        updateChanged()
       } else {
         update.error = null
         updateChanged()
       }
+      return updateStatus()
+    },
+    download_update: async () => {
+      if (!update.available) throw 'There is no update to download. Check for updates first.'
+      if (update.download === 'none') await downloadUpdate()
       return updateStatus()
     },
     install_update: async (a) => {
@@ -869,7 +882,8 @@ export function installMockBackend(): void {
         return updateStatus()
       }
       restartIntoUpdate()
-      return updateStatus()
+      // Like the real app, which closes mid-call: the answer never comes; the page reloads instead.
+      return new Promise<UpdateStatus>(() => undefined)
     },
     cancel_update_when_idle: async () => {
       update.installWhenIdle = false

@@ -254,7 +254,7 @@ const GameCard = memo(
           aria-label={`${game.name}. ${playedLine(game, running)}. ${formatPlaytime(game.playtimeSeconds)}.${ach && game.achievements ? ` ${headline(game.achievements, game.achievements).unlocked} of ${game.achievements.total} achievements.` : ''}${perfect ? ' 100% badge.' : ''}${game.favorite ? ' Favourite.' : ''}`}
           aria-keyshortcuts="P"
         >
-          <Cover game={game} style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
+          <Cover game={game} eager={morph} style={morph ? { viewTransitionName: 'game-cover' } : undefined} />
         </button>
         {!running && perfect && (
           <span className="card-medal">

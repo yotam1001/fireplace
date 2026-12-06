@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import { formatRelative } from '../format'
 import { isFreshUnlock, refreshAchievements, useAchievementList } from '../lib/achievementStore'
 import { EARNED_BEFORE, groupAchievements, headline, headlineText, isRare, rarityLabel, unlockedLine, type Headline } from '../lib/achievements'
@@ -20,7 +20,7 @@ const missingIcons = new Set<string>()
  * comes near the viewport. `appId` (the game's Steam app id) versions the URL, so the web view may
  * keep the image; without it the image is checked each time.
  */
-function AchievementIcon({ gameId, appId, achievement, masked = false, className = '' }: { gameId: string; appId?: number | null; achievement: Achievement; masked?: boolean; className?: string }) {
+export function AchievementIcon({ gameId, appId, achievement, masked = false, className = '' }: { gameId: string; appId?: number | null; achievement: Achievement; masked?: boolean; className?: string }) {
   const [ref, seen] = useSeen<HTMLSpanElement>()
   const src = seen && !masked ? achievementIconUrl(gameId, achievement.id, achievement.unlocked, appId) : null
   const [, setFailed] = useState(0)
@@ -96,6 +96,7 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
   const actions = useGameActions()
   const { list, loading, failed } = useAchievementList(game.id, true, stampOf(game))
   const [revealed, setRevealed] = useState(false)
+  const restId = useId()
   const [refreshing, setRefreshing] = useState(false)
   const running = state.running.includes(game.id)
 
@@ -130,7 +131,7 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
           {failed}
         </Notice>
       ) : (
-        <ul className="ach-list" aria-label="Loading achievements">
+        <ul className="ach-list" aria-label="Loading achievements" aria-busy="true">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <li key={i} className="ach ach-skeleton">
               <span className="skeleton ach-icon" />
@@ -202,7 +203,7 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
       {lockedCount > 0 && (
         <>
           <h3 className="ach-group">{restLabel}</h3>
-          <ul className="ach-list" aria-label={restLabel}>
+          <ul className="ach-list" id={restId} aria-label={restLabel}>
             {groups.locked.map(row)}
             {groups.hidden.length > 0 && (
               <li className="ach ach-hidden">
@@ -213,7 +214,7 @@ export function AchievementsPanel({ game, state }: { game: Game; state: AppState
                   <strong className="ach-name">{h.earnedBefore ? hiddenCount : `${hiddenCount} remaining`}</strong>
                   <span className="ach-desc">{h.earnedBefore ? 'Steam keeps their details hidden.' : 'Details for each are revealed once unlocked.'}</span>
                 </div>
-                <button className="btn btn-quiet" onClick={() => setRevealed((r) => !r)} aria-expanded={revealed}>
+                <button className="btn btn-quiet" onClick={() => setRevealed((r) => !r)} aria-expanded={revealed} aria-controls={restId}>
                   {revealed ? 'Hide them' : 'Reveal'}
                 </button>
               </li>
@@ -274,6 +275,7 @@ export function AchievementsBlock({ game, onView }: { game: Game; onView: () => 
           {groups.unlocked.slice(0, ROW_ICONS).map((a) => (
             <li key={a.id} title={`${a.name}\n${unlockedLine(a)}`}>
               <AchievementIcon gameId={game.id} appId={appId} achievement={a} />
+              <span className="sr-only">{`${a.name}, ${unlockedLine(a)}`}</span>
             </li>
           ))}
         </ul>
@@ -283,11 +285,13 @@ export function AchievementsBlock({ game, onView }: { game: Game; onView: () => 
           {locked.slice(0, more > 0 ? ROW_ICONS - 1 : ROW_ICONS).map((a) => (
             <li key={a.id} title={a.hidden ? 'Hidden achievement' : a.name}>
               <AchievementIcon gameId={game.id} appId={appId} achievement={a} masked={a.hidden} />
+              <span className="sr-only">{a.hidden ? 'Hidden achievement' : a.name}</span>
             </li>
           ))}
           {more > 0 && (
-            <li className="ach-icons-more" aria-label={`${more + 1} more locked`}>
-              +{more + 1}
+            <li className="ach-icons-more">
+              <span aria-hidden="true">+{more + 1}</span>
+              <span className="sr-only">{`${more + 1} more locked`}</span>
             </li>
           )}
         </ul>

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Fireplace",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "dev.fireplace.launcher",
   "build": {
     "beforeDevCommand": "npm run dev:web",
@@ -44,7 +44,8 @@
     "shortDescription": "A launcher for standalone PC games with save backup",
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "./windows/installer-hooks.nsh"
       }
     }
   },

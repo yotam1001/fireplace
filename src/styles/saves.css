@@ -353,9 +353,9 @@ button.tree-twist:hover {
   align-items: center;
   gap: var(--s3) var(--s4);
   padding: var(--s3) var(--s4);
-  border: 1px solid rgb(159 196 236 / 0.25);
+  border: 1px solid rgb(var(--info-rgb) / 0.25);
   border-radius: var(--r3);
-  background: rgb(159 196 236 / 0.06);
+  background: rgb(var(--info-rgb) / 0.06);
 }
 .found-card > .icon {
   flex: none;

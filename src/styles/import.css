@@ -40,15 +40,15 @@
   background: currentColor;
 }
 .sugg-confidence.is-high {
-  background: rgb(143 206 138 / 0.14);
+  background: rgb(var(--ok-rgb) / 0.14);
   color: var(--ok);
 }
 .sugg-confidence.is-medium {
-  background: rgb(245 166 74 / 0.14);
+  background: rgb(var(--amber-rgb) / 0.14);
   color: var(--amber);
 }
 .sugg-confidence.is-low {
-  background: rgb(255 240 225 / 0.08);
+  background: rgb(var(--fg-rgb) / 0.08);
   color: var(--text-3);
 }
 .sugg-origin {
@@ -85,7 +85,7 @@
   gap: 10px;
   padding: 8px 10px;
   border-radius: var(--r2);
-  background: rgb(255 240 225 / 0.035);
+  background: rgb(var(--fg-rgb) / 0.035);
   font-size: var(--fs-sm);
   cursor: pointer;
 }
