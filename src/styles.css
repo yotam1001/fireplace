@@ -4289,6 +4289,43 @@ li:focus-within .row-more,
 ::view-transition-old(root) {
   animation-duration: 160ms;
 }
+/* Opening a game, the whole page opens out from where it came from (App.tsx sets --vt-x/--vt-y to
+   the pressed cover, or the middle of the library screen): it grows from a little smaller, centred
+   there, as it fades in. Only transform and opacity move. */
+:root[data-vt='open']::view-transition-new(root) {
+  transform-origin: var(--vt-x, 50%) var(--vt-y, 50%);
+  animation: vt-page-open 300ms var(--ease-out) both;
+}
+/* The title bar and sidebar are the same on both pages: their own layers, so they stand still
+   while the page between them opens. */
+.titlebar {
+  view-transition-name: app-titlebar;
+}
+.sidebar {
+  view-transition-name: app-sidebar;
+}
+::view-transition-group(app-titlebar),
+::view-transition-group(app-sidebar) {
+  z-index: 3;
+}
+@keyframes vt-page-open {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+/* The title, Back and Play arrive once the page has opened round them, rather than first, at the
+   window's left edge. */
+:root[data-vt='open']::view-transition-new(game-hero-body),
+:root[data-vt='open']::view-transition-new(game-crumb),
+:root[data-vt='open']::view-transition-new(game-actionbar) {
+  animation: vt-late-in 180ms ease-out 140ms both;
+}
+@keyframes vt-late-in {
+  from {
+    opacity: 0;
+  }
+}
 
 /* Endless animations rest while the window is hidden or not focused (lib/motion.ts installAwayPause). */
 .is-away :is(.ember, .spinner, .working-bar > span, .bg-activity-bar.is-indeterminate > span),

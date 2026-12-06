@@ -107,7 +107,21 @@ function Shell() {
       if (seq !== moveSeq.current) return
       heading.current = null
       if (morph !== undefined) flushSync(() => setMorphId(morph))
-      document.startViewTransition(() => flushSync(apply))
+      // Opening a game, the page opens out from where it came from: the cover that was pressed, or,
+      // from the sidebar's list or a menu, the middle of the library screen (never the sidebar).
+      const root = document.documentElement
+      const opening = next.kind === 'game'
+      if (opening) {
+        const cover = morph ? document.querySelector<HTMLElement>('.main [style*="game-cover"]') : null
+        const box = (cover ?? mainRef.current)?.getBoundingClientRect()
+        if (box) {
+          root.style.setProperty('--vt-x', `${Math.round(box.left + box.width / 2)}px`)
+          root.style.setProperty('--vt-y', `${Math.round(box.top + box.height / 2)}px`)
+        }
+        root.dataset.vt = 'open'
+      }
+      const transition = document.startViewTransition(() => flushSync(apply))
+      if (opening) void transition.finished.finally(() => delete root.dataset.vt)
     }
     // Opening a game: get the art at the top of its page loaded and decoded first (briefly, at most),
     // so the transition captures the page with its banner or cover already drawn. Otherwise the

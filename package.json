@@ -1,6 +1,6 @@
 {
   "name": "fireplace",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "A launcher for standalone PC games, with save-file backup to Google Drive.",
   "private": true,
   "type": "module",
