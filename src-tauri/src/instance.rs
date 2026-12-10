@@ -914,6 +914,10 @@ mod tests {
             let _ = LocalFree(Some(HLOCAL(text.0.cast())));
             out
         };
-        assert_eq!(sddl, format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", user_sid().unwrap()));
+        // Windows writes a few well-known accounts by alias, e.g. the built-in Administrator
+        // (RID 500, which CI runners use) as "LA".
+        let sid = user_sid().unwrap();
+        let me = if sid.starts_with("S-1-5-21-") && sid.ends_with("-500") { "LA".to_string() } else { sid };
+        assert_eq!(sddl, format!("D:P(A;;GA;;;SY)(A;;GA;;;{me})"));
     }
 }

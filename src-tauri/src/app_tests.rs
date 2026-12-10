@@ -1072,7 +1072,10 @@ fn a_stale_restore_journal_never_undoes_newer_saves() {
         .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(archive::LEFTOVERS_PREFIX))
         .collect();
     assert_eq!(kept.len(), 1);
-    assert!(notices[0].message.contains(&*kept[0].to_string_lossy()), "{}", notices[0].message);
+    // The notice names the folder's full path; the temp folder may have been reached by a short
+    // 8.3 name (as on CI runners), so compare against the canonical form.
+    let full = fs::canonicalize(&kept[0]).unwrap();
+    assert!(notices[0].message.contains(&*full.to_string_lossy()), "{}", notices[0].message);
     assert!(kept[0].join("old").is_dir());
     assert!(stagings(&r).is_empty());
 
