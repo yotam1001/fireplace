@@ -10,6 +10,11 @@ A launcher for the PC games that don't come with one, with automatic save backup
 &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
+<p align="center">
+  <a href="docs/media/fireplace-demo.mp4"><img src="docs/media/demo-poster.jpg" width="860" alt="Watch the 20-second Fireplace demo"></a>
+  <br><sub>▶ <a href="docs/media/fireplace-demo.mp4">Watch the 20-second demo</a></sub>
+</p>
+
 <p align="center"><img src="docs/media/library.png" width="860" alt="Fireplace's library: a sidebar of games and a grid of cover art"></p>
 
 DRM-free games, itch.io downloads, GOG installers, old games you copied from a backup
