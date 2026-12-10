@@ -3,6 +3,8 @@ name = "fireplace-core"
 version = "0.2.4"
 description = "Library, scanning, backup and Drive logic for Fireplace. No UI or Tauri dependencies."
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/yotam1001/fireplace"
 publish = false
 
 [dependencies]

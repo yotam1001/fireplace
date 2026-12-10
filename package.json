@@ -2,6 +2,12 @@
   "name": "fireplace",
   "version": "0.2.4",
   "description": "A launcher for standalone PC games, with save-file backup to Google Drive.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yotam1001/fireplace.git"
+  },
+  "homepage": "https://github.com/yotam1001/fireplace",
   "private": true,
   "type": "module",
   "scripts": {

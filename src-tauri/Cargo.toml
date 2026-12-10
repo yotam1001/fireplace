@@ -7,6 +7,8 @@ name = "fireplace"
 version = "0.2.4"
 description = "A launcher for standalone PC games with save-file backup"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/yotam1001/fireplace"
 publish = false
 
 [lib]

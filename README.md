@@ -1,13 +1,45 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="assets/icon.svg" width="72" height="72" alt=""></p>
 
-# Fireplace
+<h1 align="center">Fireplace</h1>
 
-A launcher for the PC games that don't come with one — standalone, DRM-free and
-downloaded games sitting in ordinary folders — with automatic backup of each game's
-save files to **your own Google Drive**.
+<p align="center">
+A launcher for the PC games that don't come with one, with automatic save backups to <b>your own</b> Google Drive.
+<br>
+<a href="https://github.com/yotam1001/fireplace-releases/releases/latest"><b>Download for Windows</b></a>
+&nbsp;·&nbsp; <a href="#run-it">Build from source</a>
+&nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+</p>
+
+<p align="center"><img src="docs/media/library.png" width="860" alt="Fireplace's library: a sidebar of games and a grid of cover art"></p>
+
+DRM-free games, itch.io downloads, GOG installers, old games you copied from a backup
+drive: they all end up as folders with an `.exe` in them. Fireplace gives them a proper
+home, with cover art, play time, achievements, and, most importantly, **save files
+that are backed up every time you close the game**, incrementally, to your own Google
+Drive or to a folder you choose. No account, no Fireplace server, no telemetry.
 
 Windows 11. Built with [Tauri 2](https://tauri.app): a Rust backend and a React +
-TypeScript interface.
+TypeScript interface. MIT licensed.
+
+<table>
+<tr>
+<td><img src="docs/media/game.png" alt="A game's page with Play, play time, achievements and save status"></td>
+<td><img src="docs/media/saves.png" alt="The Saves tab: a timeline of backups with Restore buttons"></td>
+</tr>
+</table>
+
+**Highlights**
+
+- **Save backups that just happen.** Taken when a game closes, incremental and
+  content-addressed (only changed files are uploaded), with one-click, all-or-nothing
+  restore and a safety backup before every restore.
+- **Your Drive, your keys.** Fireplace ships no Google credentials and uses the
+  `drive.file` scope, so it can only ever see the files it created.
+- **Steam-quality library.** Cover, banner and logo artwork matched from Steam's public
+  store, play-time tracking, session history, achievements and pop-ups.
+- **Finds your saves for you.** Suggests save folders from known locations and spots
+  folders a game wrote to after you play it.
+- **Signed auto-updates**, a native-feeling UI, keyboard and screen-reader support.
 
 ## What it does
 
@@ -91,129 +123,6 @@ TypeScript interface.
 Backups go to `GameSaves/<game>/` in your Google Drive by default. A plain folder on
 this PC is available as an alternative in Settings.
 
-## What's new in 0.2
-
-**Incremental backups.** A backup is now a small file list plus content-addressed files
-shared by every backup that has them (see [Backup format](#backup-format)), so a new
-backup uploads and stores only what changed, and a restore downloads only the files that
-differ from what is already on this PC. Backups made by 0.1 (single zips) are left as they
-are and still list, restore and count towards retention.
-
-**New**
-
-1. **Steam app detection and cleaner names.** Fireplace reads the game's Steam app id from
-   the files in its folder (`steam_appid.txt`, emulator `.ini` files and the like), so its
-   artwork and achievements match exactly, and says where it found it. Names from repacks
-   and scene releases lose their tags, version numbers and group suffixes.
-2. **Emulator-aware save detection.** Save folders kept by Steam emulators (Goldberg / GSE,
-   CODEX, RUNE, OnlineFix, EMPRESS, saves inside the game folder) are found by app id and
-   ranked above guesses by name, each shown with where it came from and how sure Fireplace
-   is. The Saves page can apply the confident suggestions for every game at once; nothing
-   is set without your click.
-3. **Setting up a new PC.** Games that have backups at your destination but are not in the
-   library are listed; add each again (with its executable, or saves only for now), get its
-   save folder from the backup, and restore it.
-4. **Browse a backup and restore single files.** Open any backup's file list and restore
-   just the files or folders you pick, with the same checks and safety backup as a full
-   restore.
-5. **Export a backup** as a plain folder or a `.zip`, readable without Fireplace.
-6. **A backup before a game update.** When a game's executable has changed since it was
-   last played, its saves are backed up ("Before an update") before it starts.
-7. **Pin and label backups.** A pinned backup is never removed to make room; a label
-   (a few words) helps you find it again.
-8. **A newer save from another PC.** Each backup records which PC made it. When the newest
-   backup came from another PC and is newer than the saves here, Play offers to restore it
-   first. Nothing is restored without asking.
-9. **Backups during long sessions** (off by default): every 30 minutes of play (you can
-   change it), once the save files have been left alone for a minute. The newest three
-   are kept.
-10. **Launch profiles and a before-launch program.** A game can have several ways to start
-    (each with its own executable, arguments and folder), picked from the Play button, and
-    a program to run first (a trainer, a mod manager), optionally waited for.
-11. **Achievement pop-ups over the game** (on by default). When you earn an achievement
-    while playing, a pop-up rises in the corner of the screen with its icon, name and how
-    many of the game's achievements you now have, with a short chime (brighter for rare
-    ones). Achievements that count something (kills, pages, hours) also pop up as they pass
-    each quarter of the way. The pop-up never takes focus or a click from the game; it shows
-    over windowed and borderless games, not over exclusive full-screen mode. Pop-ups,
-    progress and sound each have a switch in Settings, Achievements, with "Show an example".
-    The chimes are made by Fireplace itself; no sound files ship with it.
-12. **100% badges.** Earn every achievement in a game (counted against Steam's full list,
-    not just the ones a file names) and it gets a gold badge: on its cover, beside its name
-    on its page, and under a "100%" filter in the library, with a pop-up of its own when it
-    happens. The badge stays if the achievement files later go (a reinstall, another PC); a
-    game update that adds achievements takes it away until those are earned too.
-13. **Saves spotted after play.** Play a game that has no save folder yet and Fireplace
-    compares the usual save places (Documents, My Games, Saved Games, AppData, emulator
-    folders, the game's folder) before and after the session. The folders the game created
-    or wrote saves to are offered ("Spotted saves from your session of …"), on the game page
-    and as a notice: **Use and back up now** sets the folder and takes the first backup;
-    nothing is set up by itself. Caches, logs, crash dumps and browser or launcher folders
-    are left out, and the look is capped at a few seconds.
-14. **Shortcuts that go through Fireplace.** Manage, **Create desktop shortcut** or **Add
-    to Start menu**: the shortcut starts the game through Fireplace, so the session is timed
-    and the saves are backed up however you start it. If Fireplace is already open, it
-    starts the game without bringing its window up; if not, it waits in the notification
-    area while you play and closes once the exit backup is done. A shortcut to a game you
-    have since removed says so.
-15. **Watched library folders.** Settings, Library & artwork: folders Fireplace looks
-    through when it starts (and on **Check now**) for games not in your library yet, also
-    offered as "Watch this folder" when you scan one. Fireplace also checks that every
-    game's executable is still there. The library then shows one quiet line per finding,
-    "2 new games in D:\Games — Review" (the scan checklist, ready) or "1 game's executable
-    is missing — Find it / Remove", each dismissable for good.
-
-**Redesigned**
-
-- **Library:** the large banner at the top is gone; a short **Continue** row (what is
-  running, then what you played last, Play on hover) sits above the grid. In the default
-  order (recently played, as a grid) the grid carries on after the games the row shows.
-- **Sidebar:** cleaned-up names, an "All games" list, a dot only where a game's saves need
-  something, the same right-click menu as the covers, and play time on hover.
-- **Game page:** a Steam-style bar with Play (and its profiles), last played, play time,
-  achievement progress, and where the saves stand with the one thing to do about them,
-  then a **Manage** menu for everything else.
-- **Overview:** a "Save protection" card (the folders, the last three backups, anything
-  that needs doing) leads, followed by achievements and activity.
-- **Saves tab:** a timeline where each backup says what changed since the one before, its
-  kind, and which PC made it, with Restore and a menu (browse, export, pin, label, delete)
-  per row, the total stored and what sharing unchanged files saved, and the save folders
-  as cards with their size and last change.
-- **Saves page, "Not set up":** each suggestion with its source and how sure it is,
-  `%APPDATA%`-style short paths that never break inside a folder's name, and "Use the
-  N suggested folders".
-- **Settings** in sections (Backups, Google Drive, Library & artwork, Achievements,
-  Updates, About & diagnostics). Google Drive setup is one list of steps with links
-  straight to the right Google Cloud pages, and the client ID is checked as you paste it.
-- **First run:** a third step, "Protect your saves", runs the save suggestions for the
-  games you just added; a local folder is offered as an equal choice to Google Drive.
-- **Adding games:** the scan is a checklist with each game's editable cleaned name, a
-  switch between the executables found, its Steam match and its likely save folder, and
-  one "Add N games".
-- **Backups at work in the title bar:** while something is being backed up or uploaded,
-  is waiting to upload, or failed, a small indicator opens a list of what is going on,
-  with **Retry now** for the waiting queue.
-
-**Also**
-
-- **Diagnostics.** Fireplace keeps a small log (see [Logs and diagnostics](#logs-and-diagnostics))
-  and **Settings → About & diagnostics → Copy diagnostics** copies what a bug report needs.
-  If the interface itself fails, an error page offers **Reload**.
-- **Accessibility.** Windows contrast themes are supported, muted text meets 4.5:1
-  contrast, notifications are announced by screen readers, and the cover grid, the list
-  and the sidebar's game list are each one Tab stop that the arrow keys move through.
-
-**Removed**
-
-- The large "feature" banner at the top of the library (it repeated the sidebar's "Running
-  now", the recently played games and the first cover).
-- The "Running" filter (what is running is in the sidebar and the Continue row).
-- Controls the game page had twice: the second **Back up now** in the Saves tab, and Play,
-  Back up, Open game page and the favourite star in the page's right-click menu (each is
-  in the bar under the banner).
-
-Also cleaned up: code only the tests used since backups became incremental.
-
 ## Install
 
 Download the installer (`Fireplace_<version>_x64-setup.exe`) from the
@@ -259,6 +168,7 @@ Other scripts:
 
 | Command | What it does |
 | --- | --- |
+| `npm run dev:web` | The interface alone in a browser, with mock data (no Rust needed) |
 | `npm run typecheck` | Type-check the interface |
 | `npm run build` | Type-check and build the interface into `dist/` |
 | `npm test` | Interface unit tests, then all Rust tests |
@@ -274,9 +184,9 @@ Credential Manager entries, so it cannot touch the real app's.
 
 ## Releases and updates
 
-Installers are published to the public repository
-[yotam1001/fireplace-releases](https://github.com/yotam1001/fireplace-releases) (this source
-repository stays private). It holds only release files: the installer, its signature and
+Installers are published to
+[yotam1001/fireplace-releases](https://github.com/yotam1001/fireplace-releases), which
+holds only release files: the installer, its signature and
 `latest.json`, the small file the app reads to find out about new versions.
 
 **How users get updates.** Fireplace reads
@@ -297,70 +207,7 @@ in the data folder.
 
 The web view has no updater permission; the app's own commands drive the updater from Rust.
 
-### Cutting a release
-
-1. `npm run version:set 0.1.2` sets the version in `package.json`, `package-lock.json`,
-   `src-tauri/tauri.conf.json`, both `Cargo.toml` files and `Cargo.lock`.
-2. Write the notes in `release-notes/0.1.2.md` (plain text; shown in the app and on the release).
-3. Commit both on master and push.
-4. Then either:
-   - **GitHub Actions:** `git tag v0.1.2 && git push origin v0.1.2`. The `Release` workflow
-     (`.github/workflows/release.yml`) checks that the tag matches the version, runs
-     `npm test`, builds and signs the NSIS installer with
-     [`tauri-apps/tauri-action@v1`](https://github.com/tauri-apps/tauri-action) and publishes it,
-     its `.sig` and `latest.json` as a release of `fireplace-releases`. It needs
-     `RELEASES_TOKEN` (below).
-   - **This PC:** `npm run release` (`scripts/release.ps1`). It requires a clean master, runs
-     `npm test`, builds with the signing key from `%USERPROFILE%\.fireplace-signing\`, writes
-     `latest.json`, creates the release in `fireplace-releases` with `gh` and pushes the tag
-     (the workflow that tag starts sees the release exists and does nothing).
-     `npm run release -- -DryRun` builds everything without publishing.
-
-v0.1.1 was published with the local script. The workflow's build-and-publish path has not run
-yet (it needs `RELEASES_TOKEN`); watch the first tagged release made through it.
-
-Publishing a release makes it the one every installed copy updates to; there is no staged
-rollout. To withdraw a bad release, delete it (or mark an older one as *Latest*) in
-`fireplace-releases`.
-
-### The `RELEASES_TOKEN` secret
-
-The workflow runs in this repository but publishes to another one, which the built-in
-`GITHUB_TOKEN` cannot write to. Create a token limited to that one repository:
-
-1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens →
-   Generate new token**.
-2. Name: `fireplace-releases publishing`. Resource owner: **yotam1001**. Expiration: your
-   choice (a year is reasonable; the workflow fails with a clear message once it expires).
-3. Repository access: **Only select repositories → `yotam1001/fireplace-releases`**.
-4. Permissions → Repository permissions: **Contents: Read and write**. (Metadata: Read-only is
-   added automatically.) Nothing else.
-5. Generate, copy the token, then in **this** repository open **Settings → Secrets and variables
-   → Actions → New repository secret**, name it `RELEASES_TOKEN` and paste the token.
-   (Or: `gh secret set RELEASES_TOKEN -R yotam1001/steam-launcher-for-downloaded-games-with-back-up-to-drive`
-   and paste it at the prompt.)
-
-### The signing key
-
-Updates are signed with a private key that lives only on the release PC, in
-`%USERPROFILE%\.fireplace-signing\` (`fireplace-updater.key`, its password in
-`fireplace-updater.key.password`, and the public key `fireplace-updater.key.pub`). The folder
-is readable only by your Windows account. The same key and password are stored as the
-encrypted Actions secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-of this repository, which GitHub never shows again.
-
-> **Back the key folder up somewhere safe (an encrypted drive or a password manager).** If the
-> key or its password is lost, installed copies of Fireplace can never receive another update:
-> they accept only installers signed with this key, and a new key would mean every user
-> reinstalling by hand. Never commit it, and never put it anywhere public.
-
-### Trying an update locally
-
-A copy started with `FIREPLACE_DATA_DIR` (its own data folder) may also be given
-`FIREPLACE_UPDATE_ENDPOINT=http://127.0.0.1:<port>/latest.json` to read a manifest served from
-this PC. Anything else is ignored (another host, https, the normal data folder), and the
-signature is still checked against the real public key, so a test installer must be signed
-with the real key.
+Maintainers: cutting and signing a release is described in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Connect Google Drive
 
@@ -577,3 +424,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --ignored
 Besides the tests, the Google Drive integration has been run against a real Google
 account: sign-in, backup, restore, and files shared between backups being stored only
 once were checked live on 2026-12-04.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first; for
+security problems see [SECURITY.md](SECURITY.md). Release history is in
+[CHANGELOG.md](CHANGELOG.md) and [release-notes/](release-notes/).
+
+## License
+
+[MIT](LICENSE). Fireplace is not affiliated with Valve or Steam. Game names and artwork
+shown in screenshots belong to their respective owners.

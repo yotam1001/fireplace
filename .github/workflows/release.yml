@@ -1,6 +1,6 @@
 # Builds a signed Windows installer when a version tag (v1.2.3) is pushed, and publishes it
 # with its signature and the updater's latest.json as a release of the PUBLIC repository
-# yotam1001/fireplace-releases. This repository (the source) stays private.
+# yotam1001/fireplace-releases, the repository the app reads its updates from.
 #
 # Secrets (Settings -> Secrets and variables -> Actions):
 #   TAURI_SIGNING_PRIVATE_KEY           the updater signing key (contents of the .key file)
