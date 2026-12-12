@@ -8,6 +8,7 @@ A launcher for the PC games that don't come with one, with automatic save backup
 <a href="https://github.com/yotam1001/fireplace-releases/releases/latest"><b>Download for Windows</b></a>
 &nbsp;·&nbsp; <a href="#run-it">Build from source</a>
 &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+&nbsp;·&nbsp; <a href="https://buymeacoffee.com/yotam1001">Buy me a coffee</a>
 </p>
 
 <p align="center">
